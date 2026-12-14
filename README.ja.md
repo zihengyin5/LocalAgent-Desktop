@@ -4,6 +4,15 @@
 
 [Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話と計算ごとの承認に対応します。
 
+## Windows x64 で起動する
+
+1. [Ollama](https://ollama.com/download/windows) をインストールして起動し、[リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)から **LocalAgent.exe** と **SHA256SUMS.txt** を取得します。
+2. 保存先の PowerShell で `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` を実行し、値が一致したら未署名の EXE を起動します。Python は不要です。
+3. 日本語を選び、モデルを取得して更新し、「12 掛ける 7 は？」と送信します。`http://127.0.0.1:11434/api/tags` で接続を確認できます。一覧が空ならモデルを取得します。ツール非対応の場合は計算依頼を無効にして新しい会話を開始します。
+4. 終了して EXE を削除しても履歴とモデルは残ります。不要な場合は個別に削除してください。
+
+Ubuntu ではソースから起動する前に `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` で Qt の依存ライブラリを用意します。
+
 ## 使い方
 
 Ollama をインストールして起動し、pip 付きの Python 3.12 を用意します。ソースを展開し、main.py のあるフォルダーで端末を開きます。仮想環境を推奨します。

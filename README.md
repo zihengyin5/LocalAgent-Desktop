@@ -4,6 +4,15 @@
 
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each calculator request.
 
+## Windows x64 quick start
+
+1. Install [Ollama](https://ollama.com/download/windows) and launch it. Download **LocalAgent.exe** and **SHA256SUMS.txt** from the [release page](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest).
+2. In the download folder run `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` in PowerShell. Compare with the checksum before opening the unsigned portable EXE. No Python installation is needed.
+3. Select English, pull a model, refresh and try “What is 12 × 7?”. To check the server, open `http://127.0.0.1:11434/api/tags`. An empty models list means you still need to download a model. If tools are unsupported, disable calculator requests and start a new chat.
+4. To uninstall, close the app and remove the EXE. History and Ollama models remain on disk. Delete any unwanted conversations and models separately.
+
+On Ubuntu install Qt libraries with `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` before running from source.
+
 ## Start here
 
 Install and start Ollama. Install Python 3.12 with pip, extract the source and open a terminal in the folder containing main.py. Use a virtual environment if possible.

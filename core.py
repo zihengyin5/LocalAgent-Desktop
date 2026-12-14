@@ -1,6 +1,8 @@
+from contextlib import contextmanager
 import json, tempfile, math
 import ast, operator, pathlib, platform, subprocess
 import psutil, requests
+import os, shutil
 
 BASE = "http://127.0.0.1:11434"
 
@@ -10,9 +12,17 @@ def hardware():
     gpu = "Unknown"
     vram = 0
     try:
+        if os.name == "nt":
+            executable = (
+                pathlib.Path(os.environ["SystemRoot"]) / "System32" / "nvidia-smi.exe"
+            )
+        else:
+            executable = shutil.which("nvidia-smi", path=os.defpath)
+            if not executable:
+                raise FileNotFoundError("nvidia-smi")
         s = subprocess.check_output(
             [
-                "nvidia-smi",
+                str(executable),
                 "--query-gpu=name,memory.total",
                 "--format=csv,noheader,nounits",
             ],
@@ -21,7 +31,7 @@ def hardware():
         )
         gpu, m = s.splitlines()[0].rsplit(",", 1)
         vram = float(m) / 1024
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+    except (KeyError, OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
     return {
         "cpu": platform.processor() or platform.machine(),
@@ -44,17 +54,32 @@ def recommend(h):
     )
 
 
+@contextmanager
+def local_request(method, endpoint, **kwargs):
+    # Keep messages and file excerpts on loopback even with a system proxy.
+    with requests.Session() as client:
+        client.trust_env = False
+        with client.request(
+            method, BASE + endpoint, allow_redirects=False, **kwargs
+        ) as response:
+            response.raise_for_status()
+            if not 200 <= response.status_code < 300:
+                raise RuntimeError("Unexpected Ollama response")
+            yield response
+
+
 def models():
-    r = requests.get(BASE + "/api/tags", timeout=5)
-    r.raise_for_status()
-    return [x["name"] for x in r.json()["models"]]
+    with local_request("GET", "/api/tags", timeout=5) as r:
+        names = [x["name"] for x in r.json()["models"]]
+        if not all(isinstance(name, str) for name in names):
+            raise ValueError("Invalid model list")
+        return names
 
 
 def stream(endpoint, payload):
-    with requests.post(
-        BASE + endpoint, json=payload, stream=True, timeout=(5, 300)
+    with local_request(
+        "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
     ) as r:
-        r.raise_for_status()
         complete = False
         for line in r.iter_lines():
             if line:

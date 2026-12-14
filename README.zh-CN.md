@@ -4,6 +4,15 @@
 
 基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的计算工具。
 
+## Windows x64 快速使用
+
+1. 安装并启动 [Ollama](https://ollama.com/download/windows)，在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载 **LocalAgent.exe** 和 **SHA256SUMS.txt**。
+2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`。核对校验值后打开免安装 EXE。文件未签名，无需安装 Python。
+3. 下载模型后刷新，试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可检查服务，模型列表为空时先下载模型。模型不支持工具时，取消勾选计算请求并新建会话。
+4. 卸载时关闭程序并删除 EXE。聊天记录和 Ollama 模型会保留，如需清理请分别删除。
+
+Ubuntu 从源码运行前可执行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` 安装 Qt 所需的库。
+
 ## 快速开始
 
 安装并启动 Ollama，安装带 pip 的 Python 3.12。解压源码，在 main.py 所在目录打开终端，建议使用虚拟环境。

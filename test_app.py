@@ -61,8 +61,17 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.tool_result({"function": {"name": "unknown"}}, self.fail)
 
+    def test_loopback_only(self):
+        with patch.object(core.requests, "Session") as factory:
+            client = factory.return_value.__enter__.return_value
+            client.request.return_value.__enter__.return_value.status_code = 307
+            with self.assertRaises(RuntimeError):
+                list(core.stream("/api/chat", {}))
+            self.assertIs(client.trust_env, False)
+            self.assertIs(client.request.call_args.kwargs["allow_redirects"], False)
+
     def test_truncated(self):
-        with patch.object(core.requests, "post") as post:
+        with patch.object(core, "local_request") as post:
             post.return_value.__enter__.return_value.iter_lines.return_value = [
                 b'{"done":false}'
             ]

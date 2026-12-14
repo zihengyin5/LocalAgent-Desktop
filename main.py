@@ -70,10 +70,10 @@ class Worker(QThread):
                 for x in core.stream("/api/pull", {"model": self.data}):
                     self.result.emit(x.get("status", ""))
             elif self.kind == "delete":
-                r = requests.delete(
-                    core.BASE + "/api/delete", json={"model": self.data}, timeout=30
-                )
-                r.raise_for_status()
+                with core.local_request(
+                    "DELETE", "/api/delete", json={"model": self.data}, timeout=30
+                ):
+                    pass
             elif self.kind == "refresh":
                 self.result.emit(json.dumps(core.models()))
         except requests.ConnectionError:

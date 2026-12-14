@@ -27,7 +27,7 @@ jobs:
           gh api "$api/artifacts/16723575219" | jq -e '.workflow_run.id == 49225900704 and .name == "LocalAgent-Windows-x64"'
           gh api "$api/artifacts/16723575219/zip" > artifact.zip
           echo "167cc0d5169f9c7d8c0b75e3ec01720e5ad0c21526400a51ad2dd5b636f54771  artifact.zip" | sha256sum -c -
-          unzip -p artifact.zip LICENSE | cmp LICENSE -
+          unzip -p artifact.zip LICENSE | sed 's/\r$//' | cmp LICENSE -
           unzip -p artifact.zip dist/LocalAgent.exe > LocalAgent.exe
           file LocalAgent.exe | grep -E 'PE32\+.*x86-64'
           sha256sum LocalAgent.exe | tee SHA256SUMS.txt

@@ -1,0 +1,63 @@
+"""Format completed answers without loading embedded content."""
+
+from html import escape
+from markdown_it import MarkdownIt
+from pygments import highlight
+from pygments.styles.monokai import MonokaiStyle
+from pygments.formatters.html import HtmlFormatter
+from pygments.lexers.python import PythonLexer
+from pygments.lexers.javascript import JavascriptLexer
+from pygments.lexers.data import JsonLexer
+from pygments.lexers.shell import BashLexer
+from PySide6.QtWidgets import QTextBrowser
+
+LEXERS = {
+    "py": PythonLexer,
+    "python": PythonLexer,
+    "js": JavascriptLexer,
+    "javascript": JavascriptLexer,
+    "json": JsonLexer,
+    "sh": BashLexer,
+    "bash": BashLexer,
+}
+FORMAT = HtmlFormatter(nowrap=True, noclasses=True, style=MonokaiStyle)
+
+
+def code(text, language, attrs):
+    lexer = LEXERS.get(language.lower())
+    if not lexer or len(text) > 16000:
+        return escape(text)
+    return highlight(text, lexer(), FORMAT)
+
+
+MD = MarkdownIt(
+    "commonmark", {"html": False, "highlight": code, "breaks": True}
+).disable(["image", "link", "autolink"])
+MD.enable("table")
+
+
+def transcript(messages, roles):
+    sections = []
+    for message in messages:
+        role = message["role"]
+        text = message["content"]
+        color = {"user": "#81dfc8", "assistant": "#abbcff", "tool": "#efbf80"}[role]
+        body = (
+            MD.render(text)
+            if role == "assistant" and len(text) <= 65536
+            else "<p>" + escape(text).replace("\n", "<br>") + "</p>"
+        )
+        sections.append(f'<h4 style="color:{color}">{escape(roles[role])}</h4>{body}')
+    return "".join(sections)
+
+
+class Conversation(QTextBrowser):
+    def __init__(self):
+        super().__init__()
+        self.setOpenLinks(False)
+        self.document().setDefaultStyleSheet(
+            "pre,code { background-color:#0b1020; color:#dde6ff; } h4 { margin-top:20px; margin-bottom:5px } p { margin:6px 0; }"
+        )
+
+    def loadResource(self, kind, url):
+        return None

@@ -4,6 +4,17 @@
 
 [Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話と計算ごとの承認に対応します。
 
+## ソースから v0.2.0 プレビューを試す
+
+リリースのリンクは安定版です。レビュー中の機能は下記のソース起動手順で試せます。
+
+- 未接続時は「導入ガイド」で確認後に公式サイトを開きます。起動後は「再確認」を押すか、10 秒ごとの自動確認を待ちます。
+- CPU、RAM、最初の NVIDIA GPU の使用率と使用中の VRAM を約 2 秒ごとに表示します。取得できない値は「—」です。推奨モデルをクリックすると選択できます。システムとコンテキスト用の余裕を残し、空き RAM と空き VRAM のうち余裕がある方から推定します。長い会話では不足する場合があります。
+- 進捗はレイヤー単位です。中止すると接続が切れ、再試行で同じモデルを要求します。キャッシュは Ollama が管理します。
+- 返信完了後は Markdown と Python、JavaScript、JSON、Bash のコード強調に対応します。生成中や長大な返信はプレーンテキストです。画像やリンクは無効です。
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+
 ## Windows x64 で起動する
 
 1. [Ollama](https://ollama.com/download/windows) をインストールして起動し、[リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)から **LocalAgent.exe** と **SHA256SUMS.txt** を取得します。
@@ -22,7 +33,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-サイドバーで日本語を選びます。推奨モデルか軽量な `qwen2.5:0.5b` を入力し、「モデル取得」でダウンロードを承認します。「更新」でモデルを選び、Ctrl+Enter で送信します。取得には通信と空き容量が必要です。推奨値は nvidia-smi が返す最初の GPU の VRAM または RAM の半分から推定します。メモリが足りない場合は小さなモデルを選んでください。
+サイドバーで日本語を選びます。推奨モデルか軽量な `qwen2.5:0.5b` を入力し、「モデル取得」でダウンロードを承認します。「更新」でモデルを選び、Ctrl+Enter で送信します。取得には通信と空き容量が必要です。メモリが足りない場合は小さなモデルを選んでください。
 
 ## 権限とプライバシー
 

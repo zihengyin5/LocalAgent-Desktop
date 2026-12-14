@@ -4,6 +4,17 @@
 
 基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的计算工具。
 
+## 从源码体验 v0.2.0 预览版
+
+下方发布链接指向稳定版。请按源码步骤运行审核中的版本。
+
+- 未连接时点击「安装指南」，确认后打开官网。启动 Ollama 后点击「检查连接」，也可等待每 10 秒一次的自动检测。
+- 每约 2 秒刷新 CPU、内存和第一块 NVIDIA 显卡的负载及已用/总显存。无法通过 nvidia-smi 读取的值显示为“—”。点击推荐项可选用该模型。算法预留系统及上下文空间，按可用内存和空闲显存中较充足的一项估算。长上下文仍可能超出容量。
+- 进度按当前层显示。取消会断开下载请求，重试会重新请求同一模型。缓存和部分文件由 Ollama 管理。
+- 回复完成后显示 Markdown，支持 Python、JavaScript、JSON、Bash 围栏代码高亮。流式输出和超长回复保留纯文本，图片和链接不激活。
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+
 ## Windows x64 快速使用
 
 1. 安装并启动 [Ollama](https://ollama.com/download/windows)，在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载 **LocalAgent.exe** 和 **SHA256SUMS.txt**。
@@ -22,7 +33,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-保留推荐模型，或输入较小的 `qwen2.5:0.5b` 试用。点击「下载模型」并确认，完成后点击「刷新模型」，选中模型并按 Ctrl+Enter 发送。下载需要网络和磁盘空间。推荐值根据 nvidia-smi 返回的第一块显卡显存或系统内存的一半估算。内存不足时请换用更小的模型。
+保留推荐模型，或输入较小的 `qwen2.5:0.5b` 试用。点击「下载模型」并确认，完成后点击「刷新模型」，选中模型并按 Ctrl+Enter 发送。下载需要网络和磁盘空间。内存不足时请换用更小的模型。
 
 ## 权限与隐私
 

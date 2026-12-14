@@ -7,11 +7,14 @@ import os, shutil
 BASE = "http://127.0.0.1:11434"
 
 
-def hardware():
-    ram = psutil.virtual_memory().total / 1024**3
-    gpu = "Unknown"
+def hardware(sample_gpu=True):
+    mem = psutil.virtual_memory()
+    gpu = "—"
+    load = free = None
     vram = 0
     try:
+        if not sample_gpu:
+            raise FileNotFoundError
         if os.name == "nt":
             executable = (
                 pathlib.Path(os.environ["SystemRoot"]) / "System32" / "nvidia-smi.exe"
@@ -23,35 +26,43 @@ def hardware():
         s = subprocess.check_output(
             [
                 str(executable),
-                "--query-gpu=name,memory.total",
+                "--query-gpu=name,memory.total,memory.free,utilization.gpu",
                 "--format=csv,noheader,nounits",
             ],
             text=True,
-            timeout=5,
+            timeout=2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            stderr=subprocess.DEVNULL,
         )
-        gpu, m = s.splitlines()[0].rsplit(",", 1)
+        gpu, m, available, busy = s.splitlines()[0].rsplit(",", 3)
         vram = float(m) / 1024
+        free = float(available) / 1024
+        load = int(busy)
     except (KeyError, OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
     return {
         "cpu": platform.processor() or platform.machine(),
-        "ram": round(ram, 1),
+        "ram": round(mem.total / 2**30, 1),
+        "available": round(mem.available / 2**30, 1),
+        "ram_percent": mem.percent,
+        "cpu_percent": psutil.cpu_percent(),
+        "gpu_percent": load,
+        "free_vram": free,
         "gpu": gpu,
         "vram": round(vram, 1),
     }
 
 
 def recommend(h):
-    n = h["vram"] or h["ram"] / 2
-    return (
-        "qwen2.5:0.5b"
-        if n < 2
-        else (
-            "qwen2.5:1.5b"
-            if n < 4
-            else "qwen2.5:3b" if n < 8 else "qwen2.5:7b" if n < 16 else "qwen2.5:14b"
-        )
-    )
+    # Leave room for the OS and context cache. Do not double count shared RAM.
+    ram = min(h["ram"] * 0.75, h.get("available", h["ram"])) - 1
+    free = h.get("free_vram")
+    gpu = (free if free is not None else h["vram"] * 0.75) - 0.75
+    budget = max(ram, gpu)
+    for minimum, tag in [(12, "14b"), (6.5, "7b"), (3, "3b"), (1.6, "1.5b")]:
+        if budget >= minimum:
+            return "qwen2.5:" + tag
+    return "qwen2.5:0.5b"
 
 
 @contextmanager

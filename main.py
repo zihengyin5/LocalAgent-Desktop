@@ -66,9 +66,6 @@ class Worker(QThread):
                 for x in core.stream("/api/chat", self.data):
                     self.calls.extend(x.get("message", {}).get("tool_calls") or [])
                     self.chunk.emit(x.get("message", {}).get("content", ""))
-            elif self.kind == "pull":
-                for x in core.stream("/api/pull", {"model": self.data}):
-                    self.result.emit(x.get("status", ""))
             elif self.kind == "delete":
                 with core.local_request(
                     "DELETE", "/api/delete", json={"model": self.data}, timeout=30
@@ -85,14 +82,19 @@ class Worker(QThread):
 from PySide6.QtWidgets import QCheckBox, QListWidget
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QShortcut
-from ui import STYLE, WORDS
+from ui import STYLE, WORDS, EXTRA
+from services import Services
+from rendering import Conversation, transcript
+from PySide6.QtWidgets import QProgressBar
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QUrl
 
 
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("LocalAgent Desktop")
-        self.resize(1050, 720)
+        self.resize(1120, 760)
         self.setStyleSheet(STYLE)
         self.worker = None
         self.readonly = False
@@ -122,6 +124,8 @@ class Window(QMainWindow):
         self.new.clicked.connect(self.create)
         self.history = QListWidget()
         self.history.setFixedWidth(212)
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.history.setTextElideMode(Qt.ElideRight)
         side.addWidget(self.history, 1)
         self.history.currentRowChanged.connect(self.select)
         self.remove = QPushButton()
@@ -130,15 +134,36 @@ class Window(QMainWindow):
         layout = QVBoxLayout()
         body.addLayout(layout, 1)
         layout.setSpacing(12)
-        h = core.hardware()
-        self.suggest = core.recommend(h)
-        self.info = QLabel()
+        self.services = Services(self)
+        self.connected = None
+        self.started = False
+        self.services.sampled.connect(self.metrics)
+        self.services.online.connect(self.connection)
+        self.services.progress.connect(self.progress)
+        self.services.finished.connect(self.downloaded)
+        self.connectionLabel = QLabel()
+        side.addWidget(self.connectionLabel)
+        self.install = QPushButton()
+        self.install.clicked.connect(self.guide)
+        side.addWidget(self.install)
+        self.check = QPushButton()
+        self.check.clicked.connect(self.services.probe)
+        side.addWidget(self.check)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.cards = []
+        for _ in range(4):
+            card = QLabel()
+            card.setObjectName("metric")
+            card.setAlignment(Qt.AlignCenter)
+            row.addWidget(card, 1)
+            self.cards.append(card)
+        self.info = QPushButton()
+        self.info.setObjectName("suggest")
+        self.info.clicked.connect(lambda: self.model.setCurrentText(self.suggest))
         layout.addWidget(self.info)
-        layout.addWidget(
-            QLabel(
-                f"{h['cpu']}   ·   RAM {h['ram']} GiB   ·   {h['gpu']}   ·   VRAM {h['vram'] or '—'} GiB"
-            )
-        )
+        self.stats = core.hardware(False)
+        self.suggest = core.recommend(self.stats)
         bar = QHBoxLayout()
         layout.addLayout(bar)
         self.model = QComboBox()
@@ -148,7 +173,17 @@ class Window(QMainWindow):
         self.buttons = []
         for fn in (self.refresh, self.pull, self.delete):
             self.add_button(bar, fn)
-        self.chat = QPlainTextEdit()
+        self.transfer = QProgressBar()
+        self.cancel = QPushButton()
+        self.retry = QPushButton()
+        self.cancel.clicked.connect(self.services.cancel)
+        self.retry.clicked.connect(self.retryDownload)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        for widget in (self.transfer, self.cancel, self.retry):
+            row.addWidget(widget)
+            widget.hide()
+        self.chat = Conversation()
         self.chat.setReadOnly(True)
         layout.addWidget(self.chat, 1)
         self.prompt = QPlainTextEdit()
@@ -171,6 +206,80 @@ class Window(QMainWindow):
         self.lang.currentTextChanged.connect(self.translate)
         self.translate(self.lang.currentText())
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.started:
+            self.started = True
+            self.services.start()
+
+    def guide(self):
+        if self.confirm(self.extra[9]):
+            QDesktopServices.openUrl(QUrl("https://ollama.com/download"))
+
+    def connection(self, online):
+        self.connected = online
+        self.connectionLabel.setText(
+            "●  Ollama  ·  " + self.extra[0 if online is None else 1 if online else 2]
+        )
+        self.connectionLabel.setObjectName("connected" if online else "offline")
+        self.connectionLabel.setStyleSheet(
+            "color:#81dfc8" if online else "color:#efbf80"
+        )
+        self.install.setVisible(online is False)
+        self.check.setVisible(online is False)
+
+    def metrics(self, h):
+        self.stats = h
+        self.suggest = core.recommend(h)
+        low = h["available"] < 2 and (h["free_vram"] or 0) < 2
+        self.info.setText(
+            self.extra[12] if low else self.t[2] + "   ·   " + self.suggest + "   ↗"
+        )
+        self.info.setEnabled(not low and not self.worker and self.services.pull is None)
+        gpu = h["gpu_percent"]
+        free = h["free_vram"]
+        values = [
+            f"CPU  {h['cpu_percent']:.0f}%",
+            f"RAM  {h['ram_percent']:.0f}%",
+            "GPU  " + ("—" if gpu is None else f"{gpu}%"),
+            "VRAM  "
+            + (
+                "—"
+                if free is None
+                else f"{max(0,h['vram']-free):.1f}/{h['vram']:g} GiB"
+            ),
+        ]
+        for card, value, tip in zip(
+            self.cards,
+            values,
+            [h["cpu"], f"{h['available']} / {h['ram']} GiB", h["gpu"], h["gpu"]],
+        ):
+            card.setText(value)
+            card.setToolTip(tip)
+
+    def progress(self, status, percent):
+        self.status.setText(status)
+        self.transfer.setRange(0, 100 if percent >= 0 else 0)
+        if percent >= 0:
+            self.transfer.setFormat(self.extra[10] + "  %p%")
+            self.transfer.setValue(percent)
+
+    def retryDownload(self):
+        self.model.setCurrentText(self.lastModel)
+        self.pull()
+
+    def downloaded(self, error, cancelled):
+        self.cancel.hide()
+        self.transfer.hide()
+        self.retry.setVisible(bool(error or cancelled))
+        self.status.setText(error or self.extra[7 if cancelled else 8])
+        self.unlock()
+        if not error and not cancelled:
+            if self.model.findText(self.lastModel) < 0:
+                self.model.addItem(self.lastModel)
+            self.model.setCurrentText(self.lastModel)
+        self.services.probe()
+
     def add_button(self, bar, fn):
         b = QPushButton()
         b.clicked.connect(fn)
@@ -184,7 +293,14 @@ class Window(QMainWindow):
             b.setText(LANG[l][i])
         self.new.setText("+  " + t[0])
         self.remove.setText(t[1])
-        self.info.setText(t[2] + "   ·   " + self.suggest)
+        self.extra = EXTRA[l].split("|")
+        self.install.setText(self.extra[3])
+        self.check.setText(self.extra[4])
+        self.cancel.setText(self.extra[5])
+        self.retry.setText(self.extra[6])
+        self.info.setToolTip(self.extra[11])
+        self.metrics(self.stats)
+        self.connection(self.connected)
         self.agent.setText(t[4])
         self.prompt.setPlaceholderText(t[3])
         self.chat.setPlaceholderText(t[23])
@@ -202,9 +318,7 @@ class Window(QMainWindow):
         self.history.setCurrentRow(self.index)
         self.history.blockSignals(False)
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
-        self.chat.setPlainText(
-            "\n\n".join(roles[m["role"]] + "\n" + m["content"] for m in self.messages)
-        )
+        self.chat.setHtml(transcript(self.messages, roles))
         self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
 
     def select(self, i):
@@ -262,7 +376,13 @@ class Window(QMainWindow):
         self.worker.failed.connect(self.fail)
         self.worker.result.connect(self.result)
         self.worker.finished.connect(self.done)
+        self.lock()
+        self.worker.start()
+
+    def lock(self):
+        self.retry.hide()
         self.controls = self.buttons + [
+            self.info,
             self.new,
             self.remove,
             self.history,
@@ -273,7 +393,12 @@ class Window(QMainWindow):
         for b in self.controls:
             b.setEnabled(False)
         self.status.setText(self.t[14])
-        self.worker.start()
+
+    def unlock(self):
+        for b in self.controls:
+            b.setEnabled(True)
+        self.remove.setEnabled(not self.readonly)
+        self.metrics(self.stats)
 
     def fail(self, s):
         self.error = True
@@ -326,14 +451,12 @@ class Window(QMainWindow):
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
             self.render()
-        for b in self.controls:
-            b.setEnabled(True)
-        self.remove.setEnabled(not self.readonly)
+        self.worker = None
+        self.unlock()
         if not self.error:
             self.status.setText(self.t[6])
         if worker.kind == "chat":
             self.save()
-        self.worker = None
 
     def refresh(self):
         self.start("refresh", None)
@@ -341,7 +464,12 @@ class Window(QMainWindow):
     def pull(self):
         m = self.model.currentText().strip()
         if m and self.confirm(self.t[20] + "\n" + m):
-            self.start("pull", m)
+            self.lastModel = m
+            self.lock()
+            self.cancel.show()
+            self.transfer.setRange(0, 0)
+            self.transfer.show()
+            self.services.download(m)
 
     def delete(self):
         m = self.model.currentText().strip()
@@ -356,7 +484,8 @@ class Window(QMainWindow):
         )
         if tools:
             payload["tools"] = core.TOOLS
-        self.chat.appendPlainText("\n" + self.t[12] + "\n")
+        self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
+        self.chat.insertPlainText("\n" + self.t[12] + "\n")
         self.start("chat", payload)
 
     def send(self):
@@ -364,7 +493,7 @@ class Window(QMainWindow):
         if not self.model.currentText().strip():
             self.status.setText(self.t[22])
             return
-        if not s or self.worker:
+        if not s or self.worker or self.services.pull is not None:
             return
         self.messages.append(dict(role="user", content=s))
         self.prompt.clear()
@@ -392,6 +521,8 @@ class Window(QMainWindow):
                 self.fail(str(e))
 
     def closeEvent(self, e):
+        if self.services.pull is not None:
+            self.services.cancel()
         if self.worker:
             self.status.setText(self.t[7])
             e.ignore()
@@ -404,5 +535,13 @@ if __name__ == "__main__":
     w = Window()
     w.show()
     if "--smoke" in sys.argv:
+        w.chat.setHtml(
+            transcript(
+                [{"role": "assistant", "content": "```python\nreturn 42\n```"}],
+                {"assistant": "Assistant"},
+            )
+        )
+        if "return 42" not in w.chat.toPlainText():
+            sys.exit(1)
         QTimer.singleShot(400, app.quit)
     sys.exit(app.exec())

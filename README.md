@@ -4,6 +4,17 @@
 
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each calculator request.
 
+## v0.2.0 preview from source
+
+Run the source instructions below to try the changes under review. The release link points to the current stable version.
+
+- When offline, select **Setup guide** to open the official installer page after confirmation. Start Ollama and click **Check again**. Automatic checks run every 10 seconds.
+- CPU and RAM update about every two seconds. GPU load and used/total VRAM require the first NVIDIA device reported by nvidia-smi. A dash means unavailable. Click the suggestion to apply it. The estimate reserves system and context memory and uses the larger of the RAM and GPU budgets. Large contexts may still run out of memory.
+- Percentages refer to the current layer. Cancel closes the request. Retry asks for the same model again. Ollama controls caching and may keep partial files.
+- Completed replies support Markdown and fenced Python, JavaScript, JSON and Bash. Streaming and very long replies stay plain. Images and links are inactive.
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+
 ## Windows x64 quick start
 
 1. Install [Ollama](https://ollama.com/download/windows) and launch it. Download **LocalAgent.exe** and **SHA256SUMS.txt** from the [release page](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest).
@@ -22,7 +33,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Click **Pull model**, confirm the download, then **Refresh**, select the model and press Ctrl+Enter to send. Downloads require internet and disk space. The estimate uses the first NVIDIA GPU reported by nvidia-smi or half of system RAM. If memory runs low, use a smaller model.
+Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Click **Pull model**, confirm the download, then **Refresh**, select the model and press Ctrl+Enter to send. Downloads require internet and disk space. If memory runs low, use a smaller model.
 
 ## Control and privacy
 

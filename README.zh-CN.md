@@ -1,0 +1,34 @@
+# LocalAgent Desktop
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
+基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的计算工具。
+
+## 快速开始
+
+安装并启动 Ollama，安装带 pip 的 Python 3.12。解压源码，在 main.py 所在目录打开终端，建议使用虚拟环境。
+
+```sh
+python -m pip install -r requirements.txt
+python main.py
+```
+
+保留推荐模型，或输入较小的 `qwen2.5:0.5b` 试用。点击「下载模型」并确认，完成后点击「刷新模型」，选中模型并按 Ctrl+Enter 发送。下载需要网络和磁盘空间。推荐值根据 nvidia-smi 返回的第一块显卡显存或系统内存的一半估算。内存不足时请换用更小的模型。
+
+## 权限与隐私
+
+客户端连接 `127.0.0.1:11434`。无法连接时请启动 Ollama 或运行 `ollama serve` 后刷新。云模型可能上传完整的当前会话，敏感内容请使用本地模型。记录以明文存放在 `~/.localagent-desktop/chat.json`。升级前建议备份，旧记录会在保存时迁移。删除会话仅移除选中的会话。文件损坏时暂停保存，修复后请重启。
+
+手动读取文件最多将 64 KiB 的 UTF-8 文本插入草稿，发送前请检查。模型请求计算默认关闭，需要支持工具的模型，每条算式都需确认。拒绝后模型收到拒绝提示。模型无法执行命令或自行读文件。
+
+## 测试与 Windows 打包
+
+先运行测试。设置环境变量 LOCALAGENT_TEST_MODEL 为已安装的模型名即可启用真实对话测试。最后两条命令在 Windows x64 上运行。GitHub Actions 会在 Linux 和 Windows 测试，Windows 构建成功后上传未签名的 EXE。Ollama 和模型需要单独安装。
+
+```sh
+python -m unittest -v
+python -m pip install "pyinstaller>=6.10,<7"
+python build.py
+```
+
+`dist/LocalAgent.exe` · [MIT](LICENSE)

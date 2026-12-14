@@ -1,0 +1,124 @@
+import os, tempfile, unittest, time
+from pathlib import Path
+from unittest.mock import patch, Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import core, main
+
+app = main.QApplication.instance() or main.QApplication([])
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "chat.json"
+        p = patch.object(main, "STORE", self.path)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_math(self):
+        self.assertEqual(core.calculate("-(4+5)/3"), -3)
+        for x in ["True", 'open("a")', "2**30", "1e400", "1" * 201]:
+            with self.assertRaises(ValueError):
+                core.calculate(x)
+
+    def test_file(self):
+        self.path.write_bytes(b"a" * 70000)
+        self.assertEqual(len(core.read_file(self.path)), 65536)
+        with self.assertRaises(ValueError):
+            core.read_file("bad.exe")
+
+    def test_legacy(self):
+        self.path.write_text('[{"role":"user","content":"hello"}]')
+        chats = core.load(self.path)
+        chats.append([])
+        core.save(self.path, chats)
+        self.assertEqual(core.load(self.path), chats)
+
+    def test_corruption(self):
+        self.path.write_text("{")
+        w = main.Window()
+        w.create()
+        self.assertEqual(self.path.read_text(), "{")
+        w.close()
+
+    def test_ui(self):
+        w = main.Window()
+        for lang in main.LANG:
+            w.lang.setCurrentText(lang)
+            self.assertEqual(w.buttons[-1].text(), main.LANG[lang][3])
+        w.prompt.setPlainText("draft")
+        w.create()
+        w.history.setCurrentRow(0)
+        self.assertEqual(w.prompt.toPlainText(), "draft")
+        w.confirm = lambda text: True
+        w.clear()
+        self.assertEqual(core.load(self.path), [[]])
+        w.close()
+
+    def test_unknown(self):
+        with self.assertRaises(ValueError):
+            core.tool_result({"function": {"name": "unknown"}}, self.fail)
+
+    def test_truncated(self):
+        with patch.object(core.requests, "post") as post:
+            post.return_value.__enter__.return_value.iter_lines.return_value = [
+                b'{"done":false}'
+            ]
+            with self.assertRaises(RuntimeError):
+                list(core.stream("/api/chat", {}))
+
+    def wait(self, w):
+        end = time.monotonic() + 30
+        while w.worker and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(w.worker)
+        self.assertFalse(w.error, w.status.text())
+
+    def test_agent(self):
+        for allow in (True, False):
+            w = main.Window()
+            w.create()
+            w.agent.setChecked(True)
+            w.confirm = Mock(return_value=allow)
+            call = {
+                "function": {"name": "calculate", "arguments": {"expression": "2+3"}}
+            }
+            with patch.object(
+                core,
+                "stream",
+                side_effect=[
+                    [{"message": {"tool_calls": [call]}}],
+                    [{"message": {"content": "OK"}}],
+                ],
+            ) as api:
+                w.prompt.setPlainText("calculate")
+                w.send()
+                self.wait(w)
+                w.confirm.assert_called_once()
+                self.assertEqual(
+                    w.messages[-2]["content"], "5" if allow else "Permission denied"
+                )
+                self.assertNotIn("tools", api.call_args.args[1])
+                self.assertEqual(core.load(self.path)[-1], w.messages)
+            w.close()
+
+    def test_recommend(self):
+        self.assertEqual(core.recommend(dict(ram=8, vram=0)), "qwen2.5:3b")
+
+    @unittest.skipUnless(os.getenv("LOCALAGENT_TEST_MODEL"), "requires Ollama")
+    def test_live(self):
+        w = main.Window()
+        w.refresh()
+        self.wait(w)
+        model = os.environ["LOCALAGENT_TEST_MODEL"]
+        self.assertGreaterEqual(w.model.findText(model), 0)
+        w.model.setCurrentText(model)
+        w.prompt.setPlainText("Reply OK")
+        w.send()
+        self.wait(w)
+        self.assertTrue(w.messages[-1]["content"])
+        self.assertEqual(w.messages[-1]["role"], "assistant")
+        w.close()

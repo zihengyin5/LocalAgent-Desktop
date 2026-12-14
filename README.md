@@ -1,0 +1,34 @@
+# LocalAgent Desktop
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
+A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each calculator request.
+
+## Start here
+
+Install and start Ollama. Install Python 3.12 with pip, extract the source and open a terminal in the folder containing main.py. Use a virtual environment if possible.
+
+```sh
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Click **Pull model**, confirm the download, then **Refresh**, select the model and press Ctrl+Enter to send. Downloads require internet and disk space. The estimate uses the first NVIDIA GPU reported by nvidia-smi or half of system RAM. If memory runs low, use a smaller model.
+
+## Control and privacy
+
+The client calls `127.0.0.1:11434`. If offline, start Ollama or run `ollama serve` and refresh. Cloud models may transmit the entire active conversation. Use local models for sensitive data. History is plain text in `~/.localagent-desktop/chat.json`. Old message lists migrate on save. Back up this file before upgrading. Delete chat removes the selected conversation. Damaged history disables saving until repaired and restarted.
+
+Read file adds up to 64 KiB of UTF-8 text to the draft. Review before sending. Calculator requests are off by default and require a tool-capable model. Each expression needs approval. Rejection returns a denial to the model. No shell or model-directed file access.
+
+## Tests and Windows build
+
+Run tests first. Set LOCALAGENT_TEST_MODEL to an installed model for live testing. Run the last two commands on Windows x64. GitHub Actions also tests Linux and Windows and uploads an unsigned EXE artifact after a successful Windows build. Ollama and model weights are separate.
+
+```sh
+python -m unittest -v
+python -m pip install "pyinstaller>=6.10,<7"
+python build.py
+```
+
+`dist/LocalAgent.exe` · [MIT](LICENSE)

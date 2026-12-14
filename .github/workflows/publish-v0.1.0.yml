@@ -1,0 +1,38 @@
+name: Publish verified v0.1.0
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-v0.1.0.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'zihengyin5/LocalAgent-Desktop'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: b5e7a1fd81700f75456cfe3fb76e81a930795176
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify successful run, artifact digest, license and Windows architecture
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/49225900704" | jq -e --arg sha "$TARGET" '.head_sha == $sha and .conclusion == "success" and .event == "push" and .head_branch == "main"'
+          gh api "$api/artifacts/16723575219" | jq -e '.workflow_run.id == 49225900704 and .name == "LocalAgent-Windows-x64"'
+          gh api "$api/artifacts/16723575219/zip" > artifact.zip
+          echo "167cc0d5169f9c7d8c0b75e3ec01720e5ad0c21526400a51ad2dd5b636f54771  artifact.zip" | sha256sum -c -
+          unzip -p artifact.zip LICENSE | cmp LICENSE -
+          unzip -p artifact.zip dist/LocalAgent.exe > LocalAgent.exe
+          file LocalAgent.exe | grep -E 'PE32\+.*x86-64'
+          sha256sum LocalAgent.exe | tee SHA256SUMS.txt
+      - name: Publish the exact tested commit
+        run: |
+          set -euo pipefail
+          test -z "$(gh api repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.1.0 --jq '.[] | select(.ref=="refs/tags/v0.1.0") | .ref')"
+          gh release create v0.1.0 LocalAgent.exe SHA256SUMS.txt LICENSE --target "$TARGET" --title "LocalAgent Desktop v0.1.0" --notes-file RELEASE-v0.1.0.md

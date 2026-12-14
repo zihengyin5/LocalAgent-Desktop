@@ -4,7 +4,7 @@
 
 Local Ollama chat, conversation history, manual text attachments, calculator approval and portable Windows builds.
 
-## In review · v0.2.0
+## Released · v0.2.0
 
 - Detect the local service, guide setup and recover interrupted model pulls.
 - Display resource usage and offer a model estimate using available memory.

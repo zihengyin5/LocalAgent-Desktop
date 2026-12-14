@@ -4,9 +4,7 @@
 
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each calculator request.
 
-## v0.2.0 preview from source
-
-Run the source instructions below to try the changes under review. The release link points to the current stable version.
+## What’s new in v0.2.0
 
 - When offline, select **Setup guide** to open the official installer page after confirmation. Start Ollama and click **Check again**. Automatic checks run every 10 seconds.
 - CPU and RAM update about every two seconds. GPU load and used/total VRAM require the first NVIDIA device reported by nvidia-smi. A dash means unavailable. Click the suggestion to apply it. The estimate reserves system and context memory and uses the larger of the RAM and GPU budgets. Large contexts may still run out of memory.

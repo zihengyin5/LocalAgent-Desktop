@@ -265,8 +265,7 @@ class Window(QMainWindow):
             self.transfer.setValue(percent)
 
     def retryDownload(self):
-        self.model.setCurrentText(self.lastModel)
-        self.pull()
+        self.confirmPull(self.lastModel)
 
     def downloaded(self, error, cancelled):
         self.cancel.hide()
@@ -301,6 +300,7 @@ class Window(QMainWindow):
         self.info.setToolTip(self.extra[11])
         self.metrics(self.stats)
         self.connection(self.connected)
+        self.model.lineEdit().setPlaceholderText(t[22])
         self.agent.setText(t[4])
         self.prompt.setPlaceholderText(t[3])
         self.chat.setPlaceholderText(t[23])
@@ -336,14 +336,16 @@ class Window(QMainWindow):
         self.select(len(self.chats) - 1)
         self.save()
 
-    def save(self):
+    def save(self, chats=None):
         if self.readonly:
             self.status.setText(self.t[19])
-            return
+            return False
         try:
-            core.save(STORE, self.chats)
+            core.save(STORE, self.chats if chats is None else chats)
+            return True
         except OSError as e:
-            self.status.setText(self.t[16] + str(e))
+            self.status.setText(self.t[16] + " · " + str(e))
+            return False
 
     def confirm(self, text):
         box = QMessageBox(self)
@@ -357,16 +359,19 @@ class Window(QMainWindow):
 
     def clear(self):
         if self.confirm(self.t[10]):
-            self.chats.pop(self.index)
+            remaining = self.chats[: self.index] + self.chats[self.index + 1 :]
+            # Commit the deletion before discarding any in-memory drafts.
+            updated = remaining or [[]]
+            if not self.save(updated):
+                return
+            self.chats = updated
             self.drafts.pop(self.index)
-            if not self.chats:
-                self.chats = [[]]
+            if not remaining:
                 self.drafts = [""]
-            self.index = 0
-            self.messages = self.chats[0]
-            self.prompt.setPlainText(self.drafts[0])
+            self.index = min(self.index, len(self.chats) - 1)
+            self.messages = self.chats[self.index]
+            self.prompt.setPlainText(self.drafts[self.index])
             self.render()
-            self.save()
 
     def start(self, k, d):
         self.error = False
@@ -407,8 +412,13 @@ class Window(QMainWindow):
     def result(self, s):
         if self.worker.kind == "refresh":
             names = json.loads(s)
+            selected = self.model.currentText().strip()
             self.model.clear()
-            self.model.addItems(names or [self.suggest])
+            self.model.addItems(names)
+            if selected in names:
+                self.model.setCurrentIndex(names.index(selected))
+            elif not names:
+                self.model.setCurrentText(self.suggest)
         else:
             self.status.setText(s)
 
@@ -419,6 +429,17 @@ class Window(QMainWindow):
 
     def done(self):
         worker = self.worker
+        if worker.kind == "delete" and not self.error:
+            # Ollama treats an omitted tag as :latest.
+            def canonical(name):
+                return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+            for i in reversed(range(self.model.count())):
+                if canonical(self.model.itemText(i)) == canonical(worker.data):
+                    self.model.removeItem(i)
+            self.model.setCurrentIndex(0 if self.model.count() else -1)
+            if not self.model.count():
+                self.model.clearEditText()
         if worker.kind == "chat":
             try:
                 if not self.error:
@@ -462,8 +483,11 @@ class Window(QMainWindow):
         self.start("refresh", None)
 
     def pull(self):
-        m = self.model.currentText().strip()
+        self.confirmPull(self.model.currentText().strip())
+
+    def confirmPull(self, m):
         if m and self.confirm(self.t[20] + "\n" + m):
+            self.model.setCurrentText(m)
             self.lastModel = m
             self.lock()
             self.cancel.show()

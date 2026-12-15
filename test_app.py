@@ -57,6 +57,80 @@ class Tests(unittest.TestCase):
         self.assertEqual(core.load(self.path), [[]])
         w.close()
 
+    def test_refresh_keeps_selected_model(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.model.setCurrentText("second:3b")
+        with patch.object(core, "models", return_value=["first:7b", "second:3b"]):
+            w.refresh()
+            self.wait(w)
+        self.assertEqual(w.model.currentText(), "second:3b")
+
+    def test_delete_updates_model_picker(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.confirm = lambda _: True
+        w.model.clear()
+        w.model.addItems(["first:7b", "second:3b"])
+        with patch.object(core, "local_request"):
+            w.delete()
+            self.wait(w)
+            self.assertEqual(w.model.currentText(), "second:3b")
+            self.assertEqual(w.model.findText("first:7b"), -1)
+            w.delete()
+            self.wait(w)
+        self.assertEqual(w.model.count(), 0)
+        self.assertEqual(w.model.currentText(), "")
+
+    def test_failed_history_delete_preserves_chat_and_draft(self):
+        core.save(self.path, [[dict(role="user", content="keep")]])
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.confirm = lambda _: True
+        w.prompt.setPlainText("draft")
+        with patch.object(core, "save", side_effect=OSError("disk full")):
+            w.clear()
+        self.assertEqual(w.chats, core.load(self.path))
+        self.assertEqual(w.prompt.toPlainText(), "draft")
+        self.assertIn("disk full", w.status.text())
+
+    def test_cancelled_retry_keeps_edited_model(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.lastModel = "previous:7b"
+        w.model.setCurrentText("edited:3b")
+        w.confirm = lambda _: False
+        w.retryDownload()
+        self.assertEqual(w.model.currentText(), "edited:3b")
+
+    def test_delete_matches_default_tag_and_preserves_other_versions(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.confirm = lambda _: True
+        w.model.clear()
+        w.model.addItems(["demo:latest", "demo:3b"])
+        w.model.setCurrentText("demo")
+        with patch.object(core, "local_request"):
+            w.delete()
+            self.wait(w)
+        self.assertEqual(w.model.count(), 1)
+        self.assertEqual(w.model.currentText(), "demo:3b")
+
+    def test_delete_middle_chat_keeps_neighbor_drafts(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.confirm = lambda _: True
+        w.prompt.setPlainText("first")
+        w.create()
+        w.create()
+        w.prompt.setPlainText("third")
+        w.history.setCurrentRow(1)
+        w.clear()
+        self.assertEqual(w.prompt.toPlainText(), "third")
+        w.history.setCurrentRow(0)
+        self.assertEqual(w.prompt.toPlainText(), "first")
+        self.assertEqual(len(core.load(self.path)), 2)
+
     def test_unknown(self):
         with self.assertRaises(ValueError):
             core.tool_result({"function": {"name": "unknown"}}, self.fail)

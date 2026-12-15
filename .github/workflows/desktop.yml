@@ -39,9 +39,9 @@ jobs:
             LICENSE
           if-no-files-found: error
 
-  publish-v020:
+  publish-v021:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'zihengyin5/LocalAgent-Desktop' && github.event.head_commit.message == 'Publish LocalAgent Desktop v0.2.0'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'zihengyin5/LocalAgent-Desktop' && github.event.head_commit.message == 'Publish LocalAgent Desktop v0.2.1'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,7 +54,7 @@ jobs:
         with:
           name: LocalAgent-Windows-x64
           path: verified
-      - name: Verify Windows build and publish v0.2.0
+      - name: Verify Windows build and publish v0.2.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,6 +63,6 @@ jobs:
           cp verified/dist/LocalAgent.exe LocalAgent.exe
           file LocalAgent.exe | grep -E 'PE32\+.*x86-64'
           sha256sum LocalAgent.exe | tee SHA256SUMS.txt
-          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.2.0" --jq '.[] | select(.ref=="refs/tags/v0.2.0") | .ref')
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.2.1" --jq '.[] | select(.ref=="refs/tags/v0.2.1") | .ref')
           test -z "$refs"
-          gh release create v0.2.0 LocalAgent.exe SHA256SUMS.txt LICENSE --target "$GITHUB_SHA" --title "LocalAgent Desktop v0.2.0" --notes-file RELEASE-v0.2.0.md
+          gh release create v0.2.1 LocalAgent.exe SHA256SUMS.txt LICENSE --target "$GITHUB_SHA" --title "LocalAgent Desktop v0.2.1" --notes-file RELEASE-v0.2.1.md

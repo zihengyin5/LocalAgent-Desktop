@@ -4,6 +4,17 @@
 
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each calculator request.
 
+
+![LocalAgent Desktop](docs/screenshot.png)
+
+## Highlights
+
+- **Hardware-aware model picks** — live CPU/RAM/GPU/VRAM readouts and a memory-fit estimate that suggests a model your machine can actually run.
+- **Approval-first tools** — the calculator tool is off by default and every call needs your OK. No shell, no model-directed file access.
+- **Private by default** — chats stay in a local file, requests go to `127.0.0.1:11434` only.
+- **Trilingual UI** — English, 简体中文, 日本語.
+- **Portable Windows build** — single unsigned EXE with SHA256 checksum, no Python needed.
+
 ## What’s new in v0.2.0
 
 - When offline, select **Setup guide** to open the official installer page after confirmation. Start Ollama and click **Check again**. Automatic checks run every 10 seconds.

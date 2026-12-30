@@ -17,9 +17,9 @@ WORDS = {
 }
 
 EXTRA = {
-    "中文": "检测中|已连接|未连接|安装指南|检查连接|取消下载|重试下载|已取消下载|下载完成|请从官网安装并启动 Ollama，或运行 ollama serve。返回后点击「检查连接」。打开官方下载页？|当前分层进度|使用推荐模型|可用内存很低，请先释放内存。",
-    "English": "Checking|Connected|Offline|Setup guide|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.",
-    "日本語": "確認中|接続済み|未接続|導入ガイド|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。",
+    "中文": "检测中|已连接|未连接|安装指南|检查连接|取消下载|重试下载|已取消下载|下载完成|请从官网安装并启动 Ollama，或运行 ollama serve。返回后点击「检查连接」。打开官方下载页？|当前分层进度|使用推荐模型|可用内存很低，请先释放内存。|停止生成|已停止生成|[生成中断]",
+    "English": "Checking|Connected|Offline|Setup guide|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.|Stop|Generation stopped|[Generation interrupted]",
+    "日本語": "確認中|接続済み|未接続|導入ガイド|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。|生成を停止|生成を停止しました|[生成が中断されました]",
 }
 STYLE += """
 QTextBrowser {background:#141b29; border:1px solid #293348; border-radius:14px; padding: 12px 20px; font-size:16px; selection-background-color:#415985;}

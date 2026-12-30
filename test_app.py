@@ -188,6 +188,63 @@ class Tests(unittest.TestCase):
                 self.assertEqual(core.load(self.path)[-1], w.messages)
             w.close()
 
+    def wait_idle(self, w):
+        end = time.monotonic() + 30
+        while w.worker and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(w.worker)
+
+    def test_send_save_failure_keeps_draft(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.prompt.setPlainText("hello")
+        with patch.object(core, "save", side_effect=OSError("disk full")):
+            w.send()
+        self.assertEqual(w.prompt.toPlainText(), "hello")
+        self.assertEqual(w.messages, [])
+        self.assertIn("disk full", w.status.text())
+
+    def test_failed_stream_keeps_partial_answer(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        def broken(*args, **kwargs):
+            yield {"message": {"content": "partial"}}
+            raise RuntimeError("connection lost")
+        with patch.object(core, "stream", side_effect=broken):
+            w.prompt.setPlainText("question")
+            w.send()
+            self.wait_idle(w)
+        self.assertEqual(w.messages[0]["content"], "question")
+        self.assertIn("partial", w.messages[1]["content"])
+        self.assertIn("中断", w.messages[1]["content"])
+
+    def test_failed_stream_restores_question(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        with patch.object(core, "stream", side_effect=RuntimeError("down")):
+            w.prompt.setPlainText("retry me")
+            w.send()
+            self.wait_idle(w)
+        self.assertEqual(w.messages, [])
+        self.assertEqual(w.prompt.toPlainText(), "retry me")
+
+    def test_stream_stops_on_done_and_cancel(self):
+        import threading
+        with patch.object(core, "local_request") as post:
+            post.return_value.__enter__.return_value.iter_lines.return_value = [
+                b'{"done":true}', b'{"done":false}'
+            ]
+            self.assertEqual(len(list(core.stream("/api/chat", {}))), 1)
+            cancel = threading.Event()
+            cancel.set()
+            post.return_value.__enter__.return_value.iter_lines.return_value = [
+                b'{"done":false}'
+            ]
+            with self.assertRaises(core.StreamCancelled):
+                list(core.stream("/api/chat", {}, cancel=cancel))
+
+
     def test_recommend(self):
         self.assertEqual(core.recommend(dict(ram=8, vram=0)), "qwen2.5:3b")
 

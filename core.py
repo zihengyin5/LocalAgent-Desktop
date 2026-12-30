@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-import json, tempfile, math
+import json, tempfile, math, threading, time
 import ast, operator, pathlib, platform, subprocess
 import psutil, requests
 import os, shutil
@@ -87,18 +87,55 @@ def models():
         return names
 
 
-def stream(endpoint, payload):
+class StreamCancelled(Exception):
+    pass
+
+
+def stream(endpoint, payload, cancel=None, deadline=600):
+    started = time.monotonic()
     with local_request(
         "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
     ) as r:
+        finished = threading.Event()
+        if cancel is not None:
+            def close_on_cancel():
+                while not finished.is_set():
+                    if cancel.wait(0.1):
+                        try:
+                            # Force a blocked recv() to return; close()
+                            # alone can wait on the buffered reader.
+                            r.raw._connection.sock.shutdown(2)
+                        except Exception:
+                            pass
+                        r.close()
+                        return
+
+            watcher = threading.Thread(target=close_on_cancel, daemon=True)
+            watcher.start()
         complete = False
-        for line in r.iter_lines():
-            if line:
-                x = json.loads(line)
-                if x.get("error"):
-                    raise RuntimeError(x["error"])
-                complete = x.get("done") is True or x.get("status") == "success"
-                yield x
+        try:
+            for line in r.iter_lines():
+                if cancel is not None and cancel.is_set():
+                    raise StreamCancelled
+                if time.monotonic() - started > deadline:
+                    raise RuntimeError("Ollama response timed out")
+                if line:
+                    x = json.loads(line)
+                    if x.get("error"):
+                        raise RuntimeError(x["error"])
+                    complete = x.get("done") is True or x.get("status") == "success"
+                    yield x
+                    if complete:
+                        finished.set()
+                        return
+        except Exception:
+            finished.set()
+            if cancel is not None and cancel.is_set():
+                raise StreamCancelled from None
+            raise
+        finished.set()
+        if cancel is not None and cancel.is_set():
+            raise StreamCancelled
         if not complete:
             raise RuntimeError("Incomplete Ollama response")
 

@@ -1,5 +1,5 @@
-import sys, json, pathlib, requests
-from PySide6.QtCore import QThread, Signal
+import sys, json, pathlib, requests, threading
+from PySide6.QtCore import QThread, Signal, QLockFile
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -59,11 +59,15 @@ class Worker(QThread):
         self.kind = kind
         self.data = data
         self.calls = []
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
 
     def run(self):
         try:
             if self.kind == "chat":
-                for x in core.stream("/api/chat", self.data):
+                for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
                     self.calls.extend(x.get("message", {}).get("tool_calls") or [])
                     self.chunk.emit(x.get("message", {}).get("content", ""))
             elif self.kind == "delete":
@@ -73,6 +77,8 @@ class Worker(QThread):
                     pass
             elif self.kind == "refresh":
                 self.result.emit(json.dumps(core.models()))
+        except core.StreamCancelled:
+            self.failed.emit("cancelled")
         except requests.ConnectionError:
             self.failed.emit("offline")
         except Exception as e:
@@ -197,6 +203,10 @@ class Window(QMainWindow):
         for fn in (self.file, self.calc, self.send):
             self.add_button(bar, fn)
         self.buttons[-1].setObjectName("primary")
+        self.stop = QPushButton()
+        self.stop.clicked.connect(self.stopGeneration)
+        self.stop.hide()
+        bar.addWidget(self.stop)
         self.shortcut = QShortcut("Ctrl+Return", self)
         self.shortcut.activated.connect(self.buttons[-1].click)
         self.status = QLabel()
@@ -296,6 +306,7 @@ class Window(QMainWindow):
         self.install.setText(self.extra[3])
         self.check.setText(self.extra[4])
         self.cancel.setText(self.extra[5])
+        self.stop.setText(self.extra[13])
         self.retry.setText(self.extra[6])
         self.info.setToolTip(self.extra[11])
         self.metrics(self.stats)
@@ -381,6 +392,7 @@ class Window(QMainWindow):
         self.worker.failed.connect(self.fail)
         self.worker.result.connect(self.result)
         self.worker.finished.connect(self.done)
+        self.stop.setVisible(k == "chat")
         self.lock()
         self.worker.start()
 
@@ -407,7 +419,14 @@ class Window(QMainWindow):
 
     def fail(self, s):
         self.error = True
-        self.status.setText(self.t[15] if s == "offline" else s)
+        self.status.setText(
+            self.t[15] if s == "offline" else self.extra[14] if s == "cancelled" else s
+        )
+
+    def stopGeneration(self):
+        if self.worker and self.worker.kind == "chat":
+            self.stop.setEnabled(False)
+            self.worker.cancel()
 
     def result(self, s):
         if self.worker.kind == "refresh":
@@ -442,6 +461,8 @@ class Window(QMainWindow):
                 self.model.clearEditText()
         if worker.kind == "chat":
             try:
+                if worker.cancel_event.is_set() and not self.error:
+                    self.fail("cancelled")
                 if not self.error:
                     if worker.calls:
                         if "tools" not in worker.data or len(worker.calls) > 4:
@@ -463,7 +484,8 @@ class Window(QMainWindow):
                         )
                         self.messages.extend(results)
                         self.render()
-                        self.save()
+                        if not self.save() and not self.readonly:
+                            raise ValueError(self.status.text())
                         self.request(False)
                         return
                     if not self.answer:
@@ -471,13 +493,46 @@ class Window(QMainWindow):
                     self.messages.append(dict(role="assistant", content=self.answer))
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
+            if self.error:
+                if self.answer and not any(
+                    m.get("role") == "assistant" and m.get("content") == self.answer
+                    for m in self.messages[-3:]
+                ):
+                    self.messages.append(
+                        dict(
+                            role="assistant",
+                            content=self.answer.rstrip() + "\n\n" + self.extra[15],
+                        )
+                    )
+                elif (
+                    not self.answer
+                    and self.messages
+                    and self.messages[-1].get("role") == "tool"
+                ):
+                    self.messages.append(
+                        dict(role="assistant", content=self.extra[15])
+                    )
+                elif (
+                    not self.answer
+                    and not getattr(self, "closing", False)
+                    and self.messages
+                    and self.messages[-1].get("role") == "user"
+                    and not self.prompt.toPlainText().strip()
+                ):
+                    # Put the question back in the draft so retrying
+                    # does not duplicate it in the context.
+                    self.prompt.setPlainText(self.messages.pop()["content"])
             self.render()
         self.worker = None
+        self.stop.hide()
+        self.stop.setEnabled(True)
         self.unlock()
-        if not self.error:
+        saved = self.save() if worker.kind == "chat" else True
+        if not self.error and saved:
             self.status.setText(self.t[6])
-        if worker.kind == "chat":
-            self.save()
+        if getattr(self, "closing", False):
+            self.closing = False
+            self.close()
 
     def refresh(self):
         self.start("refresh", None)
@@ -520,9 +575,12 @@ class Window(QMainWindow):
         if not s or self.worker or self.services.pull is not None:
             return
         self.messages.append(dict(role="user", content=s))
+        if not self.save() and not self.readonly:
+            self.messages.pop()
+            self.render()
+            return
         self.prompt.clear()
         self.render()
-        self.save()
         self.request(self.agent.isChecked())
 
     def file(self):
@@ -548,6 +606,8 @@ class Window(QMainWindow):
         if self.services.pull is not None:
             self.services.cancel()
         if self.worker:
+            self.closing = True
+            self.worker.cancel()
             self.status.setText(self.t[7])
             e.ignore()
         else:
@@ -556,6 +616,20 @@ class Window(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    try:
+        STORE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        pass
+    lock = QLockFile(str(STORE.parent / "app.lock"))
+    if not lock.tryLock(100) and lock.error() == QLockFile.LockFailedError:
+        QMessageBox.information(
+            None,
+            "LocalAgent Desktop",
+            "LocalAgent Desktop is already running.\n"
+            "应用已在运行，请勿重复打开。\n"
+            "すでに起動しています。",
+        )
+        sys.exit(0)
     w = Window()
     w.show()
     if "--smoke" in sys.argv:

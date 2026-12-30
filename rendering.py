@@ -10,6 +10,7 @@ from pygments.lexers.javascript import JavascriptLexer
 from pygments.lexers.data import JsonLexer
 from pygments.lexers.shell import BashLexer
 from PySide6.QtWidgets import QTextBrowser
+from ui import THEME
 
 LEXERS = {
     "py": PythonLexer,
@@ -41,12 +42,17 @@ def transcript(messages, roles):
     for message in messages:
         role = message["role"]
         text = message["content"]
-        color = {"user": "#81dfc8", "assistant": "#abbcff", "tool": "#efbf80"}[role]
-        body = (
-            MD.render(text)
-            if role == "assistant" and len(text) <= 65536
-            else "<p>" + escape(text).replace("\n", "<br>") + "</p>"
-        )
+        color = THEME[role]
+        if role == "assistant" and len(text) <= 65536:
+            body = MD.render(text)
+        elif role == "tool":
+            body = (
+                '<p style="font-family:monospace;font-size:14px">'
+                + escape(text).replace("\n", "<br>")
+                + "</p>"
+            )
+        else:
+            body = "<p>" + escape(text).replace("\n", "<br>") + "</p>"
         sections.append(f'<h4 style="color:{color}">{escape(roles[role])}</h4>{body}')
     return "".join(sections)
 
@@ -56,7 +62,10 @@ class Conversation(QTextBrowser):
         super().__init__()
         self.setOpenLinks(False)
         self.document().setDefaultStyleSheet(
-            "pre,code { background-color:#0b1020; color:#dde6ff; } h4 { margin-top:20px; margin-bottom:5px } p { margin:6px 0; }"
+            "pre,code { background-color:%s; color:%s; font-family:monospace; font-size:14px; }"
+            " h4 { font-size:14px; font-weight:bold; margin-top:20px; margin-bottom:6px; }"
+            " p { margin:6px 0; }"
+            % (THEME["code_bg"], THEME["code_text"])
         )
 
     def loadResource(self, kind, url):

@@ -86,6 +86,7 @@ class NetworkTests(unittest.TestCase):
             self.w.pull()
             self.until(lambda: self.w.services.pull is None)
             self.assertFalse(self.w.retry.isHidden())
+            self.w.prompt.setPlainText("hello")
             self.assertTrue(self.w.buttons[-1].isEnabled())
 
 

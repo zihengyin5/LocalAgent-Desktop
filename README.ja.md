@@ -17,7 +17,7 @@
 
 ## v0.2.0 の新機能
 
-- 未接続時は「導入ガイド」で確認後に公式サイトを開きます。起動後は「再確認」を押すか、10 秒ごとの自動確認を待ちます。
+- **統合初回セットアップ（Windows）** — 初回起動時に Ollama を検出し、確認後に公式インストーラー（約2GB）をダウンロード、署名を検証してサイレントインストールし、エンジンを起動、モデルがなければ `qwen2.5:7b`（約4.7GB）を取得します。中止可能で案内は繰り返されません。再試行は「Ollama を導入」から。他のプラットフォームでは先に手動で導入してください。
 - CPU、RAM、最初の NVIDIA GPU の使用率と使用中の VRAM を約 2 秒ごとに表示します。取得できない値は「—」です。推奨モデルをクリックすると選択できます。システムとコンテキスト用の余裕を残し、空き RAM と空き VRAM のうち余裕がある方から推定します。長い会話では不足する場合があります。
 - 進捗はレイヤー単位です。中止すると接続が切れ、再試行で同じモデルを要求します。キャッシュは Ollama が管理します。
 - 返信完了後は Markdown と Python、JavaScript、JSON、Bash のコード強調に対応します。生成中や長大な返信はプレーンテキストです。画像やリンクは無効です。
@@ -26,9 +26,9 @@
 
 ## Windows x64 で起動する
 
-1. [Ollama](https://ollama.com/download/windows) をインストールして起動し、[リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)から **LocalAgent.exe** と **SHA256SUMS.txt** を取得します。
+1. [リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)から **LocalAgent.exe** と **SHA256SUMS.txt** を取得します。
 2. 保存先の PowerShell で `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` を実行し、値が一致したら未署名の EXE を起動します。Python は不要です。
-3. 日本語を選び、モデルを取得して更新し、「12 掛ける 7 は？」と送信します。`http://127.0.0.1:11434/api/tags` で接続を確認できます。一覧が空ならモデルを取得します。ツール非対応の場合は計算依頼を無効にして新しい会話を開始します。
+3. 初回起動時に統合セットアップを確認し（Ollama の導入と `qwen2.5:7b` の取得）、日本語を選んで、「12 掛ける 7 は？」と送信します。`http://127.0.0.1:11434/api/tags` で接続を確認できます。一覧が空ならモデルを取得します。ツール非対応の場合は計算依頼を無効にして新しい会話を開始します。
 4. 終了して EXE を削除しても履歴とモデルは残ります。不要な場合は個別に削除してください。
 
 Ubuntu ではソースから起動する前に `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` で Qt の依存ライブラリを用意します。

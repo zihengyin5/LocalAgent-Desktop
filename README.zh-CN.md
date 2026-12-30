@@ -17,7 +17,7 @@
 
 ## v0.2.0 新功能
 
-- 未连接时点击「安装指南」，确认后打开官网。启动 Ollama 后点击「检查连接」，也可等待每 10 秒一次的自动检测。
+- **整合版首次设置（Windows）** — 首次启动自动检测 Ollama；经你确认后从官网下载安装包（约 2 GB）、验证签名、静默安装到当前用户、启动引擎，并在没有模型时自动下载 `qwen2.5:7b`（约 4.7 GB）。全程可取消且不再自动提示；需要时点「自动安装 Ollama」重试。其他平台请先手动安装 Ollama。
 - 每约 2 秒刷新 CPU、内存和第一块 NVIDIA 显卡的负载及已用/总显存。无法通过 nvidia-smi 读取的值显示为“—”。点击推荐项可选用该模型。算法预留系统及上下文空间，按可用内存和空闲显存中较充足的一项估算。长上下文仍可能超出容量。
 - 进度按当前层显示。取消会断开下载请求，重试会重新请求同一模型。缓存和部分文件由 Ollama 管理。
 - 回复完成后显示 Markdown，支持 Python、JavaScript、JSON、Bash 围栏代码高亮。流式输出和超长回复保留纯文本，图片和链接不激活。
@@ -26,9 +26,9 @@
 
 ## Windows x64 快速使用
 
-1. 安装并启动 [Ollama](https://ollama.com/download/windows)，在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载 **LocalAgent.exe** 和 **SHA256SUMS.txt**。
+1. 在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载 **LocalAgent.exe** 和 **SHA256SUMS.txt**。
 2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`。核对校验值后打开免安装 EXE。文件未签名，无需安装 Python。
-3. 下载模型后刷新，试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可检查服务，模型列表为空时先下载模型。模型不支持工具时，取消勾选计算请求并新建会话。
+3. 首次启动确认整合设置（自动安装 Ollama 并按需下载 `qwen2.5:7b`），然后试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可检查服务，模型列表为空时先下载模型。模型不支持工具时，取消勾选计算请求并新建会话。
 4. 卸载时关闭程序并删除 EXE。聊天记录和 Ollama 模型会保留，如需清理请分别删除。
 
 Ubuntu 从源码运行前可执行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` 安装 Qt 所需的库。

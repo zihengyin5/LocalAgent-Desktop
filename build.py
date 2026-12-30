@@ -14,6 +14,8 @@ if __name__ == "__main__":
             "--onefile",
             "--name",
             name,
+            "--icon",
+            "app.ico",
             "--add-data",
             "LICENSE:.",
             "main.py",

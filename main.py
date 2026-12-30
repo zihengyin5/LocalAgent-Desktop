@@ -1,4 +1,4 @@
-import sys, json, pathlib, requests, threading, math
+import os, sys, json, pathlib, requests, threading, math
 from PySide6.QtCore import QThread, Signal, QLockFile
 from PySide6.QtWidgets import (
     QApplication,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QInputDialog,
 )
-import core
+import bootstrap, core
 
 STORE = pathlib.Path.home() / ".localagent-desktop" / "chat.json"
 LANG = {
@@ -85,10 +85,64 @@ class Worker(QThread):
             self.failed.emit(str(e))
 
 
+class BootstrapWorker(QThread):
+    """First-run setup: check, wait for the user's confirmation, then
+    provision Ollama + the default model (see bootstrap.py)."""
+
+    progress = Signal(str, int, str)
+    needs = Signal(str)
+    done_setup = Signal(bool, str, str)
+
+    def __init__(self):
+        super().__init__()
+        self.cancel_event = threading.Event()
+        self.decision = threading.Event()
+        self.approved = False
+
+    def approve(self, value):
+        self.approved = value
+        self.decision.set()
+
+    def cancel(self):
+        self.cancel_event.set()
+        self.decision.set()
+
+    def run(self):
+        try:
+            if not bootstrap.needs_setup():
+                models = bootstrap.installed_models()
+                model = (
+                    bootstrap.DEFAULT_MODEL
+                    if bootstrap.DEFAULT_MODEL in models
+                    else models[0]
+                )
+                self.done_setup.emit(True, "", model)
+                return
+            self.needs.emit("setup")
+            self.decision.wait()
+            if self.cancel_event.is_set():
+                self.done_setup.emit(False, "cancelled", "")
+                return
+            if not self.approved:
+                self.done_setup.emit(False, "declined", "")
+                return
+            model = bootstrap.ensure_ready(
+                progress=lambda stage, percent, detail="": self.progress.emit(
+                    stage, percent, detail
+                ),
+                cancel=self.cancel_event,
+            )
+            self.done_setup.emit(True, "", model)
+        except (bootstrap.BootstrapCancelled, core.StreamCancelled):
+            self.done_setup.emit(False, "cancelled", "")
+        except Exception as e:
+            self.done_setup.emit(False, str(e), "")
+
+
 from PySide6.QtWidgets import QCheckBox, QListWidget, QListWidgetItem, QSplitter
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QShortcut, QTextCursor
-from ui import STYLE, WORDS, EXTRA
+from ui import STYLE, WORDS, EXTRA, SETUP
 from services import Services
 from rendering import Conversation, transcript
 from PySide6.QtWidgets import QProgressBar
@@ -103,6 +157,8 @@ class Window(QMainWindow):
         self.resize(1120, 760)
         self.setStyleSheet(STYLE)
         self.worker = None
+        self.bootstrap_worker = None
+        self._bootstrap_locked = False
         self._retry_text = ""
         self.readonly = False
         try:
@@ -269,6 +325,115 @@ class Window(QMainWindow):
         if not self.started:
             self.started = True
             self.services.start()
+            if "--smoke" not in sys.argv and not os.environ.get(
+                "LOCALAGENT_NO_BOOTSTRAP"
+            ):
+                QTimer.singleShot(800, self.maybe_bootstrap)
+
+    def setup_marker(self):
+        return STORE.parent / "setup.json"
+
+    def maybe_bootstrap(self, force=False):
+        if self.bootstrap_worker is not None or self.worker is not None:
+            return
+        if self.services.pull is not None:
+            return
+        if not force:
+            marker = bootstrap.load_marker(self.setup_marker())
+            if marker.get("setup_done") or marker.get("setup_declined"):
+                return
+        worker = BootstrapWorker()
+        self.bootstrap_worker = worker
+        worker.needs.connect(self.bootstrap_needs)
+        worker.progress.connect(self.bootstrap_progress)
+        worker.done_setup.connect(self.bootstrap_finished)
+        worker.start()
+
+    def bootstrap_needs(self, _reason):
+        worker = self.bootstrap_worker
+        if worker is None:
+            return
+        if self.worker is not None or self.services.pull is not None:
+            worker.approve(False)
+            self._bootstrap_busy = True
+            return
+        if not self.confirm(self.setup[0]):
+            worker.approve(False)
+            return
+        self._bootstrap_locked = True
+        self.lock()
+        self.install.setEnabled(False)
+        self.check.setEnabled(False)
+        self.cancel.setEnabled(True)
+        self.cancel.show()
+        self.transfer.setRange(0, 0)
+        self.transfer.show()
+        worker.approve(True)
+
+    def bootstrap_progress(self, stage, percent, detail):
+        index = {
+            "check": 1,
+            "download_installer": 2,
+            "verify": 3,
+            "install": 4,
+            "start": 5,
+            "pull": 6,
+            "done": 7,
+        }.get(stage, 1)
+        text = self.setup[index]
+        if stage == "pull":
+            text += " " + bootstrap.DEFAULT_MODEL
+            if detail:
+                text += " · " + detail
+        self.setStatus(text, "busy")
+        self.transfer.setRange(0, 100 if percent >= 0 else 0)
+        if percent >= 0:
+            self.transfer.setFormat("%p%")
+            self.transfer.setValue(percent)
+
+    def bootstrap_finished(self, ok, error, model):
+        self.bootstrap_worker = None
+        busy = getattr(self, "_bootstrap_busy", False)
+        self._bootstrap_busy = False
+        locked = self._bootstrap_locked
+        if locked:
+            self._bootstrap_locked = False
+            self.cancel.setEnabled(True)
+            self.cancel.hide()
+            self.transfer.hide()
+            self.install.setEnabled(True)
+            self.check.setEnabled(True)
+            self.unlock()
+        if busy:
+            pass  # another operation was running; ask again next launch
+        elif ok:
+            bootstrap.save_marker(
+                self.setup_marker(), setup_done=True, setup_declined=False
+            )
+            self.hasLocalModels = True
+            self.updatePlaceholder()
+            if model:
+                if self.model.findText(model) < 0:
+                    self.model.addItem(model)
+                self.model.setCurrentText(model)
+            if locked:
+                self.setStatus(self.setup[7], "success")
+                self.services.probe()
+                if not getattr(self, "closing", False):
+                    self.refresh()
+        elif error in ("declined", "cancelled"):
+            # Honour the prompt's promise not to ask again automatically;
+            # the setup-guide button can still retry on demand.
+            bootstrap.save_marker(self.setup_marker(), setup_declined=True)
+            if error == "cancelled":
+                self.setStatus(self.setup[9], "warning")
+        else:
+            bootstrap.save_marker(self.setup_marker(), setup_declined=True)
+            self.setStatus(self.setup[8] + " · " + error, "error")
+            self.services.probe()
+        if getattr(self, "closing", False):
+            self.closing = False
+            self.close()
 
     def setStatus(self, text, level="normal"):
         self.status.setText(text)
@@ -288,6 +453,7 @@ class Window(QMainWindow):
             and bool(self.model.currentText().strip())
             and self.worker is None
             and self.services.pull is None
+            and self.bootstrap_worker is None
         )
         self.sendButton.setEnabled(ready)
 
@@ -330,10 +496,18 @@ class Window(QMainWindow):
     def cancelDownload(self):
         self.cancel.setEnabled(False)
         self.setStatus(self.extra[23], "warning")
-        self.services.cancel()
+        if self.bootstrap_worker is not None:
+            self.bootstrap_worker.cancel()
+        else:
+            self.services.cancel()
 
     def guide(self):
-        if self.confirm(self.extra[9]):
+        # Retry the integrated setup on demand; on platforms without
+        # automatic installation it reports why and the user can still
+        # install manually from ollama.com/download.
+        if sys.platform == "win32":
+            self.maybe_bootstrap(force=True)
+        elif self.confirm(self.extra[9]):
             QDesktopServices.openUrl(QUrl("https://ollama.com/download"))
 
     def connection(self, online):
@@ -422,6 +596,7 @@ class Window(QMainWindow):
         self.new.setText("+  " + t[0])
         self.remove.setText(t[1])
         self.extra = EXTRA[l].split("|")
+        self.setup = SETUP[l].split("|")
         self.install.setText(self.extra[3])
         self.check.setText(self.extra[4])
         self.cancel.setText(self.extra[5])
@@ -778,7 +953,12 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         if self.services.pull is not None:
             self.services.cancel()
-        if self.worker:
+        if self.bootstrap_worker is not None:
+            self.closing = True
+            self.bootstrap_worker.cancel()
+            self.setStatus(self.extra[23], "warning")
+            e.ignore()
+        elif self.worker:
             self.closing = True
             self.worker.cancel()
             self.setStatus(self.t[7], "warning")

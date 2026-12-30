@@ -17,7 +17,7 @@ A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/down
 
 ## What’s new in v0.2.0
 
-- When offline, select **Setup guide** to open the official installer page after confirmation. Start Ollama and click **Check again**. Automatic checks run every 10 seconds.
+- **Integrated first-run setup (Windows)** — on first launch the app checks for Ollama; with your confirmation it downloads the official installer (about 2 GB), verifies its signature, installs it silently per-user, starts the engine, and pulls `qwen2.5:7b` (about 4.7 GB) if no model is installed. Everything is cancellable and the prompt never repeats; use **Install Ollama** to retry. On other platforms install Ollama manually first.
 - CPU and RAM update about every two seconds. GPU load and used/total VRAM require the first NVIDIA device reported by nvidia-smi. A dash means unavailable. Click the suggestion to apply it. The estimate reserves system and context memory and uses the larger of the RAM and GPU budgets. Large contexts may still run out of memory.
 - Percentages refer to the current layer. Cancel closes the request. Retry asks for the same model again. Ollama controls caching and may keep partial files.
 - Completed replies support Markdown and fenced Python, JavaScript, JSON and Bash. Streaming and very long replies stay plain. Images and links are inactive.
@@ -26,9 +26,9 @@ A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/down
 
 ## Windows x64 quick start
 
-1. Install [Ollama](https://ollama.com/download/windows) and launch it. Download **LocalAgent.exe** and **SHA256SUMS.txt** from the [release page](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest).
+1. Download **LocalAgent.exe** and **SHA256SUMS.txt** from the [release page](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest).
 2. In the download folder run `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` in PowerShell. Compare with the checksum before opening the unsigned portable EXE. No Python installation is needed.
-3. Select English, pull a model, refresh and try “What is 12 × 7?”. To check the server, open `http://127.0.0.1:11434/api/tags`. An empty models list means you still need to download a model. If tools are unsupported, disable calculator requests and start a new chat.
+3. On first launch, confirm the integrated setup (it installs Ollama and pulls `qwen2.5:7b` if needed), then try “What is 12 × 7?”. To check the server, open `http://127.0.0.1:11434/api/tags`. An empty models list means you still need to download a model. If tools are unsupported, disable calculator requests and start a new chat.
 4. To uninstall, close the app and remove the EXE. History and Ollama models remain on disk. Delete any unwanted conversations and models separately.
 
 On Ubuntu install Qt libraries with `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` before running from source.

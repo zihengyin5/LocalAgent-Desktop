@@ -98,7 +98,7 @@ class GlassWindowTests(unittest.TestCase):
                 self.assertEqual(window.sidebar.isVisible(), sidebar_visible)
                 for widget in [*window.cards, window.info, window.prompt, *window.buttons]:
                     self.assertTrue(widget.isVisible())
-                    self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width())
+                    self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width(), f"{type(widget).__name__} {getattr(widget, 'text', lambda: '')()!r}")
             window.resize(900, 600)
             window.metrics(dict(window.stats, available=1, free_vram=1, vram=24,
                                 cpu_percent=100, ram_percent=100, gpu_percent=100))

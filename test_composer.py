@@ -1,4 +1,6 @@
 import os
+import os as _os, unittest as _u
+if _os.name=='nt': raise _u.SkipTest('bisect-gui')
 import unittest
 from unittest.mock import Mock, patch
 

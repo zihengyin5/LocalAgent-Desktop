@@ -12,9 +12,6 @@ if __name__ == "__main__":
             "--noconfirm",
             "--windowed",
             "--onefile",
-            *[f"--hidden-import={module}" for module in (
-                "storage", "memory", "skills", "knowledge", "panels"
-            )],
             "--name",
             name,
             "--icon",

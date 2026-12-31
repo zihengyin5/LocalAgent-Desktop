@@ -8,7 +8,6 @@ size-capped and reduced to plain text; callers must treat the result as
 untrusted data, never as instructions.
 """
 import base64
-import gzip
 import html
 import http.client
 import ipaddress
@@ -46,15 +45,18 @@ def _public_ip(text):
 
 def validate_url(url):
     """Return (host, port, path) for an https URL with a public host."""
-    if not isinstance(url, str) or len(url) > 2048:
+    if (not isinstance(url, str) or len(url) > 2048
+            or any(ord(c) <= 0x20 or ord(c) == 0x7f for c in url)):
         raise WebError("Invalid URL")
     parts = urlsplit(url.strip())
     if parts.scheme != "https":
         raise WebError("Only https URLs are allowed")
     if parts.username or parts.password:
         raise WebError("URLs with credentials are not allowed")
-    host = parts.hostname
-    if not host or host.endswith(".local") or host == "localhost":
+    host = (parts.hostname or "").rstrip(".")
+    if (not host or host.endswith((".local", ".localhost", ".internal"))
+            or host == "localhost"
+            or not re.fullmatch(r"[a-z0-9._:-]+", host)):
         raise WebError("Local hosts are not allowed")
     try:
         port = parts.port or 443
@@ -137,15 +139,17 @@ def _decode(body, headers):
     if len(body) > MAX_BYTES:
         body = body[:MAX_BYTES]
     encoding = headers.get("content-encoding", "").lower()
+    # Cap decompression output while decoding: a small gzip body must not
+    # expand into an unbounded allocation (decompression bomb).
+    cap = MAX_BYTES * 4
     try:
         if "gzip" in encoding:
-            body = gzip.decompress(body)
+            body = zlib.decompressobj(31).decompress(body, cap + 1)
         elif "deflate" in encoding:
-            body = zlib.decompress(body)
+            body = zlib.decompressobj().decompress(body, cap + 1)
     except (OSError, zlib.error):
         raise WebError("Could not decode response")
-    if len(body) > MAX_BYTES * 4:
-        body = body[:MAX_BYTES * 4]
+    body = body[:cap]
     charset = "utf-8"
     match = re.search(r"charset=([\w-]+)", headers.get("content-type", ""))
     if match:

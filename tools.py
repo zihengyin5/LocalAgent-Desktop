@@ -52,11 +52,16 @@ def parse_call(call):
     if isinstance(args, str):
         try:
             args = json.loads(args) if args.strip() else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             raise ToolError("Invalid tool arguments")
-    if not isinstance(name, str) or not name or not isinstance(args, dict):
+    if (not isinstance(name, str) or not name or len(name) > 128
+            or not isinstance(args, dict)):
         raise ToolError("Invalid tool call")
-    if len(json.dumps(args, ensure_ascii=False)) > MAX_ARGS:
+    try:
+        encoded = json.dumps(args, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        raise ToolError("Invalid tool arguments")
+    if len(encoded) > MAX_ARGS:
         raise ToolError("Tool arguments too large")
     return name, args
 

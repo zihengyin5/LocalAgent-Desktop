@@ -1,5 +1,6 @@
 """Shared, standard-library-only JSON persistence for the local profile."""
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -16,6 +17,8 @@ def write_json(path, data):
     try:
         with handle:
             json.dump(data, handle, ensure_ascii=False, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -39,6 +42,8 @@ class JsonFile:
         self.data = default
         self.error = ""
         try:
+            if self.path.stat().st_size > 32 * 1024 * 1024:
+                raise ValueError("File too large")
             data = json.loads(self.path.read_text(encoding="utf8"))
             if not validate(data):
                 raise ValueError("Invalid data")

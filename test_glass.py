@@ -94,16 +94,10 @@ class GlassWindowTests(unittest.TestCase):
                 if step:
                     window.toggle_sidebar()
                 app.processEvents()
-                if window.width() != 800:
-                    print("::error::WIDTHDIAG", window.width(), window.minimumSizeHint().width(),
-                          window.content.minimumSizeHint().width(), window.sidebar.minimumSizeHint().width(),
-                          [(type(w).__name__, w.minimumSizeHint().width()) for w in window.content.findChildren(main.QWidget) if w.minimumSizeHint().width() > 200], flush=True)
                 self.assertEqual(window.width(), 800)
                 self.assertEqual(window.sidebar.isVisible(), sidebar_visible)
                 for widget in [*window.cards, window.info, window.prompt, *window.buttons]:
                     self.assertTrue(widget.isVisible())
-                    if widget.width() < widget.minimumSizeHint().width():
-                        print("::error::WIDGETDIAG", type(widget).__name__, getattr(widget,'text',lambda:'')(), widget.width(), widget.minimumSizeHint().width(), flush=True)
                     self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width())
             window.resize(900, 600)
             window.metrics(dict(window.stats, available=1, free_vram=1, vram=24,

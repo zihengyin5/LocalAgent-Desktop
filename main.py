@@ -443,6 +443,8 @@ class Window(QMainWindow):
         self.chat.setReadOnly(True)
         layout.addWidget(self.chat, 1)
         self.planProgress = QPushButton()
+        self.planProgress.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.planProgress.setMinimumWidth(0)
         self.planProgress.setCheckable(True)
         self.planProgress.setChecked(True)
         self.checklist = QListWidget()
@@ -470,6 +472,8 @@ class Window(QMainWindow):
         compose.addLayout(bar)
         bar.addSpacing(7)
         self.agent = GlassCheckBox()
+        self.agent.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.agent.setMinimumWidth(0)
         bar.addWidget(self.agent)
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):
@@ -499,6 +503,8 @@ class Window(QMainWindow):
             self.shortcuts.append(shortcut)
         self.model.currentTextChanged.connect(self.updateSendState)
         self.status = QLabel()
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status.setMinimumWidth(0)
         self.status.setObjectName("status")
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
@@ -879,6 +885,9 @@ class Window(QMainWindow):
 
     def add_button(self, bar, fn):
         b = QPushButton()
+        b.setIconSize(QSize(18, 18))
+        b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        b.setMinimumWidth(0)
         b.clicked.connect(fn)
         bar.addWidget(b)
         self.buttons.append(b)

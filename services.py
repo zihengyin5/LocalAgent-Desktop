@@ -96,8 +96,9 @@ class Services(QObject):
         self.pull = self.net.post(
             req, json.dumps({"model": model, "stream": True}).encode()
         )
-        self.pull.readyRead.connect(self.read)
-        self.pull.finished.connect(self.done)
+        reply = self.pull
+        reply.readyRead.connect(lambda: self.read() if self.pull is reply else None)
+        reply.finished.connect(lambda: self.done() if self.pull is reply else None)
 
     def cancel(self):
         if self.pull is not None:
@@ -133,6 +134,8 @@ class Services(QObject):
     def done(self):
         reply = self.pull
         self.read(True)
+        if self.pull is not reply:
+            return
         if not self.error and reply.error() != reply.NetworkError.NoError:
             self.error = reply.errorString()
         if not self.error and (

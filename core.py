@@ -2,9 +2,10 @@ from contextlib import contextmanager
 import json, math, threading, time
 import ast, operator, pathlib, platform, subprocess
 import psutil, requests
-import os, shutil
+import os, shutil, queue, socket
 from uuid import uuid4
 from storage import write_json
+import tools
 
 BASE = "http://127.0.0.1:11434"
 
@@ -101,66 +102,92 @@ class StreamCancelled(Exception):
     pass
 
 
+def records(response, stopped):
+    """Bound incomplete NDJSON records before they can grow without limit."""
+    pending = bytearray()
+    for part in response.iter_content(chunk_size=1):
+        if stopped.is_set():
+            return
+        for piece in part.splitlines(keepends=True):
+            pending.extend(piece)
+            if len(pending) > 1024 * 1024:
+                raise ValueError("Oversized Ollama record")
+            if piece.endswith(b"\n"):
+                yield bytes(pending)
+                pending.clear()
+    if pending:
+        yield bytes(pending)
+
+
 def stream(endpoint, payload, cancel=None, deadline=600):
     if cancel is not None and cancel.is_set():
         raise StreamCancelled
     expires = time.monotonic() + deadline
-    ctx = local_request(
-        "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
-    )
-    r = ctx.__enter__()
-    try:
-        import queue
-        lines = queue.Queue()
+    lines = queue.Queue(32)
+    stopped = threading.Event()
+    responses = []
 
-        def reader():
+    def publish(value):
+        while not stopped.is_set():
             try:
-                for line in r.iter_lines(chunk_size=1):
-                    lines.put(line)
-                lines.put(None)
-            except Exception as exc:
-                lines.put(exc)
+                lines.put(value, timeout=0.1)
+                return
+            except queue.Full:
+                continue
 
-        threading.Thread(target=reader, daemon=True).start()
+    def reader():
         try:
-            while True:
-                if cancel is not None and cancel.is_set():
-                    raise StreamCancelled
-                if time.monotonic() > expires:
-                    raise RuntimeError("Ollama response timed out")
-                try:
-                    line = lines.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-                if line is None:
-                    break
-                if isinstance(line, Exception):
-                    raise line
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                if not isinstance(event, dict):
-                    raise ValueError("Invalid Ollama response")
-                if event.get("error"):
-                    raise RuntimeError(event["error"])
-                complete = (
-                    event.get("status") == "success" if endpoint == "/api/pull"
-                    else event.get("done") is True
-                )
-                yield event
-                if complete:
+            with local_request("POST", endpoint, json=payload, stream=True,
+                               timeout=(5, 90)) as response:
+                responses.append(response)
+                if stopped.is_set():
                     return
-            raise RuntimeError("Incomplete Ollama response")
-        except Exception:
+                for line in records(response, stopped):
+                    publish(line)
+            publish(None)
+        except Exception as exc:
+            publish(exc)
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        while True:
             if cancel is not None and cancel.is_set():
-                raise StreamCancelled from None
+                raise StreamCancelled
             if time.monotonic() >= expires:
-                raise RuntimeError("Ollama response timed out") from None
-            raise
+                raise RuntimeError("Ollama response timed out")
+            try:
+                line = lines.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            if isinstance(line, Exception):
+                raise line
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError("Invalid Ollama response")
+            if event.get("error"):
+                raise RuntimeError(event["error"])
+            complete = (
+                event.get("status") == "success" if endpoint == "/api/pull"
+                else event.get("done") is True
+            )
+            yield event
+            if complete:
+                return
+        raise RuntimeError("Incomplete Ollama response")
     finally:
-        threading.Thread(
-            target=lambda: ctx.__exit__(None, None, None), daemon=True
-        ).start()
+        stopped.set()
+        if thread.is_alive() and responses:
+            # Wake a blocked urllib3 read. The reader owns and closes the session.
+            try:
+                responses[0].raw._fp.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+            except (AttributeError, OSError, ValueError):
+                pass
+        thread.join(0.2)
 
 
 def pull_progress(event):
@@ -212,40 +239,19 @@ def read_file(path):
         return f.read(65536).decode("utf-8", errors="replace")
 
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "calculate",
-            "description": "Evaluate arithmetic with + - * / and parentheses",
-            "parameters": {
-                "type": "object",
-                "required": ["expression"],
-                "properties": {"expression": {"type": "string"}},
-            },
-        },
-    }
-]
+TOOLS = tools.specs()
 
 
 def tool_result(call, approve):
-    f = call["function"]
-    if f["name"] != "calculate":
+    """Compatibility entry point for calculator-only callers."""
+    name, args = tools.parse_call(call)
+    if name != "calculate":
         raise ValueError("Unknown tool")
-    args = f["arguments"]
-    if not isinstance(args, dict) or set(args) != {"expression"}:
-        raise ValueError("Invalid arguments")
-    expr = args["expression"]
-    if (
-        not isinstance(expr, str)
-        or len(expr) > 200
-        or not all(c in "0123456789.+-*/() " for c in expr)
-    ):
-        raise ValueError("Invalid expression")
-    if not approve(expr):
+    expression = tools.describe(name, args)
+    if not approve(expression):
         return "Permission denied"
     try:
-        return str(calculate(expr))
+        return str(calculate(expression))
     except (ValueError, SyntaxError, ArithmeticError):
         return "Invalid expression"
 
@@ -258,9 +264,9 @@ def valid_state(state):
     return (
         isinstance(state, dict)
         and isinstance(state.get("id"), str) and bool(state["id"].strip())
-        and isinstance(state.get("plan"), list)
+        and isinstance(state.get("plan"), list) and len(state["plan"]) <= 50
         and all(isinstance(step, dict) and isinstance(step.get("text"), str)
-                and isinstance(step.get("done"), bool) for step in state["plan"])
+                and len(step["text"]) <= 500 and isinstance(step.get("done"), bool) for step in state["plan"])
     )
 
 

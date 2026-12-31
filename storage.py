@@ -4,10 +4,11 @@ import os
 import tempfile
 from pathlib import Path
 
+MAX_JSON = 32 * 1024 * 1024
 PROFILE = Path.home() / ".localagent-desktop"
 
 
-def write_json(path, data):
+def write_json(path, data, limit=None):
     """Publish the new file only after the complete document was written."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     handle = tempfile.NamedTemporaryFile(
@@ -16,8 +17,10 @@ def write_json(path, data):
     tmp = Path(handle.name)
     try:
         with handle:
-            json.dump(data, handle, ensure_ascii=False, allow_nan=False)
+            json.dump(data, handle, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             handle.flush()
+            if limit and handle.tell() > limit:
+                raise ValueError("File too large")
             os.fsync(handle.fileno())
         tmp.replace(path)
     finally:
@@ -39,10 +42,11 @@ class JsonFile:
 
     def __init__(self, path, default, validate):
         self.path = Path(path)
+        self.validate = validate
         self.data = default
         self.error = ""
         try:
-            if self.path.stat().st_size > 32 * 1024 * 1024:
+            if self.path.stat().st_size > MAX_JSON:
                 raise ValueError("File too large")
             data = json.loads(self.path.read_text(encoding="utf8"))
             if not validate(data):
@@ -50,11 +54,13 @@ class JsonFile:
             self.data = data
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, RecursionError) as exc:
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.error = f"{self.path.name}: {exc}"
 
     def commit(self, data):
         if self.error:
             raise ValueError(self.error)
-        write_json(self.path, data)
+        if not self.validate(data):
+            raise ValueError("Invalid data")
+        write_json(self.path, data, MAX_JSON)
         self.data = data

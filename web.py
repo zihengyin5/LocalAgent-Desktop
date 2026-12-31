@@ -14,9 +14,12 @@ import ipaddress
 import re
 import socket
 import ssl
+import threading
+import time
 import zlib
+from privacy import sensitive
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote_plus, quote, urljoin, urlsplit
 
 MAX_BYTES = 512 * 1024
 MAX_TEXT = 12000
@@ -33,14 +36,13 @@ def _public_ip(text):
         ip = ipaddress.ip_address(text)
     except ValueError:
         return False
-    # 198.18.0.0/15 is the benchmarking range; fake-IP proxies (common on
-    # user machines) resolve public names into it. It is not a LAN range.
-    if ip in ipaddress.ip_network("198.18.0.0/15"):
-        return True
-    return not (
-        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
-        or ip.is_reserved or ip.is_unspecified
-    )
+    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+        return False
+    if ip.version == 6:
+        # Exclude transition/tunnel addresses even on older ipaddress releases.
+        return (ip in ipaddress.ip_network("2000::/3") and not ip.sixtofour
+                and not ip.teredo and ip not in ipaddress.ip_network("2001::/23"))
+    return ip not in ipaddress.ip_network("192.0.0.0/24")
 
 
 def validate_url(url):
@@ -48,10 +50,13 @@ def validate_url(url):
     if (not isinstance(url, str) or len(url) > 2048
             or any(ord(c) <= 0x20 or ord(c) == 0x7f for c in url)):
         raise WebError("Invalid URL")
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise WebError("Invalid URL") from None
     if parts.scheme != "https":
         raise WebError("Only https URLs are allowed")
-    if parts.username or parts.password:
+    if "@" in parts.netloc or "\\" in url or sensitive(url):
         raise WebError("URLs with credentials are not allowed")
     host = (parts.hostname or "").rstrip(".")
     if (not host or host.endswith((".local", ".localhost", ".internal"))
@@ -59,23 +64,29 @@ def validate_url(url):
             or not re.fullmatch(r"[a-z0-9._:-]+", host)):
         raise WebError("Local hosts are not allowed")
     try:
-        port = parts.port or 443
+        port = 443 if parts.port is None else parts.port
     except ValueError:
         raise WebError("Invalid port")
     if port != 443:
         raise WebError("Only port 443 is allowed")
+    authority = f"[{host}]" if ":" in host else host
+    if parts.netloc.lower() not in (authority, authority + ":443", authority + ".", authority + ".:443"):
+        raise WebError("Invalid authority")
     # Literal IPs must be public; names are checked after resolution.
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        pass
+        if ("." not in host or re.fullmatch(r"(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*", host)
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                       for part in host.split(".")) or len(host) > 253):
+            raise WebError("Invalid host")
     else:
         if not _public_ip(host):
             raise WebError("Non-public IP address")
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    return host, port, path
+    return host, port, quote(path, safe="/%?&=+:;!$()*,-.@~")
 
 
 def resolve_public(host, port=443, resolver=socket.getaddrinfo):
@@ -93,23 +104,30 @@ def resolve_public(host, port=443, resolver=socket.getaddrinfo):
     return ips
 
 
-def _fetch_once(url, resolver=socket.getaddrinfo, connector=None):
+def _check(cancel, deadline):
+    if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+        raise WebError("Web request stopped")
+
+
+def _fetch_once(url, resolver, connector, cancel, deadline):
+    _check(cancel, deadline)
     host, port, path = validate_url(url)
     ips = resolve_public(host, port, resolver)
     last = None
     for ip in ips[:4]:
+        _check(cancel, deadline)
         try:
             if connector is not None:
                 status, headers, body = connector(ip, host, port, path)
             else:
-                status, headers, body = _pinned_get(ip, host, port, path)
+                status, headers, body = _pinned_get(ip, host, port, path, cancel, deadline)
             return status, headers, body
         except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
             last = exc
     raise WebError("Connection failed: " + str(last))
 
 
-def _pinned_get(ip, host, port, path):
+def _pinned_get(ip, host, port, path, cancel, deadline):
     raw = socket.create_connection((ip, port), timeout=TIMEOUT)
     try:
         context = ssl.create_default_context()
@@ -119,19 +137,34 @@ def _pinned_get(ip, host, port, path):
         raise
     conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
     conn.sock = tls
+    finished = threading.Event()
+
+    def interrupt():
+        while not finished.wait(0.15):
+            if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                try:
+                    tls.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    threading.Thread(target=interrupt, daemon=True).start()
     try:
+        _check(cancel, deadline)
         conn.request("GET", path, headers={
-            "Host": host,
+            "Host": f"[{host}]" if ":" in host else host,
             "User-Agent": USER_AGENT,
             "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.1",
             "Accept-Encoding": "gzip, deflate",
             "Connection": "close",
         })
         response = conn.getresponse()
-        body = response.read(MAX_BYTES + 1)
-        headers = {k.lower(): v for k, v in response.getheaders()}
-        return response.status, headers, body
+        with response:
+            body = response.read(MAX_BYTES + 1)
+            headers = {k.lower(): v for k, v in response.getheaders()}
+            return response.status, headers, body
     finally:
+        finished.set()
         conn.close()
 
 
@@ -153,7 +186,9 @@ def _decode(body, headers):
     charset = "utf-8"
     match = re.search(r"charset=([\w-]+)", headers.get("content-type", ""))
     if match:
-        charset = match.group(1)
+        candidate = match.group(1).lower()
+        if candidate in {"utf-8", "gbk", "gb18030", "shift_jis", "iso-8859-1", "windows-1252", "big5"}:
+            charset = candidate
     try:
         return body.decode(charset, errors="replace")
     except LookupError:
@@ -191,7 +226,7 @@ class _Text(HTMLParser):
 
     def handle_data(self, data):
         if self._in_title:
-            self.title += data
+            self.title = (self.title + data)[:300]
         elif not self.skip:
             self.parts.append(data)
 
@@ -207,11 +242,12 @@ def html_to_text(markup):
     return parser.title.strip(), text
 
 
-def fetch(url, resolver=socket.getaddrinfo, connector=None):
+def fetch(url, resolver=socket.getaddrinfo, connector=None, cancel=None):
     """Fetch one https page as (final_url, title, text)."""
+    deadline = time.monotonic() + TIMEOUT * 2
     current = url
     for _ in range(4):
-        status, headers, body = _fetch_once(current, resolver, connector)
+        status, headers, body = _fetch_once(current, resolver, connector, cancel, deadline)
         if status in (301, 302, 303, 307, 308):
             location = headers.get("location")
             if not location:
@@ -230,34 +266,36 @@ def fetch(url, resolver=socket.getaddrinfo, connector=None):
             title, text = html_to_text(text)
         else:
             title = ""
-        return current, title, text[:MAX_TEXT]
+        return current, title[:300], text[:MAX_TEXT]
     raise WebError("Too many redirects")
 
 
 class _Results(HTMLParser):
-    """DuckDuckGo html + Bing result extraction."""
+    """Parse both providers without backtracking across the whole page."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.results = []
+        self.heading = False
         self._link = None
         self._snippet = None
         self._capture = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        cls = attrs.get("class", "")
-        if tag == "a" and ("result__a" in cls or self._in_bing_title(attrs)):
+        cls = attrs.get("class") or ""
+        if tag == "h2":
+            self.heading = True
+        if tag == "a" and ("result__a" in cls or self.heading):
             self._link = [attrs.get("href", ""), ""]
             self._capture = "title"
-        elif tag in ("a", "p") and ("result__snippet" in cls or "b_caption" in cls):
+        elif tag in ("a", "p") and ("result__snippet" in cls or "b_caption" in cls or "b_lineclamp" in cls):
             self._snippet = ""
             self._capture = "snippet"
 
-    def _in_bing_title(self, attrs):
-        return False
-
     def handle_endtag(self, tag):
+        if tag == "h2":
+            self.heading = False
         if tag == "a" and self._capture == "title" and self._link:
             self.results.append([self._link[0], self._link[1].strip(), ""])
             self._link = None
@@ -269,19 +307,22 @@ class _Results(HTMLParser):
 
     def handle_data(self, data):
         if self._capture == "title" and self._link:
-            self._link[1] += data
+            self._link[1] = (self._link[1] + data)[:200]
         elif self._capture == "snippet":
-            self._snippet = (self._snippet or "") + data
+            self._snippet = ((self._snippet or "") + data)[:400]
 
 
 def _clean_result_url(href):
     href = html.unescape(href or "")
     if href.startswith("//"):
         href = "https:" + href
-    parts = urlsplit(href)
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return ""
     if "duckduckgo.com" in (parts.hostname or ""):
         target = parse_qs(parts.query).get("uddg", [""])[0]
-        href = unquote(target)
+        href = target
     elif (parts.hostname or "").endswith("bing.com") and parts.path.startswith("/ck/"):
         encoded = parse_qs(parts.query).get("u", [""])[0]
         if encoded.startswith("a1"):
@@ -297,31 +338,7 @@ def _clean_result_url(href):
     return href
 
 
-def _parse_bing(markup, limit):
-    titles = re.findall(r'<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
-                        markup, re.S)
-    snippets = re.findall(r'<p[^>]*class="b_lineclamp[^"]*"[^>]*>(.*?)</p>',
-                          markup, re.S)
-    out = []
-    for i, (href, title) in enumerate(titles):
-        url = _clean_result_url(href)
-        title = html.unescape(re.sub(r"<[^>]+>", "", title)).strip()
-        snippet = ""
-        if i < len(snippets):
-            snippet = html.unescape(
-                re.sub(r"<[^>]+>", "", snippets[i])).strip()
-        if url and title:
-            out.append({"title": title[:200], "url": url,
-                        "snippet": snippet[:400]})
-        if len(out) >= limit:
-            break
-    return out
-
-
 def parse_search(markup, limit=8):
-    bing = _parse_bing(markup, limit)
-    if bing:
-        return bing
     parser = _Results()
     try:
         parser.feed(markup)
@@ -338,10 +355,10 @@ def parse_search(markup, limit=8):
     return out
 
 
-def _search_engine(url, resolver, connector, limit):
+def _search_engine(url, resolver, connector, limit, cancel, deadline):
     current = url
     for _ in range(3):
-        status, headers, body = _fetch_once(current, resolver, connector)
+        status, headers, body = _fetch_once(current, resolver, connector, cancel, deadline)
         if status in (301, 302, 303, 307, 308) and headers.get("location"):
             current = urljoin(current, headers["location"])
             validate_url(current)
@@ -352,7 +369,8 @@ def _search_engine(url, resolver, connector, limit):
     raise WebError("Too many redirects")
 
 
-def search(query, resolver=socket.getaddrinfo, connector=None, limit=8):
+def search(query, resolver=socket.getaddrinfo, connector=None, limit=8, cancel=None):
+    deadline = time.monotonic() + TIMEOUT * 2
     if not isinstance(query, str) or not query.strip() or len(query) > 300:
         raise WebError("Invalid search query")
     q = quote_plus(query.strip())
@@ -360,7 +378,7 @@ def search(query, resolver=socket.getaddrinfo, connector=None, limit=8):
     for url in ("https://html.duckduckgo.com/html/?q=" + q,
                 "https://www.bing.com/search?q=" + q):
         try:
-            results = _search_engine(url, resolver, connector, limit)
+            results = _search_engine(url, resolver, connector, limit, cancel, deadline)
         except WebError as exc:
             errors.append(str(exc))
             continue

@@ -19,10 +19,11 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QInputDialog,
 )
-import bootstrap, core
+import bootstrap, core, desktop, embeddings
+from html import escape
 import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
-from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel
+from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, approval_dialog
 from glass_widgets import (
     GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
 )
@@ -67,8 +68,9 @@ class Worker(QThread):
     failed = Signal(str)
     result = Signal(list)
 
-    def __init__(self, kind, data):
+    def __init__(self, kind, data, prepare=None):
         super().__init__()
+        self.prepare = prepare
         self.kind = kind
         self.data = data
         self.calls = []
@@ -80,6 +82,9 @@ class Worker(QThread):
     def run(self):
         try:
             if self.kind == "chat":
+                if self.prepare:
+                    self.prepare(self.cancel_event)
+                total = 0
                 for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
                     message = x.get("message", {})
                     if not isinstance(message, dict):
@@ -92,7 +97,11 @@ class Worker(QThread):
                     content = message.get("content", "")
                     if not isinstance(content, str):
                         raise ValueError("Invalid message content")
+                    total += len(content)
+                    if total > 1024 * 1024:
+                        raise ValueError("Oversized reply")
                     if content:
+                        content.encode("utf8")
                         self.chunk.emit(content)
             elif self.kind == "delete":
                 with core.local_request(
@@ -112,28 +121,36 @@ class Worker(QThread):
 class ToolWorker(QThread):
     """Executes user-approved tool calls off the UI thread."""
 
-    done = Signal(list)
+    needs = Signal(str, object)
 
-    def __init__(self, approved, manager):
+    def __init__(self, calls, offered, rounds, manager, computer):
         super().__init__()
-        self.approved = approved  # [(name, args)]
+        self.calls = calls
+        self.offered = offered
+        self.rounds = rounds
         self.manager = manager
+        self.computer = computer
         self.cancel_event = threading.Event()
+        self.decision = threading.Event()
+        self.approved = False
+        self.results = []
 
     def cancel(self):
         self.cancel_event.set()
+        self.decision.set()
+
+    def ask(self, text, preview):
+        self.decision.clear()
+        self.approved = False
+        if self.cancel_event.is_set():
+            return False
+        self.needs.emit(text, preview)
+        self.decision.wait()
+        return self.approved and not self.cancel_event.is_set()
 
     def run(self):
-        results = []
-        for name, args in self.approved:
-            if self.cancel_event.is_set():
-                results.append((name, "Cancelled by user"))
-                continue
-            try:
-                results.append((name, toolreg.execute(name, args, self.manager)))
-            except Exception as exc:
-                results.append((name, "Tool failed: " + str(exc)[:500]))
-        self.done.emit(results)
+        self.results = toolreg.dispatch(self.calls, self.offered, self.rounds, self.ask,
+                                        self.cancel_event, self.manager, self.computer)
 
 
 class BootstrapWorker(QThread):
@@ -283,8 +300,12 @@ class Window(QMainWindow):
         self.memory = memory.MemoryStore(self.directory)
         self.mcp_config = McpConfig(self.directory)
         self.mcp_manager = McpManager(self.mcp_config)
-        self.mcp_specs = []
-        self.mcp_dirty = True
+        self.computer = desktop.Desktop(None, self.directory)
+        self.emergency = QTimer(self)
+        self.emergency.timeout.connect(self.check_emergency)
+        self.attachments = set()
+        self.turn_context = ""
+        self.turn_specs = []
         self.tool_worker = None
         self.tool_rounds = 0
         self.pending_answer = ""
@@ -347,11 +368,20 @@ class Window(QMainWindow):
         self.mcpButton.clicked.connect(lambda: self.panel(McpPanel))
         side.addWidget(self.memoryButton)
         side.addWidget(self.filesButton)
-        side.addWidget(self.mcpButton)
+        self.desktopButton = QPushButton()
+        self.desktopButton.clicked.connect(lambda: self.panel(DesktopPanel))
+        for button in (self.mcpButton, self.desktopButton):
+            button.setObjectName("compactBtn")
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        controls = QHBoxLayout()
+        controls.addWidget(self.mcpButton)
+        controls.addWidget(self.desktopButton)
+        side.addLayout(controls)
         skill_row = QHBoxLayout()
         self.skill = GlassComboBox()
         self.skill.setMinimumWidth(80)
-        self.skill.currentTextChanged.connect(self.skill.setToolTip)
+        self.skill.currentTextChanged.connect(lambda value: self.skill.setToolTip("<qt>" + escape(value) + "</qt>"))
         self.skill.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.addSkill = QPushButton("+")
         self.addSkill.setFixedWidth(38)
@@ -523,7 +553,6 @@ class Window(QMainWindow):
         self.mcpToggle = GlassCheckBox()
         self.mcpToggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.mcpToggle.setMinimumWidth(0)
-        self.mcpToggle.toggled.connect(lambda _v: setattr(self, "mcp_dirty", True))
         bar.addWidget(self.mcpToggle)
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):
@@ -625,7 +654,7 @@ class Window(QMainWindow):
         return STORE.parent / "setup.json"
 
     def maybe_bootstrap(self, force=False):
-        if self.closing or self.bootstrap_worker is not None or self.worker is not None:
+        if self.closing or self.bootstrap_worker is not None or self.worker or self.tool_worker:
             return
         if self.services.pull is not None:
             return
@@ -775,6 +804,8 @@ class Window(QMainWindow):
 
     def updateSendState(self):
         text = self.prompt.toPlainText().strip()
+        if not text:
+            self.attachments.discard(self.states[self.index]["id"])
         if self._retry_text and text != self._retry_text:
             self._retry_text = ""
             self.retryChat.hide()
@@ -882,7 +913,7 @@ class Window(QMainWindow):
             if low else self.t[2] + "\n" + self.suggest + "  ↗"
         )
         self.info.setEnabled(
-            not low and not self.worker and not self._bootstrap_locked
+            not low and not self.worker and not self.tool_worker and not self._bootstrap_locked
             and self.services.pull is None
         )
         gpu = h["gpu_percent"]
@@ -929,7 +960,7 @@ class Window(QMainWindow):
             "error" if error else "warning" if cancelled else "success",
         )
         self.unlock()
-        if not error and not cancelled:
+        if not error and not cancelled and self.lastModel != embeddings.MODEL:
             self.hasLocalModels = True
             self.updateSetupButton()
             self.updatePlaceholder()
@@ -958,9 +989,12 @@ class Window(QMainWindow):
             b.setToolTip(label)
         self.updateContentLayout()
         self.words = labels(l)
-        self.memoryButton.setText(self.words["memory"])
+        self.memoryButton.setText(self.words["memory"] + (
+            " · " + self.memory.vectors.mode if self.memory.semantic else ""))
         self.filesButton.setText(self.words["files"])
-        self.mcpButton.setText(self.words["mcp"])
+        self.mcpButton.setText("MCP")
+        self.mcpButton.setToolTip(self.words["mcp"])
+        self.desktopButton.setText(("● " if self.computer.enabled else "") + self.words["desktop"])
         self.webToggle.setText(self.words["web"])
         self.mcpToggle.setText(self.words["mcp_on"])
         self.addSkill.setToolTip(self.words["add_skill"])
@@ -1028,7 +1062,7 @@ class Window(QMainWindow):
                 else:
                     item = self.history.item(i)
                     item.setText(title)
-                item.setToolTip(title)
+                item.setToolTip("<qt>" + escape(title) + "</qt>")
             self.history.setCurrentRow(self.index)
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
         self.chat.setHtml(transcript(self.messages, roles))
@@ -1106,10 +1140,10 @@ class Window(QMainWindow):
             self.show_plan()
             self.render()
 
-    def start(self, k, d):
+    def start(self, k, d, prepare=None):
         self.error = False
         self.answer_chunks = []
-        self.worker = Worker(k, d)
+        self.worker = Worker(k, d, prepare)
         self.worker.chunk.connect(self.chunk)
         self.worker.failed.connect(self.fail)
         self.worker.result.connect(self.result)
@@ -1136,6 +1170,8 @@ class Window(QMainWindow):
             self.memoryButton,
             self.filesButton,
             self.mcpButton,
+            self.desktopButton,
+            self.install,
             self.webToggle,
             self.mcpToggle,
             self.skill,
@@ -1162,7 +1198,14 @@ class Window(QMainWindow):
             "warning" if s == "cancelled" else "error",
         )
 
+    def check_emergency(self):
+        if self.computer.platform and self.computer.platform.escape():
+            self.stopGeneration()
+
     def stopGeneration(self):
+        self.computer.stop.set()
+        if self.tool_worker and hasattr(QApplication.activeModalWidget(), "reject"):
+            QApplication.activeModalWidget().reject()
         if self.tool_worker is not None:
             self.tool_worker.cancel()
         if self.worker and self.worker.kind == "chat":
@@ -1170,7 +1213,8 @@ class Window(QMainWindow):
             self.worker.cancel()
 
     def result(self, names):
-        self.hasLocalModels = bool(names)
+        names = sorted(names, key=lambda name: name.split(":")[0] == embeddings.MODEL)
+        self.hasLocalModels = any(name.split(":")[0] != embeddings.MODEL for name in names)
         self.updateSetupButton()
         self.updatePlaceholder()
         selected = self.model.currentText().strip()
@@ -1178,7 +1222,7 @@ class Window(QMainWindow):
         self.model.addItems(names)
         if selected in names:
             self.model.setCurrentIndex(names.index(selected))
-        elif not names:
+        elif not self.hasLocalModels:
             self.model.setCurrentText(self.suggest)
 
     def chunk(self, s):
@@ -1215,22 +1259,14 @@ class Window(QMainWindow):
                             raise ValueError("Unexpected tool calls")
                         if self.tool_rounds >= 4:
                             raise ValueError(self.words["tool_rounds"])
-                        approved = []
-                        for call in worker.calls:
-                            name, args = toolreg.parse_call(call)
-                            text = toolreg.describe(name, args, self.mcp_manager)
-                            if self.confirm(self.words["approve_tool"] + "\n" + text):
-                                approved.append((name, args))
-                            else:
-                                approved.append((name, None))
+                        calls = [toolreg.parse_call(call) for call in worker.calls]
                         self.pending_answer = answer
-                        self.pending_calls = worker.calls
-                        self.tool_worker = ToolWorker(
-                            [(n, a) for n, a in approved if a is not None],
-                            self.mcp_manager)
-                        self._denied = [n for n, a in approved if a is None]
+                        self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
+                        self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
+                                                      self.mcp_manager, self.computer)
                         self.worker = None
-                        self.tool_worker.done.connect(self.tools_done)
+                        self.tool_worker.needs.connect(self.approve_tool)
+                        self.tool_worker.finished.connect(self.tools_done)
                         self.setStatus(self.t[14], "busy")
                         self.stop.show()
                         self.tool_worker.start()
@@ -1272,9 +1308,16 @@ class Window(QMainWindow):
                 ):
                     # Put the question back in the draft so retrying
                     # does not duplicate it in the context.
-                    self.prompt.setPlainText(self.messages.pop()["content"])
+                    restored = self.messages.pop()
+                    self.prompt.setPlainText(restored["content"])
+                    if restored.get("attachment"):
+                        self.attachments.add(self.states[self.index]["id"])
                     self._retry_text = self.prompt.toPlainText().strip()
             self.render(preserve_scroll=True)
+        if worker.kind == "chat":
+            self.finish_turn()
+            if self.mcp_manager.errors:
+                warning = "MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"]
         self.retryChat.setVisible(bool(self._retry_text))
         self.worker = None
         self.stop.hide()
@@ -1300,7 +1343,8 @@ class Window(QMainWindow):
 
     def confirmPull(self, m):
         if m and self.confirm(self.t[20] + "\n" + m):
-            self.model.setCurrentText(m)
+            if m != embeddings.MODEL:
+                self.model.setCurrentText(m)
             self.lastModel = m
             self.lock()
             self.setStatus(f"{m} · {self.t[14]}", "busy")
@@ -1315,60 +1359,86 @@ class Window(QMainWindow):
         if m and self.confirm(self.t[21] + "\n" + m):
             self.start("delete", m)
 
-    def tools_done(self, results):
-        self.tool_worker.deleteLater()
-        self.tool_worker = None
-        self.stop.hide()
-        by_name = {}
-        for name, result in results:
-            by_name.setdefault(name, []).append(result)
-        tool_messages = []
-        for call in self.pending_calls:
-            name, _args = toolreg.parse_call(call)
-            if name in self._denied:
-                self._denied.remove(name)
-                content = "Permission denied by user"
-            else:
-                content = by_name[name].pop(0)
-            tool_messages.append(dict(role="tool", tool_name=name, content=content))
-        self.messages.append(dict(role="assistant", content=self.pending_answer,
-                                  tool_calls=self.pending_calls))
-        self.messages.extend(tool_messages)
-        self.pending_answer, self.pending_calls = "", []
-        self.tool_rounds += 1
-        self.render(preserve_scroll=True)
-        if not self.save() and not self.readonly:
-            self.fail(self.status.text())
-            self.unlock()
+    def finish_turn(self):
+        self.emergency.stop()
+        self.mcp_manager.close()
+        self.turn_context = ""
+        self.turn_specs = []
+        self.memoryButton.setText(self.words["memory"] + (
+            " · " + self.memory.vectors.mode if self.memory.semantic else ""))
+
+    def approve_tool(self, text, preview):
+        worker = self.tool_worker
+        if worker is None or worker.cancel_event.is_set() or self.sender() != worker:
             return
-        if self.closing:
-            self.closing = False
-            self.close()
+        try:
+            prompt = self.words["approve_tool"] + "\n" + text
+            if preview or len(prompt) > 480:
+                worker.approved = approval_dialog(self, prompt, preview)
+            else:
+                worker.approved = self.confirm(prompt)
+        finally:
+            worker.decision.set()
+
+    def tools_done(self):
+        worker, self.tool_worker = self.tool_worker, None
+        worker.deleteLater()
+        self.stop.hide()
+        stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
+        if not stopped:
+            self.messages.append(dict(role="assistant", content=self.pending_answer,
+                                      tool_calls=self.pending_calls))
+            self.messages.extend(worker.results)
+            self.tool_rounds += 1
+        self.pending_answer, self.pending_calls = "", []
+        self.render(preserve_scroll=True)
+        if stopped or (not self.save() and not self.readonly):
+            self.finish_turn()
+            self.stop.setEnabled(True)
+            self.fail("cancelled" if stopped else self.status.text())
+            self.unlock()
+            if self.closing:
+                self.close()
             return
         self.request(True)
 
     def request(self, tools):
-        # Build a transient prefix on both the initial and calculator requests.
-        # Local metadata and retrieved memories never become chat messages on disk.
         query = next(m["content"] for m in reversed(self.messages) if m["role"] == "user")
-        prefix = self.skills.prefix(self.skill.currentData(), self.planning,
-                                    self.memory.context(query))
-        messages = [dict(role="system", content=prefix)] if prefix else []
-        messages.extend({k: v for k, v in m.items() if k != "no_memory"} for m in self.messages)
-        payload = dict(model=self.model.currentText().strip(), messages=messages, stream=True)
-        if tools:
-            if self.mcpToggle.isChecked() and self.mcp_dirty:
-                self.mcp_specs = self.mcp_manager.refresh()
-                self.mcp_dirty = False
-                if self.mcp_manager.errors:
-                    self.setStatus("MCP: " + "; ".join(
-                        "%s %s" % kv for kv in self.mcp_manager.errors.items()),
-                        "warning")
-            payload["tools"] = toolreg.specs(
-                self.webToggle.isChecked(),
-                self.mcp_specs if self.mcpToggle.isChecked() else [])
-        self.chat.append_stream("\n" + self.t[12] + "\n")
-        self.start("chat", payload)
+        prefix = self.skills.prefix(self.skill.currentData(), self.planning)
+        payload = dict(model=self.model.currentText().strip(), stream=True)
+        mcp_on = tools and self.mcpToggle.isChecked()
+        web_on = self.webToggle.isChecked()
+        first = self.tool_rounds == 0
+        if first:
+            self.mcp_manager.errors = {}
+            self.computer.begin()
+            if tools and self.computer.enabled and sys.platform == "win32":
+                from win_desktop import Windows
+                self.computer.platform = Windows(int(self.winId()))
+                self.emergency.start(50)
+            if mcp_on and self.mcp_config.enabled_servers():
+                commands = self.mcp_config.review()
+                mcp_on = approval_dialog(self, self.words["start_servers"] + "\n" + commands)
+
+        def prepare(cancel):
+            # Only the worker performs network I/O. Controls remain locked until completion.
+            if first:
+                self.turn_context = self.memory.context(query, cancel.is_set)
+                if tools:
+                    specs = self.mcp_manager.refresh(cancel) if mcp_on else []
+                    self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
+            payload["messages"] = toolreg.chat_messages(self.messages, prefix, self.turn_context)
+            if tools:
+                payload["tools"] = self.turn_specs
+
+        if not self.closing:
+            self.chat.append_stream("\n" + self.t[12] + "\n")
+            self.start("chat", payload, prepare)
+
+    def insert_attachment(self, text):
+        self.prompt.appendPlainText(text)
+        self.attachments.add(self.states[self.index]["id"])
+        self.setStatus(self.t[24], "warning")
 
     def send(self):
         s = self.prompt.toPlainText().strip()
@@ -1376,7 +1446,9 @@ class Window(QMainWindow):
             if s and not self.model.currentText().strip():
                 self.setStatus(self.t[22], "warning")
             return
-        if memory.explicit(s):
+        source = self.states[self.index]["id"]
+        attached = source in self.attachments
+        if memory.explicit(s) and not attached:
             if not self.memory.enabled:
                 self.setStatus(self.words["disabled"], "warning")
                 return
@@ -1393,23 +1465,26 @@ class Window(QMainWindow):
             return
         self.planning = self.planToggle.isChecked() or skills.wants_plan(s)
         message = dict(role="user", content=s)
-        if not self.memory.enabled:
+        if attached:
+            message["attachment"] = True
+        if not self.memory.enabled or attached:
             message["no_memory"] = True
         self.messages.append(message)
         if not self.save() and not self.readonly:
             self.messages.pop()
             self.render()
             return
+        self.attachments.discard(source)
         self.prompt.clear()
         self.render()
         self.tool_rounds = 0
-        self.request(self.agent.isChecked())
+        self.request(self.agent.isChecked() and not self.planning)
 
     def file(self):
         p, _ = QFileDialog.getOpenFileName(self, self.t[8])
         if p:
             try:
-                self.prompt.appendPlainText(
+                self.insert_attachment(
                     "[" + pathlib.Path(p).name + "]\n" + core.read_file(p)
                 )
                 self.status.setText(self.t[24])
@@ -1426,6 +1501,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, e):
         self.closing = True
+        self.stopGeneration()
         self.setup_timer.stop()
         self.services.stop()
         if self.bootstrap_worker is not None:

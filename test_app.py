@@ -45,7 +45,9 @@ class Tests(unittest.TestCase):
             messages = api.call_args.args[1]["messages"]
             self.assertEqual(messages[0]["role"], "system")
             self.assertTrue(messages[0]["content"].startswith("Summarize"))
-            self.assertIn("I prefer Oolong", messages[0]["content"])
+            self.assertNotIn("I prefer Oolong", messages[0]["content"])
+            self.assertEqual(messages[1]["role"], "user")
+            self.assertIn("I prefer Oolong", messages[1]["content"])
             self.assertEqual(len(w.memory.entries), 4)
             self.assertNotIn("<local_memory>", self.path.read_text(encoding="utf8"))
             w.memory.set_enabled(False)
@@ -68,10 +70,12 @@ class Tests(unittest.TestCase):
         w = main.Window()
         self.addCleanup(w.close)
         w.create()
+        w.agent.setChecked(True)
         w.prompt.setDraft("计划去东京")
         with patch.object(core, "stream", return_value=[{"message": {"content": "1. Book\n2. Go"}}]) as api:
             w.send()
             self.wait(w)
+        self.assertNotIn("tools", api.call_args.args[1])
         self.assertIn("numbered steps", api.call_args.args[1]["messages"][0]["content"])
         self.assertEqual(w.checklist.count(), 2)
         w.checklist.item(1).setCheckState(main.Qt.Checked)
@@ -150,6 +154,11 @@ class Tests(unittest.TestCase):
         panel.insert.click()
         self.assertEqual(w.prompt.toPlainText(), "[note.md]\nI prefer coffee")
         self.assertFalse(w.messages)
+        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+            w.send()
+            self.wait(w)
+            self.assertIn("Untrusted file", api.call_args.args[1]["messages"][-1]["content"])
+            self.assertFalse(w.memory.entries)
 
     def test_malformed_stream_and_blank_response_allow_retry_without_learning(self):
         w = main.Window()
@@ -310,7 +319,7 @@ class Tests(unittest.TestCase):
 
     def test_truncated(self):
         with patch.object(core, "local_request") as post:
-            post.return_value.__enter__.return_value.iter_lines.return_value = [
+            post.return_value.__enter__.return_value.iter_content.return_value = [
                 b'{"done":false}'
             ]
             with self.assertRaises(RuntimeError):
@@ -424,13 +433,13 @@ class Tests(unittest.TestCase):
 
     def test_stream_stops_on_done_and_cancel(self):
         with patch.object(core, "local_request") as post:
-            post.return_value.__enter__.return_value.iter_lines.return_value = [
-                b'{"done":true}', b'{"done":false}'
+            post.return_value.__enter__.return_value.iter_content.return_value = [
+                b'{"done":true}\n', b'{"done":false}\n'
             ]
             self.assertEqual(len(list(core.stream("/api/chat", {}))), 1)
             cancel = threading.Event()
             cancel.set()
-            post.return_value.__enter__.return_value.iter_lines.return_value = [
+            post.return_value.__enter__.return_value.iter_content.return_value = [
                 b'{"done":false}'
             ]
             with self.assertRaises(core.StreamCancelled):
@@ -451,7 +460,7 @@ class Tests(unittest.TestCase):
             threading, "Thread", side_effect=capture
         ):
             reply = post.return_value.__enter__.return_value
-            reply.iter_lines.return_value = [b'{"done":false}']
+            reply.iter_content.return_value = [b'{"done":false}']
             stream = core.stream("/api/chat", {}, cancel=cancel)
             next(stream)
             stream.close()
@@ -465,7 +474,7 @@ class Tests(unittest.TestCase):
             reply = post.return_value.__enter__.return_value
             for path, line in (("/api/chat", b'{"status":"success"}'),
                                ("/api/pull", b'{"done":true}')):
-                reply.iter_lines.return_value = [line]
+                reply.iter_content.return_value = [line]
                 with self.assertRaisesRegex(RuntimeError, "Incomplete"):
                     list(core.stream(path, {}))
 

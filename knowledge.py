@@ -4,6 +4,8 @@ import re
 import stat
 from pathlib import Path
 
+from embeddings import VectorIndex, LIMITS, digest, lexical
+from memory import tokens
 from storage import JsonFile, PROFILE, valid_text
 
 EXTENSIONS = {".txt", ".md", ".py", ".json", ".csv"}
@@ -15,7 +17,7 @@ BINARY = re.compile(rb"[\x00-\x08\x0b\x0e-\x1f]")
 
 
 def safe_relative(name):
-    if not valid_text(name, 4096):
+    if not valid_text(name, 4096) or "\0" in name or (os.name != "nt" and "\\" in name):
         return False
     p = Path(name)
     return (not p.anchor and p.suffix.lower() in EXTENSIONS
@@ -26,6 +28,8 @@ def valid_index(data):
     if not (isinstance(data, dict) and valid_text(data.get("root"), 4096)
             and Path(data["root"]).is_absolute() and type(data.get("limited")) is bool
             and isinstance(data.get("files"), dict) and len(data["files"]) <= MAX_FILES):
+        return False
+    if not isinstance(data.get("mtimes", {}), dict):
         return False
     total = 0
     for name, size in data["files"].items():
@@ -57,15 +61,51 @@ def read_text(root, name, size):
         return None
     if not path.resolve(strict=True).is_relative_to(root):
         return None
-    with path.open("rb") as stream:
+    if os.name == "posix":
+        # Traverse by descriptor to prevent component swaps between lstat and open.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+        parent = os.open(root, flags)
+        try:
+            for part in Path(name).parts[:-1]:
+                child = os.open(part, flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        stream = os.fdopen(fd, "rb")
+    else:
+        stream = path.open("rb")
+    with stream:
+        opened = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
+                or opened.st_nlink != 1 or not path.resolve(strict=True).is_relative_to(root)):
+            return None
         raw = stream.read(size + 1)
     if len(raw) != size or BINARY.search(raw):
         return None
     return raw.decode("utf-8-sig")
 
 
+def chunks(text):
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + 800)
+        if end < len(text):
+            paragraph = text.rfind("\n\n", start + 400, end)
+            if paragraph >= 0:
+                end = paragraph + 2
+        yield text[start:end]
+        if end == len(text):
+            break
+        start = end - 120
+
+
 class KnowledgeIndex:
-    def __init__(self, directory=PROFILE):
+    def __init__(self, directory=PROFILE, vectors=None, semantic=False):
+        self.vectors = vectors or VectorIndex(directory)
+        self.semantic = semantic
+        self.mode = "Keywords"
         self.file = JsonFile(directory / "knowledge.json", {}, valid_index)
 
     @property
@@ -82,7 +122,8 @@ class KnowledgeIndex:
         root = self._root() if folder is None else Path(folder).resolve(strict=True)
         if not root.is_dir():
             raise NotADirectoryError(str(root))
-        files = {}
+        files, mtimes = {}, {}
+        previous = self.file.data if str(root) == self.root else {}
         total = visited = 0
         limited = False
         pending = [root]
@@ -116,7 +157,10 @@ class KnowledgeIndex:
                                 if total + size > MAX_BYTES:
                                     limited = True
                                     continue
-                                if read_text(root, name, size) is not None:
+                                unchanged = (previous.get("files", {}).get(name) == size
+                                             and previous.get("mtimes", {}).get(name) == info.st_mtime_ns)
+                                if unchanged or read_text(root, name, size) is not None:
+                                    mtimes[name] = info.st_mtime_ns
                                     files[name] = size
                                     total += size
                         except (OSError, UnicodeError, RuntimeError):
@@ -125,15 +169,25 @@ class KnowledgeIndex:
                 if directory == root:
                     raise
         if not cancelled():
-            # Persist only relative file names and sizes alongside the chosen root.
-            self.file.commit(dict(root=str(root), files=files, limited=limited or bool(pending)))
+            if previous.get("mtimes") != mtimes or previous.get("files") != files:
+                prefixes = {digest(str(root / name)) for name in files
+                            if previous.get("mtimes", {}).get(name) == mtimes[name]
+                            and previous.get("files", {}).get(name) == files[name]}
+                cache = self.vectors.file
+                keep = [r for r in cache.data if r["kind"] != "chunk"
+                        or r["id"].partition(":")[0] in prefixes]
+                if len(keep) != len(cache.data):
+                    cache.commit(keep)
+            self.file.commit(dict(root=str(root), files=files, mtimes=mtimes,
+                                  limited=limited or bool(pending)))
 
     def search(self, query, cancelled=lambda: False):
         terms = list(dict.fromkeys(query[:256].lower().split()))[:8]
         if not terms or not self.root:
             return []
         root = self._root()
-        results = []
+        self.mode = "Keywords"
+        results, texts, names = [], {}, []
         for name, size in self.file.data["files"].items():
             if cancelled():
                 return []
@@ -143,6 +197,14 @@ class KnowledgeIndex:
                 continue
             if not text:
                 continue
+            if self.semantic and len(texts) < LIMITS["chunk"]:
+                prefix = digest(str(root / name))
+                for i, chunk in enumerate(chunks(text)):
+                    if len(texts) >= LIMITS["chunk"]:
+                        break
+                    if chunk.strip():
+                        texts[f"{prefix}:{i}"] = chunk
+                        names.append(name)
             lower = text.lower()
             hits = [lower.find(t) for t in terms]
             positions = [pos for pos in hits if pos >= 0]
@@ -151,4 +213,21 @@ class KnowledgeIndex:
                 snippet = text[start:start+320].strip()
                 results.append((len(positions), name, snippet))
         results.sort(key=lambda hit: (-hit[0], hit[1]))
-        return [(name, snippet) for _, name, snippet in results[:30]]
+        literal = [(name, snippet) for _, name, snippet in results]
+        if not self.semantic or cancelled():
+            return literal[:30]
+        self.vectors.prune("chunk", texts)
+        scores = lexical(tokens(query[:256]), [tokens(t) for t in texts.values()])
+        scores = self.vectors.rank("chunk", query[:256], texts, scores, cancelled)
+        if cancelled():
+            return []
+        self.mode = self.vectors.mode
+        best = {}
+        for score, name, text in sorted(zip(scores, names, texts.values()), reverse=True):
+            if score > 0 and name not in best:
+                pos = min((text.lower().find(t) for t in terms if t in text.lower()), default=0)
+                start = max(0, pos - 80)
+                best[name] = text[start:start+320].strip()
+        for name, snippet in literal:
+            best.setdefault(name, snippet)
+        return list(best.items())[:30]

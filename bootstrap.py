@@ -77,11 +77,11 @@ def find_ollama(env=None, which=None, platform=None):
             pathlib.Path("/usr/local/bin/ollama"),
             pathlib.Path("/usr/bin/ollama"),
         ]
-    found = which("ollama")
-    if found:
+    found = which("ollama.exe" if platform == "win32" else "ollama")
+    if found and pathlib.Path(found).is_absolute() and pathlib.Path(found).parent != pathlib.Path.cwd():
         candidates.append(pathlib.Path(found))
     for candidate in candidates:
-        if candidate.is_file():
+        if candidate.is_absolute() and candidate.is_file():
             return candidate
     return None
 
@@ -96,7 +96,7 @@ def is_online(timeout=2.5):
 
 def installed_models():
     # A failed probe is not consent to download a multi-GB model.
-    return core.models()
+    return [n for n in core.models() if n.split(":")[0] != "nomic-embed-text"]
 
 
 def needs_setup(models_out=None):
@@ -157,7 +157,10 @@ def download_installer(dest, progress=None, cancel=None, get=None):
     """Stream the official Windows installer to ``dest`` (a .part file is
     renamed on success, so a cancelled download never looks complete)."""
     _check_cancel(cancel)
-    get = requests.get if get is None else get
+    if get is None:
+        with requests.Session() as session:
+            session.trust_env = False
+            return download_installer(dest, progress, cancel, session.get)
     part = dest.with_suffix(dest.suffix + ".part")
     try:
         url = INSTALLER_URL
@@ -180,6 +183,8 @@ def download_installer(dest, progress=None, cancel=None, get=None):
                         _check_cancel(cancel)
                         if not chunk:
                             continue
+                        if done + len(chunk) > 4 * 1024**3:
+                            raise BootstrapError("Installer too large")
                         f.write(chunk)
                         done += len(chunk)
                         if progress:
@@ -341,7 +346,7 @@ def load_marker(path):
     try:
         data = json.loads(pathlib.Path(path).read_text(encoding="utf8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 

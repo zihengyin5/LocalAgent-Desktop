@@ -1,6 +1,6 @@
 # Desktop control & embedding — implementation plan
 
-Status: design only (2026-12-31). No code in this document is implemented yet.
+Implementation status · See [release draft](../RELEASE-NOTES.md) for the current scope. The targets below are design goals. Windows acceptance and retrieval benchmarks remain open.
 Acceptance = real usability on the user's Windows PC, not CI green alone.
 
 ## 1. Embedding retrieval (upgrade TF-IDF memory/knowledge)

@@ -1,12 +1,12 @@
 """Deterministic personal memory. No model, network, or Qt dependencies."""
 import json
-import math
 import re
 import unicodedata
-from collections import Counter
+from embeddings import lexical, VectorIndex
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from privacy import sensitive
 from storage import JsonFile, PROFILE, valid_text
 
 LIMIT = 500
@@ -81,11 +81,13 @@ def valid_entries(entries):
 
 
 class MemoryStore:
-    def __init__(self, directory=PROFILE):
+    def __init__(self, directory=PROFILE, embedder=None):
+        self.vectors = VectorIndex(directory, embedder)
         self.file = JsonFile(directory / "memory.json", [], valid_entries)
         self.settings = JsonFile(
             directory / "settings.json", {"memory_enabled": True},
-            lambda d: isinstance(d, dict) and isinstance(d.get("memory_enabled"), bool),
+            lambda d: isinstance(d, dict) and isinstance(d.get("memory_enabled"), bool)
+            and type(d.get("embeddings", False)) is bool,
         )
 
     @property
@@ -99,16 +101,29 @@ class MemoryStore:
     def set_enabled(self, value):
         self.settings.commit(dict(self.settings.data, memory_enabled=bool(value)))
 
+    @property
+    def semantic(self):
+        return self.enabled and self.settings.data.get("embeddings", False)
+
+    def set_semantic(self, enabled):
+        self.settings.commit(dict(self.settings.data, embeddings=bool(enabled)))
+        if not enabled:
+            self.vectors.mode = "TF-IDF"
+
     def _save(self, entries):
         while len(entries) > LIMIT:
             oldest = min(entries, key=lambda e: (e["kind"] != "summary", e["created"]))
             entries.remove(oldest)
         if not valid_entries(entries):
             raise ValueError("Invalid memory")
+        # Remove obsolete derived data first. It can be rebuilt if the primary write fails.
+        self.vectors.prune("memory", {e["id"]: e["text"] for e in entries})
         self.file.commit(entries)
 
     def _put(self, entries, text, kind, source, tags):
         text = text.strip()
+        if sensitive(text):
+            raise ValueError("Possible credential in memory")
         if not valid_text(text, MAX_TEXT) or not normalize(text):
             raise ValueError(f"Memory must contain 1–{MAX_TEXT} characters")
         now = datetime.now(timezone.utc).isoformat()
@@ -134,7 +149,11 @@ class MemoryStore:
         """Commit the turn's declarations and optional rolling excerpt together."""
         if not self.enabled or self.file.error:
             return
-        users = [m["content"] for m in messages if m["role"] == "user" and not m.get("no_memory")]
+        latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
+        if not latest or latest.get("no_memory") or sensitive(latest["content"]):
+            return
+        users = [m["content"] for m in messages if m["role"] == "user" and not m.get("no_memory")
+                 and not sensitive(m["content"])]
         if not users:
             return
         entries = self.entries.copy()
@@ -150,6 +169,8 @@ class MemoryStore:
 
     def edit(self, entry_id, text):
         text = text.strip()
+        if sensitive(text):
+            raise ValueError("Possible credential in memory")
         if not normalize(text) or any(e["id"] != entry_id and normalize(e["text"]) == normalize(text)
                                       for e in self.entries):
             raise ValueError("Empty or duplicate memory")
@@ -163,25 +184,23 @@ class MemoryStore:
     def clear(self):
         self._save([])
 
-    def retrieve(self, query, k=5):
+    def retrieve(self, query, k=5, cancelled=lambda: False):
+        self.vectors.mode = "TF-IDF"
         if not self.enabled or not self.entries or k < 1:
             return []
         wanted = tokens(query[:4096])
         docs = [tokens(e["text"] + " " + " ".join(e["tags"])) for e in self.entries]
-        frequency = Counter(t for doc in docs for t in doc & wanted)
-        ranked = []
-        for entry, doc in zip(self.entries, docs):
-            matches = doc & wanted
-            if not matches:
-                continue
-            score = sum((1 + math.log((len(docs)+1)/(1+frequency[t])))
-                        * (0.2 if len(t) == 1 else 1) for t in matches)
-            ranked.append((score / math.sqrt(len(doc)), entry))
+        scores = lexical(wanted, docs)
+        if self.semantic:
+            scores = self.vectors.rank("memory", query[:4096],
+                                       {e["id"]: e["text"] for e in self.entries},
+                                       scores, cancelled)
+        ranked = [(score, entry) for entry, score in zip(self.entries, scores) if score > 0]
         ranked.sort(key=lambda pair: (pair[0], pair[1]["updated"]), reverse=True)
         return [entry for _, entry in ranked[:k]]
 
-    def context(self, query):
-        matches = self.retrieve(query)
+    def context(self, query, cancelled=lambda: False):
+        matches = self.retrieve(query, cancelled=cancelled)
         if not matches:
             return ""
         data = json.dumps([e["text"] for e in matches], ensure_ascii=False)

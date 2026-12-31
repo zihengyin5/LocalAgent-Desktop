@@ -1,4 +1,8 @@
 """Local agent controls. All folder work starts with an explicit dialog action."""
+import threading
+import sys
+import embeddings
+from PySide6.QtGui import QPixmap
 from PySide6.QtCore import Qt, QThread, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -9,6 +13,15 @@ from knowledge import KnowledgeIndex
 from memory import normalize
 
 LABELS = {
+    "semantic": ("Hybrid recall · memory and files", "混合检索 · 记忆与文件", "ハイブリッド検索 · 記憶とファイル"),
+    "pull_embed": ("Pull embedding model", "下载向量模型", "埋め込みモデル取得"),
+    "desktop": ("Desktop", "桌面", "デスクトップ"),
+    "control": ("Allow desktop tools · F8 stops on Windows", "允许桌面工具 · Windows 按 F8 停止", "操作を許可 · Windows では F8 で停止"),
+    "dry": ("Dry run only", "仅模拟", "シミュレーションのみ"),
+    "actions": ("Desktop actions", "桌面操作记录", "操作履歴"),
+    "start_servers": ("Start these trusted programs with your user permissions for tool discovery?",
+                      "允许以下受信任的程序以你的权限启动并发现工具？",
+                      "ツール検出のため、以下の信頼するプログラムをユーザー権限で起動しますか？"),
     "memory": ("Memory", "记忆", "メモリ"),
     "enable": ("Save and use memories in chats", "保存并在对话中使用记忆", "会話の記憶を保存して使用"),
     "remembered": ("Saved to local memory", "已保存到本地记忆", "ローカルに記憶しました"),
@@ -108,6 +121,12 @@ class MemoryPanel(Panel):
         self.toggle.setChecked(self.store.enabled)
         self.toggle.toggled.connect(self.enable)
         self.body.addWidget(self.toggle)
+        self.semantic = GlassCheckBox(self.words["semantic"])
+        self.semantic.setChecked(self.store.settings.data.get("embeddings", False) is True)
+        self.semantic.toggled.connect(self.change_semantic)
+        pull = self.button("pull_embed", self.pull_embed)
+        pull.setToolTip(embeddings.MODEL)
+        self.row(self.semantic, pull)
         self.query = self.field("filter")
         self.body.addWidget(self.query)
         self.entries = QListWidget()
@@ -123,6 +142,17 @@ class MemoryPanel(Panel):
         self.query.textChanged.connect(self.refresh)
         self.refresh()
 
+    def pull_embed(self):
+        self.accept()
+        self.window.confirmPull(embeddings.MODEL)
+
+    def change_semantic(self, value):
+        if not self.commit(lambda: self.store.set_semantic(value)):
+            with QSignalBlocker(self.semantic):
+                self.semantic.setChecked(self.store.semantic)
+        else:
+            self.refresh()
+
     def enable(self, value):
         if not self.commit(lambda: self.store.set_enabled(value)):
             with QSignalBlocker(self.toggle):
@@ -131,7 +161,11 @@ class MemoryPanel(Panel):
             self.refresh()
 
     def refresh(self):
-        self.notice.setText(self.store.file.error or self.store.settings.error)
+        self.semantic.setEnabled(self.store.enabled)
+        mode = self.store.vectors.mode if self.store.semantic else ""
+        self.window.memoryButton.setText(self.words["memory"] + (" · " + mode if mode else ""))
+        self.notice.setText(self.store.file.error or self.store.settings.error or
+                            self.store.vectors.file.error or mode)
         self.entries.clear()
         query = normalize(self.query.text())
         for entry in sorted(self.store.entries, key=lambda e: e["updated"], reverse=True):
@@ -203,7 +237,7 @@ class IndexWorker(QThread):
 class SearchPanel(Panel):
     def __init__(self, window):
         super().__init__(window, "files")
-        self.index = KnowledgeIndex(window.directory)
+        self.index = KnowledgeIndex(window.directory, window.memory.vectors, window.memory.semantic)
         self.worker = None
         self.closing = False
         self.path = QLabel()
@@ -234,7 +268,7 @@ class SearchPanel(Panel):
         info = f"{self.words['count']} · {count}"
         if data.get("limited"):
             info += " · " + self.words["limited"]
-        self.notice.setText(self.index.file.error or info)
+        self.notice.setText(self.index.file.error or info + " · " + self.index.mode)
         self.choose.setEnabled(not self.index.file.error)
         self.query.setEnabled(bool(self.index.root))
         self.rebuild.setEnabled(bool(self.index.root))
@@ -283,8 +317,7 @@ class SearchPanel(Panel):
             self.results.setCurrentRow(0)
 
     def insert_snippet(self):
-        self.window.prompt.appendPlainText(self.results.currentItem().data(Qt.UserRole))
-        self.window.setStatus(self.window.t[24], "warning")
+        self.window.insert_attachment(self.results.currentItem().data(Qt.UserRole))
         self.accept()
 
     def reject(self):
@@ -303,17 +336,20 @@ class McpTestWorker(QThread):
         self.cfg = cfg
         self.error = ""
         self.tools = []
+        self.cancel = threading.Event()
 
     def run(self):
-        from mcp import McpClient, McpError
-        client = McpClient(self.name, self.cfg, timeout=20)
+        from mcp import McpClient
+        client = None
         try:
-            client.start()
+            client = McpClient(self.name, self.cfg, timeout=20)
+            client.start(self.cancel)
             self.tools = [t["name"] for t in client.tools]
-        except (McpError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             self.error = str(exc)
         finally:
-            client.close()
+            if client:
+                client.close()
 
 
 class McpPanel(Panel):
@@ -347,7 +383,7 @@ class McpPanel(Panel):
         for name, cfg in sorted(self.config.servers.items()):
             mark = "●" if cfg["enabled"] else "○"
             item = QListWidgetItem(
-                "%s %s · %s %s" % (mark, name, cfg["command"], " ".join(cfg["args"])),
+                "%s %s · %s" % (mark, name, cfg["command"]),
                 self.entries)
             item.setData(Qt.UserRole, name)
         self.notice.setText(self.config.error or "")
@@ -366,20 +402,19 @@ class McpPanel(Panel):
             self.args.setPlainText("\n".join(cfg["args"]))
 
     def form_cfg(self):
-        return {"command": self.command.text().strip(),
+        existing = self.config.servers.get(self.name.text().strip(), {})
+        return {**existing, "command": self.command.text().strip(),
                 "args": [a for a in self.args.toPlainText().splitlines() if a.strip()],
-                "enabled": True}
+                "enabled": existing.get("enabled", True)}
 
     def add_server(self):
         name = self.name.text().strip()
         if self.commit(lambda: self.config.add(name, self.form_cfg())):
-            self.window.mcp_dirty = True
             self.refresh()
 
     def remove_server(self):
         name = self.current()
         if name and self.commit(lambda: self.config.remove(name)):
-            self.window.mcp_dirty = True
             self.refresh()
 
     def toggle_server(self):
@@ -387,13 +422,15 @@ class McpPanel(Panel):
         if name:
             enabled = not self.config.servers[name]["enabled"]
             if self.commit(lambda: self.config.set_enabled(name, enabled)):
-                self.window.mcp_dirty = True
                 self.refresh()
 
     def test_server(self):
         if self.worker:
             return
         name = self.name.text().strip() or "test"
+        from mcp import startup_text
+        if not approval_dialog(self.window, self.words["start_servers"] + "\n" + startup_text(name, self.form_cfg())):
+            return
         self.test.setEnabled(False)
         self.notice.setText(self.window.t[14])
         self.worker = McpTestWorker(name, self.form_cfg())
@@ -403,12 +440,77 @@ class McpPanel(Panel):
     def test_done(self):
         worker, self.worker = self.worker, None
         worker.deleteLater()
+        if worker.cancel.is_set():
+            self.reject()
+            return
         self.test.setEnabled(True)
         self.notice.setText(
-            worker.error or ("OK · " + ", ".join(worker.tools) or "OK"))
+            worker.error or ("OK · " + ", ".join(worker.tools) if worker.tools else "OK · 0 tools"))
 
     def reject(self):
         if self.worker:
+            self.worker.cancel.set()
             self.notice.setText(self.window.t[14])
         else:
             super().reject()
+
+
+def approval_dialog(window, text, preview=None):
+    """Scrollable plain text preserves the complete target. Escape always rejects."""
+    box = QDialog(window)
+    box.setWindowTitle(window.words["approve_tool"])
+    layout = QVBoxLayout(box)
+    if preview:
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(preview, "PNG"):
+            box.deleteLater()
+            return False
+        image = QLabel()
+        image.setPixmap(pixmap.scaled(660, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        layout.addWidget(image)
+    details = QPlainTextEdit()
+    details.setReadOnly(True)
+    details.setPlainText(text)
+    layout.addWidget(details)
+    yes, no = QPushButton(window.t[17]), QPushButton(window.t[18])
+    yes.setAutoDefault(False)
+    no.setDefault(True)
+    yes.clicked.connect(box.accept)
+    no.clicked.connect(box.reject)
+    buttons = QHBoxLayout()
+    buttons.addWidget(no)
+    buttons.addWidget(yes)
+    layout.addLayout(buttons)
+    box.resize(700, 620 if preview else 380)
+    try:
+        return box.exec() == QDialog.Accepted
+    finally:
+        box.deleteLater()
+
+
+class DesktopPanel(Panel):
+    def __init__(self, window):
+        super().__init__(window, "actions")
+        self.computer = window.computer
+        enable = GlassCheckBox(self.words["control"])
+        enable.setChecked(self.computer.enabled)
+        dry = GlassCheckBox(self.words["dry"])
+        dry.setChecked(self.computer.dry_run)
+        dry.setEnabled(sys.platform == "win32")
+        enable.toggled.connect(self.enable)
+        dry.toggled.connect(lambda value: setattr(self.computer, "dry_run", value))
+        self.body.addWidget(enable)
+        self.body.addWidget(dry)
+        self.entries = QListWidget()
+        self.entries.addItems(list(reversed(self.computer.log.data)))
+        self.body.addWidget(self.entries)
+        self.body.addWidget(self.button("clear", self.clear))
+        self.notice.setText(self.computer.log.error or window.t[4] + " · 10 / task · Windows")
+
+    def enable(self, value):
+        self.computer.enabled = value
+        self.window.desktopButton.setText(("● " if value else "") + self.words["desktop"])
+
+    def clear(self):
+        if self.commit(lambda: self.computer.log.commit([])):
+            self.entries.clear()

@@ -48,6 +48,7 @@ QListWidget::item:selected {background:rgba(156,231,252,58);color:white;}
 QListWidget::item:hover:!selected {background:rgba(203,229,255,30);}
 QPushButton#newChat {background:rgba(124,228,230,53);border-color:rgba(189,253,255,100);font-weight:600;}
 QPushButton#newChat:hover {background:rgba(124,228,230,88);}
+QPushButton#compactBtn {padding:0 8px;font-size:13px;}
 QPushButton#primary {background:%(accent)s;border-radius:20px;color:#062e34;font-weight:bold;padding:0 23px;min-height:38px;}
 QPushButton#primary:enabled:hover {background:%(accent_hover)s;}
 QPushButton#primary:enabled:pressed {background:%(accent_pressed)s;}
@@ -86,7 +87,8 @@ QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transpar
 
 COMPACT_STYLE = """
 QComboBox {padding:0 15px 0 10px;}
-QPushButton, QPushButton#primary {padding:0 6px;}
+QPushButton, QPushButton#compactBtn {padding:0 8px;font-size:13px;}
+QPushButton#primary {padding:0 6px;}
 QPushButton#suggest {padding:0 8px;font-size:13px;}
 """
 

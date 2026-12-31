@@ -106,52 +106,45 @@ def stream(endpoint, payload, cancel=None, deadline=600):
         raise StreamCancelled
     expires = time.monotonic() + deadline
     with local_request(
-        "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
+        "POST", endpoint, json=payload, stream=True, timeout=(5, 1)
     ) as r:
-        finished = threading.Event()
-
-        def close_on_cancel():
-            while not finished.wait(0.1):
-                if (cancel is None or not cancel.is_set()) and time.monotonic() < expires:
-                    continue
-                # Interrupt a blocked read without competing with the reader
-                # to close its buffered response. Older urllib3 lacks shutdown.
-                try:
-                    r.raw.shutdown()
-                except (AttributeError, OSError, RuntimeError, ValueError):
-                    pass
-                try:
-                    sock = r.raw._connection.sock or r.raw._fp.fp.raw._sock
-                    sock.shutdown(2)
-                    sock.close()
-                except (AttributeError, OSError):
-                    pass  # Already closed or released by the reader.
-                try:
-                    r.close()
-                except Exception:
-                    pass
-                return
-
-        threading.Thread(target=close_on_cancel, daemon=True).start()
+        buffer = b""
         try:
-            for line in r.iter_lines():
+            while True:
                 if cancel is not None and cancel.is_set():
                     raise StreamCancelled
                 if time.monotonic() > expires:
                     raise RuntimeError("Ollama response timed out")
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                if not isinstance(event, dict):
-                    raise ValueError("Invalid Ollama response")
-                if event.get("error"):
-                    raise RuntimeError(event["error"])
-                complete = (
-                    event.get("status") == "success" if endpoint == "/api/pull"
-                    else event.get("done") is True
-                )
-                yield event
-                if complete:
+                try:
+                    chunk = r.raw.read1(8192, decode_content=True)
+                except Exception as exc:
+                    name = type(exc).__name__
+                    if "Timeout" in name or isinstance(exc, TimeoutError):
+                        continue
+                    raise
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise ValueError("Invalid Ollama response")
+                    if event.get("error"):
+                        raise RuntimeError(event["error"])
+                    complete = (
+                        event.get("status") == "success" if endpoint == "/api/pull"
+                        else event.get("done") is True
+                    )
+                    yield event
+                    if complete:
+                        return
+            if buffer.strip():
+                event = json.loads(buffer)
+                if isinstance(event, dict) and not event.get("error"):
+                    yield event
                     return
             raise RuntimeError("Incomplete Ollama response")
         except Exception:
@@ -160,10 +153,6 @@ def stream(endpoint, payload, cancel=None, deadline=600):
             if time.monotonic() >= expires:
                 raise RuntimeError("Ollama response timed out") from None
             raise
-        finally:
-            # Also stop the watcher if a consumer closes the generator at yield.
-            finished.set()
-
 
 def pull_progress(event):
     if not isinstance(event, dict):

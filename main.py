@@ -474,6 +474,7 @@ class Window(QMainWindow):
         self.agent = GlassCheckBox()
         self.agent.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.agent.setMinimumWidth(0)
+        self.agent.setMaximumWidth(190)
         bar.addWidget(self.agent)
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):
@@ -886,6 +887,7 @@ class Window(QMainWindow):
     def add_button(self, bar, fn):
         b = QPushButton()
         b.setIconSize(QSize(18, 18))
+        b.setObjectName("compactBtn")
         b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         b.setMinimumWidth(0)
         b.clicked.connect(fn)

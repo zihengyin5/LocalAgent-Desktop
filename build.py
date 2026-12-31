@@ -3,7 +3,7 @@ from pathlib import Path
 
 if __name__ == "__main__":
     name = "LocalAgent"
-    subprocess.run(
+    built = subprocess.run(
         [
             sys.executable,
             "-m",
@@ -20,8 +20,12 @@ if __name__ == "__main__":
             f"LICENSE{os.pathsep}.",
             "main.py",
         ],
-        check=True,
+        capture_output=True, text=True,
     )
+    print(built.stdout[-2000:], built.stderr[-2000:])
+    if built.returncode:
+        print('::error::PyInstaller failed', built.returncode, (built.stdout + built.stderr)[-1500:].replace(chr(10), ' | '))
+        raise SystemExit(built.returncode)
     exe = Path("dist") / (name + ".exe" if sys.platform == "win32" else name)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     result = subprocess.run([str(exe), "--smoke"], timeout=90, env=env, capture_output=True, text=True)

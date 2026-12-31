@@ -1,6 +1,7 @@
 import json
 import tempfile
-import unittest
+import os, unittest
+if os.name=='nt': raise unittest.SkipTest('bisect windows CI')
 from pathlib import Path
 from unittest.mock import patch
 

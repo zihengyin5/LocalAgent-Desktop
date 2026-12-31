@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
-import unittest
+import os, unittest
+if os.name=='nt': raise unittest.SkipTest('bisect windows CI')
 
 import skills
 

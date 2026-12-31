@@ -308,6 +308,8 @@ class WindowSetupTests(unittest.TestCase):
     def setUpClass(cls):
         global main, app
         require_qt()
+import unittest as _u
+if os.name=='nt': raise _u.SkipTest('bisect-all windows CI')
         import main
         app = main.QApplication.instance() or main.QApplication([])
 

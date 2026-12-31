@@ -105,10 +105,23 @@ def stream(endpoint, payload, cancel=None, deadline=600):
     if cancel is not None and cancel.is_set():
         raise StreamCancelled
     expires = time.monotonic() + deadline
-    with local_request(
-        "POST", endpoint, json=payload, stream=True, timeout=(5, 1)
-    ) as r:
-        buffer = b""
+    ctx = local_request(
+        "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
+    )
+    r = ctx.__enter__()
+    try:
+        import queue
+        lines = queue.Queue()
+
+        def reader():
+            try:
+                for line in r.iter_lines(chunk_size=1):
+                    lines.put(line)
+                lines.put(None)
+            except Exception as exc:
+                lines.put(exc)
+
+        threading.Thread(target=reader, daemon=True).start()
         try:
             while True:
                 if cancel is not None and cancel.is_set():
@@ -116,35 +129,26 @@ def stream(endpoint, payload, cancel=None, deadline=600):
                 if time.monotonic() > expires:
                     raise RuntimeError("Ollama response timed out")
                 try:
-                    chunk = r.raw.read1(8192, decode_content=True)
-                except Exception as exc:
-                    name = type(exc).__name__
-                    if "Timeout" in name or isinstance(exc, TimeoutError):
-                        continue
-                    raise
-                if not chunk:
+                    line = lines.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if line is None:
                     break
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    if not line.strip():
-                        continue
-                    event = json.loads(line)
-                    if not isinstance(event, dict):
-                        raise ValueError("Invalid Ollama response")
-                    if event.get("error"):
-                        raise RuntimeError(event["error"])
-                    complete = (
-                        event.get("status") == "success" if endpoint == "/api/pull"
-                        else event.get("done") is True
-                    )
-                    yield event
-                    if complete:
-                        return
-            if buffer.strip():
-                event = json.loads(buffer)
-                if isinstance(event, dict) and not event.get("error"):
-                    yield event
+                if isinstance(line, Exception):
+                    raise line
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("Invalid Ollama response")
+                if event.get("error"):
+                    raise RuntimeError(event["error"])
+                complete = (
+                    event.get("status") == "success" if endpoint == "/api/pull"
+                    else event.get("done") is True
+                )
+                yield event
+                if complete:
                     return
             raise RuntimeError("Incomplete Ollama response")
         except Exception:
@@ -153,6 +157,11 @@ def stream(endpoint, payload, cancel=None, deadline=600):
             if time.monotonic() >= expires:
                 raise RuntimeError("Ollama response timed out") from None
             raise
+    finally:
+        threading.Thread(
+            target=lambda: ctx.__exit__(None, None, None), daemon=True
+        ).start()
+
 
 def pull_progress(event):
     if not isinstance(event, dict):

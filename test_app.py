@@ -343,12 +343,18 @@ class Tests(unittest.TestCase):
             ) as api:
                 w.prompt.setPlainText("calculate")
                 w.send()
-                self.wait(w)
+                end = time.monotonic() + 30
+                while (w.worker or w.tool_worker) and time.monotonic() < end:
+                    app.processEvents()
+                    time.sleep(0.01)
+                self.assertIsNone(w.worker)
+                self.assertIsNone(w.tool_worker)
                 w.confirm.assert_called_once()
                 self.assertEqual(
-                    w.messages[-2]["content"], "5" if allow else "Permission denied"
+                    w.messages[-2]["content"],
+                    "5" if allow else "Permission denied by user",
                 )
-                self.assertNotIn("tools", api.call_args.args[1])
+                self.assertIn("tools", api.call_args.args[1])
                 self.assertEqual(core.load(self.path)[-1], w.messages)
             w.close()
 

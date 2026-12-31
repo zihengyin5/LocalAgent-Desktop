@@ -41,6 +41,16 @@ LABELS = {
     "plan": ("Plan", "计划", "計画"),
     "no_steps": ("No numbered steps found", "未找到编号步骤", "番号付きの手順がありません"),
     "failed": ("Local data error", "本地数据错误", "ローカルデータエラー"),
+    "web": ("Allow web search/fetch", "允许联网搜索/抓取", "Web検索・取得を許可"),
+    "mcp": ("MCP servers", "MCP 服务器", "MCP サーバー"),
+    "mcp_on": ("Enable MCP tools", "启用 MCP 工具", "MCP ツールを有効化"),
+    "server_name": ("Server name", "服务器名称", "サーバー名"),
+    "command": ("Command (no shell)", "命令（不经 shell）", "コマンド（シェル不使用）"),
+    "args": ("Args, one per line", "参数，每行一个", "引数（1行に1つ）"),
+    "add_server": ("Add server", "添加服务器", "サーバー追加"),
+    "test_server": ("Test connection", "测试连接", "接続テスト"),
+    "approve_tool": ("Allow this tool call?", "允许本次工具调用？", "このツール呼び出しを許可しますか？"),
+    "tool_rounds": ("Tool round limit reached", "已达到工具轮次上限", "ツール回数の上限に達しました"),
 }
 
 
@@ -282,5 +292,123 @@ class SearchPanel(Panel):
             self.closing = True
             self.worker.requestInterruption()
             self.notice.setText(self.window.extra[23])
+        else:
+            super().reject()
+
+
+class McpTestWorker(QThread):
+    def __init__(self, name, cfg):
+        super().__init__()
+        self.name = name
+        self.cfg = cfg
+        self.error = ""
+        self.tools = []
+
+    def run(self):
+        from mcp import McpClient, McpError
+        client = McpClient(self.name, self.cfg, timeout=20)
+        try:
+            client.start()
+            self.tools = [t["name"] for t in client.tools]
+        except (McpError, OSError) as exc:
+            self.error = str(exc)
+        finally:
+            client.close()
+
+
+class McpPanel(Panel):
+    """Configure MCP stdio servers. Adding one never starts it; the main
+    window toggle plus per-call approval gate every execution."""
+
+    def __init__(self, window):
+        super().__init__(window, "mcp")
+        self.config = window.mcp_config
+        self.worker = None
+        self.entries = QListWidget()
+        self.body.addWidget(self.entries, 1)
+        self.name = self.field("server_name")
+        self.command = self.field("command")
+        self.args = QPlainTextEdit()
+        self.args.setPlaceholderText(self.words["args"])
+        self.args.setFixedHeight(70)
+        self.body.addWidget(self.name)
+        self.body.addWidget(self.command)
+        self.body.addWidget(self.args)
+        self.add = self.button("add_server", self.add_server)
+        self.test = self.button("test_server", self.test_server)
+        self.delete = self.button("delete", self.remove_server)
+        self.toggle = self.button("mcp_on", self.toggle_server)
+        self.row(self.add, self.test, self.delete, self.toggle)
+        self.entries.currentItemChanged.connect(self.select)
+        self.refresh()
+
+    def refresh(self):
+        self.entries.clear()
+        for name, cfg in sorted(self.config.servers.items()):
+            mark = "●" if cfg["enabled"] else "○"
+            item = QListWidgetItem(
+                "%s %s · %s %s" % (mark, name, cfg["command"], " ".join(cfg["args"])),
+                self.entries)
+            item.setData(Qt.UserRole, name)
+        self.notice.setText(self.config.error or "")
+        self.entries.setCurrentRow(0)
+
+    def current(self):
+        item = self.entries.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def select(self, item):
+        name = item.data(Qt.UserRole) if item else None
+        cfg = self.config.servers.get(name) if name else None
+        if cfg:
+            self.name.setText(name)
+            self.command.setText(cfg["command"])
+            self.args.setPlainText("\n".join(cfg["args"]))
+
+    def form_cfg(self):
+        return {"command": self.command.text().strip(),
+                "args": [a for a in self.args.toPlainText().splitlines() if a.strip()],
+                "enabled": True}
+
+    def add_server(self):
+        name = self.name.text().strip()
+        if self.commit(lambda: self.config.add(name, self.form_cfg())):
+            self.window.mcp_dirty = True
+            self.refresh()
+
+    def remove_server(self):
+        name = self.current()
+        if name and self.commit(lambda: self.config.remove(name)):
+            self.window.mcp_dirty = True
+            self.refresh()
+
+    def toggle_server(self):
+        name = self.current()
+        if name:
+            enabled = not self.config.servers[name]["enabled"]
+            if self.commit(lambda: self.config.set_enabled(name, enabled)):
+                self.window.mcp_dirty = True
+                self.refresh()
+
+    def test_server(self):
+        if self.worker:
+            return
+        name = self.name.text().strip() or "test"
+        self.test.setEnabled(False)
+        self.notice.setText(self.window.t[14])
+        self.worker = McpTestWorker(name, self.form_cfg())
+        self.worker.finished.connect(self.test_done)
+        self.worker.start()
+
+    def test_done(self):
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
+        self.test.setEnabled(True)
+        self.notice.setText(
+            worker.error or ("OK · " + ", ".join(worker.tools) or "OK"))
+
+    def reject(self):
+        if self.worker:
+            self.notice.setText(self.window.t[14])
         else:
             super().reject()

@@ -24,3 +24,5 @@ These candidates have no scheduled release dates. Priorities depend on reproduci
 - Long-term local memory (extract, recall, edit/delete/disable), conversation summaries.
 - User-chosen folder knowledge search with snippets; reusable prompt skills; plan checklists.
 - Limits: extraction/retrieval are deterministic local rules (no embeddings yet); summaries are extractive.
+- Web search/fetch (opt-in, SSRF-guarded) and MCP stdio tools (opt-in, per-call approval), multi-round tool loop capped at 4.
+- Not yet: embedding retrieval, generative summaries, desktop control, autonomous background tasks, code signing.

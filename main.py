@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 import bootstrap, core
-import memory, skills
-from panels import labels, MemoryPanel, SearchPanel, SkillPanel
+import memory, skills, tools as toolreg
+from mcp import McpConfig, McpManager
+from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel
 from glass_widgets import (
     GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
 )
@@ -106,6 +107,33 @@ class Worker(QThread):
             self.failed.emit("offline")
         except Exception as e:
             self.failed.emit(str(e))
+
+
+class ToolWorker(QThread):
+    """Executes user-approved tool calls off the UI thread."""
+
+    done = Signal(list)
+
+    def __init__(self, approved, manager):
+        super().__init__()
+        self.approved = approved  # [(name, args)]
+        self.manager = manager
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        results = []
+        for name, args in self.approved:
+            if self.cancel_event.is_set():
+                results.append((name, "Cancelled by user"))
+                continue
+            try:
+                results.append((name, toolreg.execute(name, args, self.manager)))
+            except Exception as exc:
+                results.append((name, "Tool failed: " + str(exc)[:500]))
+        self.done.emit(results)
 
 
 class BootstrapWorker(QThread):
@@ -253,6 +281,14 @@ class Window(QMainWindow):
         self.readonly = False
         self.directory = STORE.parent
         self.memory = memory.MemoryStore(self.directory)
+        self.mcp_config = McpConfig(self.directory)
+        self.mcp_manager = McpManager(self.mcp_config)
+        self.mcp_specs = []
+        self.mcp_dirty = True
+        self.tool_worker = None
+        self.tool_rounds = 0
+        self.pending_answer = ""
+        self.pending_calls = []
         self.skills = skills.Registry(self.directory)
         self.states = []
         self.planning = False
@@ -307,8 +343,11 @@ class Window(QMainWindow):
         self.memoryButton.clicked.connect(lambda: self.panel(MemoryPanel))
         self.filesButton = QPushButton()
         self.filesButton.clicked.connect(lambda: self.panel(SearchPanel))
+        self.mcpButton = QPushButton()
+        self.mcpButton.clicked.connect(lambda: self.panel(McpPanel))
         side.addWidget(self.memoryButton)
         side.addWidget(self.filesButton)
+        side.addWidget(self.mcpButton)
         skill_row = QHBoxLayout()
         self.skill = GlassComboBox()
         self.skill.setMinimumWidth(80)
@@ -477,6 +516,15 @@ class Window(QMainWindow):
         self.agent.setMinimumWidth(0)
         self.agent.setMaximumWidth(150)
         bar.addWidget(self.agent)
+        self.webToggle = GlassCheckBox()
+        self.webToggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.webToggle.setMinimumWidth(0)
+        bar.addWidget(self.webToggle)
+        self.mcpToggle = GlassCheckBox()
+        self.mcpToggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.mcpToggle.setMinimumWidth(0)
+        self.mcpToggle.toggled.connect(lambda _v: setattr(self, "mcp_dirty", True))
+        bar.addWidget(self.mcpToggle)
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):
             self.add_button(bar, fn)
@@ -719,6 +767,7 @@ class Window(QMainWindow):
             bool(text)
             and not self.prompt.composing
             and self.worker is None
+            and self.tool_worker is None
             and self.services.pull is None
             and self.bootstrap_worker is None
             and (bool(self.model.currentText().strip()) or bool(memory.explicit(text)))
@@ -911,6 +960,9 @@ class Window(QMainWindow):
         self.words = labels(l)
         self.memoryButton.setText(self.words["memory"])
         self.filesButton.setText(self.words["files"])
+        self.mcpButton.setText(self.words["mcp"])
+        self.webToggle.setText(self.words["web"])
+        self.mcpToggle.setText(self.words["mcp_on"])
         self.addSkill.setToolTip(self.words["add_skill"])
         self.addSkill.setAccessibleName(self.words["add_skill"])
         self.fill_skills(self.skill.currentData())
@@ -1083,6 +1135,9 @@ class Window(QMainWindow):
             self.agent,
             self.memoryButton,
             self.filesButton,
+            self.mcpButton,
+            self.webToggle,
+            self.mcpToggle,
             self.skill,
             self.addSkill,
             self.planToggle,
@@ -1108,6 +1163,8 @@ class Window(QMainWindow):
         )
 
     def stopGeneration(self):
+        if self.tool_worker is not None:
+            self.tool_worker.cancel()
         if self.worker and self.worker.kind == "chat":
             self.stop.setEnabled(False)
             self.worker.cancel()
@@ -1156,27 +1213,27 @@ class Window(QMainWindow):
                     if worker.calls:
                         if "tools" not in worker.data or len(worker.calls) > 4:
                             raise ValueError("Unexpected tool calls")
-                        results = []
+                        if self.tool_rounds >= 4:
+                            raise ValueError(self.words["tool_rounds"])
+                        approved = []
                         for call in worker.calls:
-                            result = core.tool_result(
-                                call, lambda expr: self.confirm(self.t[5] + "\n" + expr)
-                            )
-                            results.append(
-                                dict(role="tool", tool_name="calculate", content=result)
-                            )
-                        self.messages.append(
-                            dict(
-                                role="assistant",
-                                content=answer,
-                                tool_calls=worker.calls,
-                            )
-                        )
-                        self.messages.extend(results)
-                        answer = ""  # Already recorded with the tool calls.
-                        self.render(preserve_scroll=True)
-                        if not self.save() and not self.readonly:
-                            raise ValueError(self.status.text())
-                        self.request(False)
+                            name, args = toolreg.parse_call(call)
+                            text = toolreg.describe(name, args, self.mcp_manager)
+                            if self.confirm(self.words["approve_tool"] + "\n" + text):
+                                approved.append((name, args))
+                            else:
+                                approved.append((name, None))
+                        self.pending_answer = answer
+                        self.pending_calls = worker.calls
+                        self.tool_worker = ToolWorker(
+                            [(n, a) for n, a in approved if a is not None],
+                            self.mcp_manager)
+                        self._denied = [n for n, a in approved if a is None]
+                        self.worker = None
+                        self.tool_worker.done.connect(self.tools_done)
+                        self.setStatus(self.t[14], "busy")
+                        self.stop.show()
+                        self.tool_worker.start()
                         return
                     if not answer.strip():
                         raise ValueError("Empty response")
@@ -1258,6 +1315,38 @@ class Window(QMainWindow):
         if m and self.confirm(self.t[21] + "\n" + m):
             self.start("delete", m)
 
+    def tools_done(self, results):
+        self.tool_worker.deleteLater()
+        self.tool_worker = None
+        self.stop.hide()
+        by_name = {}
+        for name, result in results:
+            by_name.setdefault(name, []).append(result)
+        tool_messages = []
+        for call in self.pending_calls:
+            name, _args = toolreg.parse_call(call)
+            if name in self._denied:
+                self._denied.remove(name)
+                content = "Permission denied by user"
+            else:
+                content = by_name[name].pop(0)
+            tool_messages.append(dict(role="tool", tool_name=name, content=content))
+        self.messages.append(dict(role="assistant", content=self.pending_answer,
+                                  tool_calls=self.pending_calls))
+        self.messages.extend(tool_messages)
+        self.pending_answer, self.pending_calls = "", []
+        self.tool_rounds += 1
+        self.render(preserve_scroll=True)
+        if not self.save() and not self.readonly:
+            self.fail(self.status.text())
+            self.unlock()
+            return
+        if self.closing:
+            self.closing = False
+            self.close()
+            return
+        self.request(True)
+
     def request(self, tools):
         # Build a transient prefix on both the initial and calculator requests.
         # Local metadata and retrieved memories never become chat messages on disk.
@@ -1268,7 +1357,16 @@ class Window(QMainWindow):
         messages.extend({k: v for k, v in m.items() if k != "no_memory"} for m in self.messages)
         payload = dict(model=self.model.currentText().strip(), messages=messages, stream=True)
         if tools:
-            payload["tools"] = core.TOOLS
+            if self.mcpToggle.isChecked() and self.mcp_dirty:
+                self.mcp_specs = self.mcp_manager.refresh()
+                self.mcp_dirty = False
+                if self.mcp_manager.errors:
+                    self.setStatus("MCP: " + "; ".join(
+                        "%s %s" % kv for kv in self.mcp_manager.errors.items()),
+                        "warning")
+            payload["tools"] = toolreg.specs(
+                self.webToggle.isChecked(),
+                self.mcp_specs if self.mcpToggle.isChecked() else [])
         self.chat.append_stream("\n" + self.t[12] + "\n")
         self.start("chat", payload)
 
@@ -1304,6 +1402,7 @@ class Window(QMainWindow):
             return
         self.prompt.clear()
         self.render()
+        self.tool_rounds = 0
         self.request(self.agent.isChecked())
 
     def file(self):
@@ -1335,9 +1434,13 @@ class Window(QMainWindow):
         if self.worker is not None:
             self.worker.cancel()
             self.setStatus(self.t[7], "warning")
-        if self.bootstrap_worker is not None or self.worker is not None:
+        if self.tool_worker is not None:
+            self.tool_worker.cancel()
+        if (self.bootstrap_worker is not None or self.worker is not None
+                or self.tool_worker is not None):
             e.ignore()
         else:
+            self.mcp_manager.close()
             self.started = False
             e.accept()
 

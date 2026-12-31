@@ -228,6 +228,9 @@ class Tests(unittest.TestCase):
             self.wait_idle(w)
         self.assertEqual(w.messages, [])
         self.assertEqual(w.prompt.toPlainText(), "retry me")
+        self.assertFalse(w.retryChat.isHidden())
+        w.prompt.setPlainText("edited")
+        self.assertTrue(w.retryChat.isHidden())
 
     def test_stream_stops_on_done_and_cancel(self):
         import threading

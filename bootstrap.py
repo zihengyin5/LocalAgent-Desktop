@@ -19,6 +19,7 @@ user confirming the setup prompt in the UI first.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -61,9 +62,6 @@ def find_ollama(env=None, which=None, platform=None):
     which = shutil.which if which is None else which
     platform = sys.platform if platform is None else platform
     candidates = []
-    found = which("ollama")
-    if found:
-        candidates.append(pathlib.Path(found))
     if platform == "win32":
         local = env.get("LOCALAPPDATA")
         if local:
@@ -79,6 +77,9 @@ def find_ollama(env=None, which=None, platform=None):
             pathlib.Path("/usr/local/bin/ollama"),
             pathlib.Path("/usr/bin/ollama"),
         ]
+    found = which("ollama")
+    if found:
+        candidates.append(pathlib.Path(found))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -94,16 +95,17 @@ def is_online(timeout=2.5):
 
 
 def installed_models():
-    try:
-        return core.models()
-    except Exception:
-        return []
+    # A failed probe is not consent to download a multi-GB model.
+    return core.models()
 
 
-def needs_setup():
+def needs_setup(models_out=None):
     """Return '' when ready, else 'install', 'start' or 'model'."""
     if is_online():
-        return "" if installed_models() else "model"
+        models = installed_models()
+        if models_out is not None:
+            models_out.extend(models)
+        return "" if models else "model"
     return "start" if find_ollama() else "install"
 
 
@@ -137,32 +139,55 @@ def wait_online(timeout=90, interval=1.0, cancel=None, probe=is_online):
             cancel.wait(interval)
         else:
             time.sleep(interval)
+    _check_cancel(cancel)
     return probe()
+
+
+def _validate_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme != "https" or parsed.hostname not in ALLOWED_INSTALLER_HOSTS
+            or parsed.port not in (None, 443) or parsed.username is not None):
+        raise BootstrapError(f"Unexpected installer host: {parsed.hostname}")
 
 
 def download_installer(dest, progress=None, cancel=None, get=None):
     """Stream the official Windows installer to ``dest`` (a .part file is
     renamed on success, so a cancelled download never looks complete)."""
+    _check_cancel(cancel)
     get = requests.get if get is None else get
     part = dest.with_suffix(dest.suffix + ".part")
     try:
-        with get(INSTALLER_URL, stream=True, timeout=(15, 120)) as response:
-            response.raise_for_status()
-            host = urllib.parse.urlparse(response.url).hostname or ""
-            if host not in ALLOWED_INSTALLER_HOSTS:
-                raise BootstrapError(f"Unexpected installer host: {host}")
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
-            with part.open("wb") as f:
-                for chunk in response.iter_content(1024 * 256):
-                    _check_cancel(cancel)
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    done += len(chunk)
-                    if progress:
-                        percent = done * 100 // total if total else -1
-                        progress("download_installer", min(100, percent))
+        url = INSTALLER_URL
+        for _ in range(6):
+            _check_cancel(cancel)
+            _validate_url(url)
+            with get(url, stream=True, timeout=(15, 30), allow_redirects=False) as response:
+                _validate_url(response.url)
+                response.raise_for_status()
+                status = response.status_code
+                if status in (301, 302, 303, 307, 308) and response.headers.get("Location"):
+                    url = urllib.parse.urljoin(response.url, response.headers["Location"])
+                    continue
+                if status != 200:
+                    raise BootstrapError(f"Unexpected installer response: {status}")
+                total = int(response.headers.get("Content-Length") or 0)
+                done = 0
+                with part.open("wb") as f:
+                    for chunk in response.iter_content(1024 * 256):
+                        _check_cancel(cancel)
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            percent = done * 100 // total if total else -1
+                            progress("download_installer", min(100, percent))
+                _check_cancel(cancel)
+                if total and done != total:
+                    raise BootstrapError("Incomplete installer download")
+                break
+        else:
+            raise BootstrapError("Too many installer redirects")
         if part.stat().st_size == 0:
             raise BootstrapError("Downloaded installer is empty")
         part.replace(dest)
@@ -182,9 +207,13 @@ def verify_signature(installer, run=None):
         "Write-Output $s.SignerCertificate.Subject"
     )
     env = dict(os.environ, LOCALAGENT_INSTALLER=str(installer))
+    powershell = (
+        pathlib.Path(env.get("SystemRoot", r"C:\Windows"))
+        / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    )
     try:
         result = run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
             timeout=120,
@@ -196,11 +225,12 @@ def verify_signature(installer, run=None):
     lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
     if result.returncode != 0 or len(lines) < 2 or lines[0] != "Valid":
         raise BootstrapError("Installer signature is not valid; refusing to run it")
-    if "Ollama" not in lines[1]:
+    if not re.search(r"(?:^|, )O=Ollama Inc\.(?:,|$)", lines[1], re.I):
         raise BootstrapError(f"Installer signer is not Ollama Inc.: {lines[1]}")
 
 
 def install_windows(installer, cancel=None, popen=None):
+    _check_cancel(cancel)
     popen = subprocess.Popen if popen is None else popen
     proc = popen(
         [str(installer), *SILENT_INSTALL_ARGS],
@@ -213,9 +243,11 @@ def install_windows(installer, cancel=None, popen=None):
     while proc.poll() is None:
         if cancel is not None and cancel.is_set():
             proc.kill()
+            proc.wait(timeout=10)
             raise BootstrapCancelled
         if time.monotonic() > deadline:
             proc.kill()
+            proc.wait(timeout=10)
             raise BootstrapError("Ollama installer timed out")
         time.sleep(0.5)
     if proc.returncode != 0:
@@ -268,20 +300,26 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
                 _check_cancel(cancel)
                 report("install")
                 install_windows(installer, cancel=cancel)
+            _check_cancel(cancel)
             executable = find_ollama()
-            if executable is None:
+            if executable is None and not is_online():
                 raise BootstrapError("Ollama installed but ollama.exe not found")
-        report("start")
-        start_server(executable)
-        if not wait_online(cancel=cancel):
-            raise BootstrapError("Ollama did not start in time")
+        _check_cancel(cancel)
+        if executable and not is_online():
+            report("start")
+            start_server(executable)
+            if not wait_online(cancel=cancel):
+                raise BootstrapError("Ollama did not start in time")
+    _check_cancel(cancel)
     models = installed_models()
+    _check_cancel(cancel)
     if models:
         report("done", 100)
         return model if model in models else models[0]
     report("pull", -1, model)
     pull_model(model, progress=progress, cancel=cancel)
-    if not installed_models():
+    _check_cancel(cancel)
+    if model not in installed_models():
         raise BootstrapError(f"Model {model} did not appear after download")
     report("done", 100)
     return model
@@ -303,5 +341,14 @@ def save_marker(path, **values):
     data = load_marker(path)
     data.update(values)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+    handle = tempfile.NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf8", delete=False
+    )
+    tmp = pathlib.Path(handle.name)
+    try:
+        with handle:
+            json.dump(data, handle, ensure_ascii=False)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return data

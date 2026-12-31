@@ -9,6 +9,7 @@ A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/down
 
 ## Highlights
 
+- **Glass theme** — Windows 11 supports native Acrylic and Mica (Acrylic by default), with an Acrylic fallback on Windows 10. LocalAgent paints the backdrop when native effects are unavailable. Set `LOCALAGENT_GLASS=painted` to force the painted backdrop or `LOCALAGENT_GLASS=off` for a solid background. The default is `auto`.
 - **Hardware-aware model picks** — live CPU/RAM/GPU/VRAM readouts and a memory-fit estimate that suggests a model your machine can actually run.
 - **Approval-first tools** — the calculator tool is off by default and every call needs your OK. No shell, no model-directed file access.
 - **Private by default** — chats stay in a local file, requests go to `127.0.0.1:11434` only.

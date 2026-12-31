@@ -47,6 +47,7 @@ class FindTests(unittest.TestCase):
 
 class FakeResponse:
     def __init__(self, url="https://ollama.com/download/OllamaSetup.exe"):
+        self.status_code = 200
         self.url = url
         self.headers = {"Content-Length": "6"}
 
@@ -65,6 +66,28 @@ class FakeResponse:
 
 
 class DownloadTests(unittest.TestCase):
+    def test_redirect_checked_before_request(self):
+        for target in ("http://ollama.com/x", "https://foreign.example/x"):
+            redirect = FakeResponse()
+            redirect.status_code = 302
+            redirect.headers = {"Location": target}
+            get = Mock(return_value=redirect)
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.download_installer(Path(tmp) / "setup.exe", get=get)
+            get.assert_called_once()
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    def test_truncated_download_preserves_previous_file(self):
+        response = FakeResponse()
+        response.headers["Content-Length"] = "10"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "setup.exe"
+            dest.write_bytes(b"previous")
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.download_installer(dest, get=Mock(return_value=response))
+            self.assertEqual(dest.read_bytes(), b"previous")
+            self.assertFalse(dest.with_suffix(".exe.part").exists())
+
     def test_download_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "OllamaSetup.exe"
@@ -112,6 +135,20 @@ class InstallTests(unittest.TestCase):
                 Path("OllamaSetup.exe"), run=lambda *a, **k: invalid
             )
 
+    def test_lookalike_signer_rejected(self):
+        for subject in ("CN=Ollama Inc., O=Not Ollama Inc.", "O=Ollama Inc. Other"):
+            run = Mock(return_value=Mock(returncode=0, stdout="Valid\n" + subject))
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.verify_signature(Path("setup.exe"), run=run)
+
+    def test_cancel_before_install(self):
+        cancel = threading.Event()
+        cancel.set()
+        popen = Mock()
+        with self.assertRaises(bootstrap.BootstrapCancelled):
+            bootstrap.install_windows(Path("setup.exe"), cancel, popen)
+        popen.assert_not_called()
+
     def test_silent_install(self):
         proc = Mock()
         proc.poll.return_value = 0
@@ -130,6 +167,34 @@ class InstallTests(unittest.TestCase):
 
 
 class EnsureTests(unittest.TestCase):
+    def test_failed_probe_does_not_download(self):
+        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+            core, "models", side_effect=TimeoutError
+        ), patch.object(bootstrap, "pull_model") as pull:
+            with self.assertRaises(TimeoutError):
+                bootstrap.ensure_ready()
+            pull.assert_not_called()
+
+    def test_wrong_model_after_pull(self):
+        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+            core, "models", side_effect=[[], ["other:7b"]]
+        ), patch.object(bootstrap, "pull_model"):
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.ensure_ready()
+
+    def test_installer_started_server(self):
+        with patch.object(bootstrap.sys, "platform", "win32"), patch.object(
+            bootstrap, "is_online", side_effect=[False, True]
+        ), patch.object(bootstrap, "find_ollama", side_effect=[None, Path("ollama.exe")]), patch.object(
+            bootstrap, "download_installer"
+        ), patch.object(bootstrap, "verify_signature"), patch.object(
+            bootstrap, "install_windows"
+        ), patch.object(bootstrap, "start_server") as start, patch.object(
+            core, "models", return_value=["local:7b"]
+        ):
+            self.assertEqual(bootstrap.ensure_ready(), "local:7b")
+            start.assert_not_called()
+
     def test_already_ready(self):
         with patch.object(bootstrap, "is_online", return_value=True), patch.object(
             bootstrap, "installed_models", return_value=["llama3:8b"]
@@ -230,6 +295,47 @@ class WindowSetupTests(unittest.TestCase):
             app.processEvents()
             time.sleep(0.01)
         self.assertTrue(condition())
+
+    def test_cancel_unlocks_draft_and_permits_retry(self):
+        def wait_for_cancel(progress, cancel):
+            cancel.wait(3)
+            raise bootstrap.BootstrapCancelled
+
+        self.w.confirm = lambda text: True
+        self.w.prompt.setPlainText("draft")
+        with patch.object(bootstrap, "needs_setup", return_value="model"), patch.object(
+            bootstrap, "ensure_ready", side_effect=wait_for_cancel
+        ), patch.object(main.sys, "platform", "win32"):
+            self.w.connection(True)
+            self.w.maybe_bootstrap(force=True)
+            self.until(lambda: self.w._bootstrap_locked)
+            self.w.send()
+            self.assertIsNone(self.w.worker)
+            self.w.cancelDownload()
+            self.until(lambda: self.w.bootstrap_worker is None)
+            self.assertTrue(self.w.sendButton.isEnabled())
+            self.assertEqual(self.w.prompt.toPlainText(), "draft")
+            self.assertFalse(self.w.install.isHidden())
+
+    def test_ready_lists_all_models_in_one_probe(self):
+        names = ["llama3:8b", bootstrap.DEFAULT_MODEL]
+        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+            core, "models", return_value=names
+        ) as models:
+            self.w.maybe_bootstrap()
+            self.until(lambda: self.w.bootstrap_worker is None)
+        models.assert_called_once()
+        self.assertEqual(self.w.model.count(), len(names))
+        self.assertEqual(self.w.model.currentText(), bootstrap.DEFAULT_MODEL)
+
+    def test_setup_marker_io_error_recovers(self):
+        self.w.confirm = lambda text: False
+        with patch.object(bootstrap, "needs_setup", return_value="install"), patch.object(
+            bootstrap, "save_marker", side_effect=PermissionError
+        ):
+            self.w.maybe_bootstrap()
+            self.until(lambda: self.w.bootstrap_worker is None)
+            self.assertIn("setup.json", self.w.status.text())
 
     def test_confirm_runs_setup_and_marks_done(self):
         self.w.confirm = lambda text: True

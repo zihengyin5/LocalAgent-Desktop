@@ -12,35 +12,84 @@ THEME = {
 }
 
 STYLE = """
-QWidget { background:%(window)s; color:%(text)s; font-size:14px; }
-QPushButton,QComboBox,QPlainTextEdit,QListWidget {background:%(surface)s; border:1px solid %(border)s;border-radius:9px;padding:9px;}
-QComboBox,QPlainTextEdit {border-color:%(border_strong)s;}
-QPlainTextEdit {padding:10px 14px; font-size:15px;selection-color:#ffffff;selection-background-color:#475a91;}
-QPushButton:enabled:hover {background:%(hover)s;border-color:#607899;}
-QPushButton:enabled:pressed {background:%(pressed)s;}
+QWidget { color:%(text)s; font-size:14px; font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Noto Sans","Noto Sans CJK SC",sans-serif; }
+QMainWindow, QWidget#workspace, QLabel, QCheckBox, QSplitter {background:transparent;}
+QDialog, QMessageBox, QMenu, QComboBox QAbstractItemView, QToolTip {
+    background:#192541; color:#f2f6ff; selection-background-color:#405785; selection-color:white; }
+QMenu::item:selected {background:#405785;}
+QDialog QLineEdit {background:%(surface)s; padding:6px;}
+QWidget#sidebar, QFrame#composer, QFrame#usage, QTextBrowser {
+    background:rgba(15,24,53,126); border:1px solid rgba(217,237,255,65);
+    border-top-color:rgba(241,250,255,130); border-radius:24px; }
+QWidget#sidebar {background:rgba(20,31,62,105);}
+QFrame#usage {background:rgba(41,52,91,106);border-radius:19px;}
+QFrame#composer {background:rgba(47,59,98,125);border-radius:27px;}
+QTextBrowser {
+    padding:13px 21px;font-size:16px;color:#f1f5ff;
+    border-top-color:rgba(240,248,255,175);
+    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 rgba(94,119,166,88),stop:0.12 rgba(33,47,82,80),stop:1 rgba(12,21,47,74)); }
+QTextBrowser,QPlainTextEdit {selection-color:white;selection-background-color:#5166a1;placeholder-text-color:#c2cfea;}
+QPlainTextEdit {background:rgba(14,24,54,81);border:1px solid rgba(220,239,255,55);
+    border-top-color:rgba(233,244,255,100);border-radius:24px;padding:8px 15px;font-size:16px;}
+QPushButton,QComboBox {
+    background:rgba(35,48,86,122); border:1px solid rgba(223,236,255,69);
+    border-top-color:rgba(240,250,255,118);border-radius:19px;min-height:36px;padding:0 13px; }
+QComboBox {padding:0 30px 0 15px;selection-background-color:#405785;selection-color:white;}
+QComboBox::down-arrow {image:none;}
+QComboBox QLineEdit {background:transparent; border:0;}
+QComboBox::drop-down {width:30px;border:none;background:transparent;}
+QPushButton:enabled:hover,QComboBox:enabled:hover {background:rgba(140,175,225,95);border-color:#a7c6ee;}
+QPushButton:enabled:pressed {background:rgba(5,13,39,150);}
 QPushButton:focus,QComboBox:focus,QPlainTextEdit:focus,QListWidget:focus {border:1px solid %(accent)s;}
-QListWidget {border:1px solid transparent;}
-QListWidget::item {padding:10px;border-radius:6px;border-left:3px solid transparent;}
-QListWidget::item:selected {background:%(selected)s;color:#f3f8ff;border-left:3px solid %(accent)s;}
-QListWidget::item:hover:!selected {background:#1d2a3e;}
-QPushButton#primary {background:%(accent)s;color:#092921;font-weight:bold;padding:10px 26px;}
+QListWidget {background:transparent;border:1px solid transparent;border-radius:16px;outline:none;}
+QListWidget::item {padding:10px 7px;border-radius:14px;margin-bottom:3px;}
+QListWidget::item:selected {background:rgba(156,231,252,58);color:white;}
+QListWidget::item:hover:!selected {background:rgba(203,229,255,30);}
+QPushButton#newChat {background:rgba(124,228,230,53);border-color:rgba(189,253,255,100);font-weight:600;}
+QPushButton#newChat:hover {background:rgba(124,228,230,88);}
+QPushButton#primary {background:%(accent)s;border-radius:20px;color:#062e34;font-weight:bold;padding:0 23px;min-height:38px;}
 QPushButton#primary:enabled:hover {background:%(accent_hover)s;}
 QPushButton#primary:enabled:pressed {background:%(accent_pressed)s;}
-QPushButton:disabled,QPushButton#primary:disabled {color:%(disabled_text)s;background:%(disabled_bg)s;}
-QPushButton[danger="true"]:enabled {color:%(danger)s;}
+QPushButton:disabled,QPushButton#primary:disabled {color:#afbdd9;background:rgba(25,35,68,100);}
+QPushButton[danger="true"]:enabled {color:#ffcedd;}
 QPushButton[danger="true"]:enabled:hover {background:%(danger_bg)s;border-color:%(danger_border)s;color:#ffd1d4;}
-QLabel {color:%(muted)s;}
-QLabel#brand {font-size:22px;color:#89ecd4;font-weight:bold;}
-QLabel#sectionTitle {font-size:13px;color:%(muted)s;font-weight:bold;}
-QLabel#status {font-size:13px;color:%(muted)s;}
+QLabel#brand {font-size:22px;color:#ffffff;font-weight:700;}
+QLabel#sectionTitle {font-size:13px;color:#ceddf8;font-weight:600;padding:8px 7px 0;}
+QLabel#status {
+    font-size:12px;color:#d5e3ff;padding:4px 13px;
+    background:rgba(14,25,52,105);border:1px solid rgba(211,232,255,49);
+    border-top-color:rgba(226,241,255,85);border-radius:13px; }
 QLabel#status[level="busy"] {color:%(busy)s;}
 QLabel#status[level="success"] {color:%(success)s;}
 QLabel#status[level="warning"] {color:%(warning)s;}
 QLabel#status[level="error"] {color:%(error)s;}
-QCheckBox::indicator {width:16px;height:16px;border:1px solid %(border_strong)s;border-radius:4px;background:%(surface)s;}
-QCheckBox::indicator:checked {background:%(accent)s;}
-QSplitter::handle {background:%(border)s;width:2px;}
+QCheckBox {spacing:8px;font-size:13px;}
+QCheckBox::indicator {width:15px;height:15px;border:1px solid #b6c7e6;border-radius:6px;background:rgba(24,35,65,115);}
+QCheckBox::indicator:checked {background:%(accent)s;border:2px solid #247977;}
+QSplitter::handle {background:transparent;width:5px;}
+QLabel#metric {font-size:15px;color:white;font-weight:600;}
+QLabel#unit {font-size:12px;color:#d4dff6;font-weight:600;}
+QLabel#connected,QLabel#offline {background:rgba(10,20,46,85);border-radius:16px;padding:8px 10px;font-size:13px;}
+QLabel#connected {color:%(success)s;font-weight:600;}
+QLabel#offline {color:%(warning)s;}
+QProgressBar {background:#263247;border:0;border-radius:6px;min-height:20px;font-size:13px;text-align:center;color:white;}
+QProgressBar::chunk {background:#32796f;border-radius:6px;}
+QPushButton#suggest {color:#c6fff5;background:rgba(14,25,57,92);text-align:center;padding:0 15px;font-size:14px;border-radius:19px;min-height:63px;}
+QPushButton#suggest:enabled:hover {background:rgba(24,66,87,158);}
+QPushButton#suggest:disabled {color:#c1cce1;}
+QScrollBar:vertical {width:7px;background:transparent;}
+QScrollBar::handle:vertical {background:rgba(215,234,255,100);border-radius:3px;min-height:24px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
 """ % THEME
+
+COMPACT_STYLE = """
+QComboBox {padding:0 15px 0 10px;}
+QPushButton, QPushButton#primary {padding:0 6px;}
+QPushButton#suggest {padding:0 8px;font-size:13px;}
+"""
+
 WORDS = {
     "中文": "新建会话|删除会话|建议模型|输入消息，按 Ctrl+Enter 发送|允许模型请求计算|允许本次计算并向模型返回结果？|就绪|请等待当前操作完成|选择文本文件|算式|删除此会话及其本地记录？|你|助手|工具|正在处理…|请启动 Ollama 后重试|无法保存记录|确认|取消|历史记录损坏，已暂停保存|下载模型？|删除模型？|选择或输入模型|暂无消息|仅将文件内容加入草稿，发送前请检查。|历史记录",
     "English": "New chat|Delete chat|Suggested model|Message · Ctrl+Enter to send|Allow calculator requests|Calculate once and return the result to the model?|Ready|Wait for the current operation|Choose a text file|Expression|Delete this conversation and its local history?|You|Assistant|Tool|Working…|Start Ollama and retry|Could not save history|Confirm|Cancel|Invalid history. Saving disabled|Download model?|Delete model?|Choose or enter a model|No messages yet|File text goes into the draft. Review before sending.|History",
@@ -52,19 +101,6 @@ EXTRA = {
     "English": "Checking|Connected|Offline|Install Ollama|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.|Stop|Generation stopped|[Generation interrupted]|Retry|Toggle sidebar|Models|Connecting to local Ollama…|Ollama is not connected. Start it, then click Check again|No model installed yet. Pick the suggested model and click Pull model|Start a new chat: type a message and press Ctrl+Enter|Cancelling…",
     "日本語": "確認中|接続済み|未接続|Ollama を導入|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。|生成を停止|生成を停止しました|[生成が中断されました]|再試行|サイドバー表示切替|モデル管理|ローカル Ollama に接続中…|Ollama 未接続です。起動して「再確認」を押してください|モデル未取得です。推奨モデルを選んで「モデル取得」を押してください|新しい会話を始めましょう。Ctrl+Enter で送信|中止しています…",
 }
-STYLE += """
-QTextBrowser {background:%(chat)s; border:1px solid #293348; border-radius:14px; padding: 12px 20px; font-size:16px; selection-color:#ffffff; selection-background-color:#415985;}
-QLabel#metric {background:transparent; padding:3px 8px; font-size:13px; color:%(muted)s; font-weight:600;}
-QLabel#connected {color:%(success)s; font-weight:bold;}
-QLabel#offline {color:%(warning)s;}
-QProgressBar {background:#263247;border:0;border-radius:6px;min-height:20px;font-size:13px;text-align:center;color:white;}
-QProgressBar::chunk {background:#32796f;border-radius:6px;}
-QPushButton#suggest {color:#9ce1d9; background:transparent;border:0;text-align:left;padding:4px;}
-QPushButton#suggest:enabled:hover {background:#203b3c;color:#b4f4e6;}
-QPushButton#suggest:disabled {color:#929fb3;background:transparent;}
-QListWidget {background:#111824;}
-""" % THEME
-
 # First-run integrated setup (bootstrap.py).  Order: prompt, checking,
 # downloading installer, verifying signature, installing, starting engine,
 # downloading model, done, failed, cancelled.

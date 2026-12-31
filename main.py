@@ -423,7 +423,7 @@ class Window(QMainWindow):
             card.setWordWrap(True)
             reading.addWidget(card)
             meter.addLayout(reading, 1)
-            row.addWidget(panel, 2 if unit != "VRAM" else 3)
+            row.addWidget(panel, 2 if unit != "VRAM" else 4)
             self.cards.append(card)
         self.info = QPushButton()
         self.info.setObjectName("suggest")

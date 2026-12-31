@@ -1,5 +1,6 @@
-import os, sys, json, pathlib, requests, threading, math
-from PySide6.QtCore import QThread, Signal, QLockFile
+import os, sys, pathlib, requests, threading, math
+from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker
+from PySide6.QtGui import QDesktopServices, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -8,7 +9,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
-    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QSizePolicy,
+    QProgressBar,
     QPlainTextEdit,
     QLabel,
     QFileDialog,
@@ -16,6 +20,12 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 import bootstrap, core
+from glass_widgets import (
+    GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
+)
+from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP, SEND_HINT
+from services import Services
+from rendering import Conversation, transcript
 
 STORE = pathlib.Path.home() / ".localagent-desktop" / "chat.json"
 LANG = {
@@ -52,7 +62,7 @@ LANG = {
 class Worker(QThread):
     chunk = Signal(str)
     failed = Signal(str)
-    result = Signal(str)
+    result = Signal(list)
 
     def __init__(self, kind, data):
         super().__init__()
@@ -68,15 +78,20 @@ class Worker(QThread):
         try:
             if self.kind == "chat":
                 for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
-                    self.calls.extend(x.get("message", {}).get("tool_calls") or [])
-                    self.chunk.emit(x.get("message", {}).get("content", ""))
+                    message = x.get("message", {})
+                    content = message.get("content", "")
+                    if not isinstance(content, str):
+                        raise ValueError("Invalid message content")
+                    self.calls.extend(message.get("tool_calls") or [])
+                    if content:
+                        self.chunk.emit(content)
             elif self.kind == "delete":
                 with core.local_request(
                     "DELETE", "/api/delete", json={"model": self.data}, timeout=30
                 ):
                     pass
             elif self.kind == "refresh":
-                self.result.emit(json.dumps(core.models()))
+                self.result.emit(core.models())
         except core.StreamCancelled:
             self.failed.emit("cancelled")
         except requests.ConnectionError:
@@ -143,18 +158,76 @@ class BootstrapWorker(QThread):
             self.outcome = (False, str(e), "")
 
 
-from PySide6.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy
-from PySide6.QtCore import Qt, QTimer, QSize
-from glass_widgets import (
-    GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
-)
-from PySide6.QtGui import QShortcut, QTextCursor
-from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP
-from services import Services
-from rendering import Conversation, transcript
-from PySide6.QtWidgets import QProgressBar
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import QUrl
+class Composer(QPlainTextEdit):
+    sendRequested = Signal()
+    compositionChanged = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.composing = False
+        self._hint = ""
+        self._confirm_seen = False
+        self._commit_guard = QTimer(self)
+        self._commit_guard.setSingleShot(True)
+        self.textChanged.connect(self._sync_placeholder)
+
+    def setHint(self, text):
+        self._hint = text
+        self._sync_placeholder()
+
+    def setDraft(self, text):
+        # Replacing the document discards preedit without necessarily
+        # delivering a final inputMethodEvent to this widget.
+        if self.composing:
+            QApplication.inputMethod().reset()
+            self.composing = False
+        self._confirm_seen = False
+        self._commit_guard.stop()
+        self.setPlainText(text)
+
+    def _sync_placeholder(self):
+        hint = self._hint if self.document().isEmpty() and not self.composing else ""
+        if self.placeholderText() != hint:
+            self.setPlaceholderText(hint)
+            # Repaint the entire old hint on the translucent viewport, even
+            # when the editor invalidates only the first character's bounds.
+            self.viewport().update()
+
+    def inputMethodEvent(self, event):
+        was_composing = self.composing
+        self.composing = bool(event.preeditString())
+        if (
+            (was_composing or event.commitString())
+            and not self.composing
+            and not self._confirm_seen
+        ):
+            # Some IMEs deliver the commit before forwarding the same Return.
+            # Guard this dispatch only, without delaying a later send.
+            self._commit_guard.start(0)
+        self._confirm_seen = False
+        super().inputMethodEvent(event)
+        if was_composing != self.composing:
+            self._sync_placeholder()
+            self.compositionChanged.emit()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.accept()
+            if self.composing:
+                self._confirm_seen = True
+                return
+            if self._commit_guard.isActive():
+                self._commit_guard.stop()
+                return
+            modifiers = event.modifiers() & ~Qt.KeypadModifier
+            if modifiers == Qt.ShiftModifier:
+                self.insertPlainText("\n")
+                return
+            if modifiers in (Qt.NoModifier, Qt.ControlModifier):
+                if not event.isAutoRepeat():
+                    self.sendRequested.emit()
+                return
+        super().keyPressEvent(event)
 
 
 class Window(QMainWindow):
@@ -167,6 +240,7 @@ class Window(QMainWindow):
         self.worker = None
         self.bootstrap_worker = None
         self._bootstrap_locked = False
+        self._bootstrap_busy = False
         self._retry_text = ""
         self.readonly = False
         try:
@@ -243,6 +317,10 @@ class Window(QMainWindow):
         self.services = Services(self)
         self.connected = None
         self.started = False
+        self.closing = False
+        self.setup_timer = QTimer(self)
+        self.setup_timer.setSingleShot(True)
+        self.setup_timer.timeout.connect(self.maybe_bootstrap)
         self.services.sampled.connect(self.metrics)
         self.services.online.connect(self.connection)
         self.services.progress.connect(self.progress)
@@ -330,8 +408,10 @@ class Window(QMainWindow):
         compose.setContentsMargins(11, 11, 11, 11)
         compose.setSpacing(10)
         layout.addWidget(composer)
-        self.prompt = QPlainTextEdit()
+        self.prompt = Composer()
         compose.addWidget(self.prompt)
+        self.prompt.sendRequested.connect(self.send)
+        self.prompt.compositionChanged.connect(self.updateSendState)
         self.prompt.textChanged.connect(self.resizePrompt)
         self.prompt.textChanged.connect(self.updateSendState)
         bar = QHBoxLayout()
@@ -358,8 +438,6 @@ class Window(QMainWindow):
         bar.addWidget(self.stop)
         self.shortcuts = []
         for key, action in [
-            ("Ctrl+Return", self.sendButton.click),
-            ("Ctrl+Enter", self.sendButton.click),
             ("Ctrl+N", self.new.click),
             ("Ctrl+L", self.prompt.setFocus),
             ("Ctrl+R", self.buttons[0].click),
@@ -381,21 +459,25 @@ class Window(QMainWindow):
         self.centralWidget().activate(int(self.winId()))
         if not self.started:
             self.started = True
+            self.closing = False
             self.services.start()
             if sys.platform == "win32" and "--smoke" not in sys.argv and not os.environ.get(
                 "LOCALAGENT_NO_BOOTSTRAP"
             ):
-                QTimer.singleShot(800, self.maybe_bootstrap)
+                self.setup_timer.start(800)
 
     def setup_marker(self):
         return STORE.parent / "setup.json"
 
     def maybe_bootstrap(self, force=False):
-        if self.bootstrap_worker is not None or self.worker is not None:
+        if self.closing or self.bootstrap_worker is not None or self.worker is not None:
             return
         if self.services.pull is not None:
             return
         if not force:
+            if QApplication.activeModalWidget() is not None:
+                self.setup_timer.start(800)
+                return
             marker = bootstrap.load_marker(self.setup_marker())
             if marker.get("setup_done"):
                 self.refresh()
@@ -414,11 +496,10 @@ class Window(QMainWindow):
         worker = self.bootstrap_worker
         if worker is None or worker.cancel_event.is_set():
             return
-        if self.worker is not None or self.services.pull is not None:
-            worker.approve(False)
-            self._bootstrap_busy = True
+        approved = self.confirm(self.setup[0])
+        if self.bootstrap_worker is not worker or worker.cancel_event.is_set():
             return
-        if not self.confirm(self.setup[0]):
+        if not approved:
             worker.approve(False)
             return
         self.cancel.setText(self.t[18])
@@ -464,7 +545,7 @@ class Window(QMainWindow):
         models = self.bootstrap_worker.models
         self.bootstrap_worker.deleteLater()
         self.bootstrap_worker = None
-        busy = getattr(self, "_bootstrap_busy", False)
+        busy = self._bootstrap_busy
         self._bootstrap_busy = False
         locked = self._bootstrap_locked
         if locked:
@@ -477,7 +558,7 @@ class Window(QMainWindow):
             self.check.setEnabled(True)
             self.unlock()
         self.updateSendState()
-        if getattr(self, "closing", False):
+        if self.closing:
             self.closing = False
             self.close()
             return
@@ -524,20 +605,24 @@ class Window(QMainWindow):
         style.unpolish(self.status)
         style.polish(self.status)
 
-    def updateSendState(self):
-        if getattr(self, "_retry_text", "") and (
-            self.prompt.toPlainText().strip() != self._retry_text
-        ):
-            self._retry_text = ""
-            self.retryChat.hide()
-        ready = (
-            bool(self.prompt.toPlainText().strip())
-            and bool(self.model.currentText().strip())
+    def canSend(self, text):
+        return (
+            bool(text)
+            and not self.prompt.composing
             and self.worker is None
             and self.services.pull is None
             and self.bootstrap_worker is None
+            and bool(self.model.currentText().strip())
         )
+
+    def updateSendState(self):
+        text = self.prompt.toPlainText().strip()
+        if self._retry_text and text != self._retry_text:
+            self._retry_text = ""
+            self.retryChat.hide()
+        ready = self.canSend(text)
         self.sendButton.setEnabled(ready)
+        self.retryChat.setEnabled(ready)
 
     def resizePrompt(self):
         doc = self.prompt.document()
@@ -688,7 +773,8 @@ class Window(QMainWindow):
             if self.model.findText(self.lastModel) < 0:
                 self.model.addItem(self.lastModel)
             self.model.setCurrentText(self.lastModel)
-        self.services.probe()
+        if not self.closing:
+            self.services.probe()
 
     def add_button(self, bar, fn):
         b = QPushButton()
@@ -720,14 +806,15 @@ class Window(QMainWindow):
         self.chat.setAccessibleName(t[25])
         self.status.setAccessibleName(t[6])
         self.transfer.setAccessibleName(self.extra[10])
-        self.sendButton.setToolTip("Ctrl+Enter")
+        self.sendButton.setToolTip(SEND_HINT[l])
+        self.prompt.setToolTip(SEND_HINT[l])
         self.retry.setText(self.extra[6])
         self.info.setToolTip(self.extra[11])
         self.metrics(self.stats)
         self.connection(self.connected)
         self.model.lineEdit().setPlaceholderText(t[22])
         self.agent.setText(t[4])
-        self.prompt.setPlaceholderText(t[3])
+        self.prompt.setHint(t[3])
         self.updatePlaceholder()
         self.setStatus(
             t[19] if self.readonly else "Ollama   ·   127.0.0.1:11434",
@@ -736,21 +823,29 @@ class Window(QMainWindow):
         self.remove.setEnabled(not self.readonly)
         self.resizePrompt()
         self.updateSendState()
-        self.render()
+        self.render(refresh_history=True)
 
-    def render(self, preserve_scroll=False):
+    def render(self, preserve_scroll=False, refresh_history=False):
         bar = self.chat.verticalScrollBar()
         follow = bar.maximum() - bar.value() <= 32
         position = bar.value()
-        self.history.blockSignals(True)
-        self.history.clear()
-        for c in self.chats:
-            title = (c[0]["content"].split("\n")[0].strip()[:256] if c else "") or self.t[0]
-            item = QListWidgetItem(self.history_icon, title)
-            item.setToolTip(title[:300])
-            self.history.addItem(item)
-        self.history.setCurrentRow(self.index)
-        self.history.blockSignals(False)
+        with QSignalBlocker(self.history):
+            # Only the active chat's title can change during a response.
+            rebuild = refresh_history or self.history.count() != len(self.chats)
+            if rebuild:
+                self.history.clear()
+            rows = range(len(self.chats)) if rebuild else (self.index,)
+            for i in rows:
+                chat = self.chats[i]
+                first = chat[0]["content"].partition("\n")[0] if chat else ""
+                title = first.strip()[:256] or self.t[0]
+                if rebuild:
+                    item = QListWidgetItem(self.history_icon, title, self.history)
+                else:
+                    item = self.history.item(i)
+                    item.setText(title)
+                item.setToolTip(title)
+            self.history.setCurrentRow(self.index)
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
         self.chat.setHtml(transcript(self.messages, roles))
         if preserve_scroll and not follow:
@@ -762,12 +857,11 @@ class Window(QMainWindow):
         if i < 0:
             return
         self._retry_text = ""
-        if hasattr(self, "retryChat"):
-            self.retryChat.hide()
+        self.retryChat.hide()
         self.drafts[self.index] = self.prompt.toPlainText()
         self.index = i
         self.messages = self.chats[i]
-        self.prompt.setPlainText(self.drafts[i])
+        self.prompt.setDraft(self.drafts[i])
         self.render()
 
     def create(self):
@@ -795,12 +889,13 @@ class Window(QMainWindow):
         yes = box.addButton(self.t[17], QMessageBox.AcceptRole)
         no = box.addButton(self.t[18], QMessageBox.RejectRole)
         box.setDefaultButton(no)
-        box.exec()
-        return box.clickedButton() == yes
+        try:
+            box.exec()
+            return box.clickedButton() == yes
+        finally:
+            box.deleteLater()
 
     def clear(self):
-        self._retry_text = ""
-        self.retryChat.hide()
         item = self.history.currentItem()
         title = item.text() if item else ""
         if self.confirm(self.t[10] + ("\n" + title if title else "")):
@@ -809,18 +904,20 @@ class Window(QMainWindow):
             updated = remaining or [[]]
             if not self.save(updated):
                 return
+            self._retry_text = ""
+            self.retryChat.hide()
             self.chats = updated
             self.drafts.pop(self.index)
             if not remaining:
                 self.drafts = [""]
             self.index = min(self.index, len(self.chats) - 1)
             self.messages = self.chats[self.index]
-            self.prompt.setPlainText(self.drafts[self.index])
+            self.prompt.setDraft(self.drafts[self.index])
             self.render()
 
     def start(self, k, d):
         self.error = False
-        self.answer = ""
+        self.answer_chunks = []
         self.worker = Worker(k, d)
         self.worker.chunk.connect(self.chunk)
         self.worker.failed.connect(self.fail)
@@ -831,6 +928,11 @@ class Window(QMainWindow):
         self.worker.start()
 
     def lock(self):
+        if self.bootstrap_worker is not None and not self._bootstrap_locked:
+            # A manual model operation supersedes an in-flight setup probe.
+            # Its stale results must not overwrite the new model selection.
+            self._bootstrap_busy = True
+            self.bootstrap_worker.cancel()
         self.retry.hide()
         self.controls = self.buttons + [
             self.info,
@@ -840,6 +942,7 @@ class Window(QMainWindow):
             self.lang,
             self.model,
             self.agent,
+            self.retryChat,
         ]
         for b in self.controls:
             b.setEnabled(False)
@@ -864,31 +967,21 @@ class Window(QMainWindow):
             self.stop.setEnabled(False)
             self.worker.cancel()
 
-    def result(self, s):
-        if self.worker.kind == "refresh":
-            names = json.loads(s)
-            self.hasLocalModels = bool(names)
-            self.updateSetupButton()
-            self.updatePlaceholder()
-            selected = self.model.currentText().strip()
-            self.model.clear()
-            self.model.addItems(names)
-            if selected in names:
-                self.model.setCurrentIndex(names.index(selected))
-            elif not names:
-                self.model.setCurrentText(self.suggest)
-        else:
-            self.status.setText(s)
+    def result(self, names):
+        self.hasLocalModels = bool(names)
+        self.updateSetupButton()
+        self.updatePlaceholder()
+        selected = self.model.currentText().strip()
+        self.model.clear()
+        self.model.addItems(names)
+        if selected in names:
+            self.model.setCurrentIndex(names.index(selected))
+        elif not names:
+            self.model.setCurrentText(self.suggest)
 
     def chunk(self, s):
-        self.answer += s
-        bar = self.chat.verticalScrollBar()
-        follow = bar.maximum() - bar.value() <= 32
-        cursor = QTextCursor(self.chat.document())
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertText(s)
-        if follow:
-            bar.setValue(bar.maximum())
+        self.answer_chunks.append(s)
+        self.chat.append_stream(s)
 
     def done(self):
         worker = self.worker
@@ -907,6 +1000,8 @@ class Window(QMainWindow):
                 self.updatePlaceholder()
                 self.updateSetupButton()
         if worker.kind == "chat":
+            answer = "".join(self.answer_chunks)
+            self.answer_chunks.clear()
             try:
                 if worker.cancel_event.is_set() and not self.error:
                     self.fail("cancelled")
@@ -925,43 +1020,40 @@ class Window(QMainWindow):
                         self.messages.append(
                             dict(
                                 role="assistant",
-                                content=self.answer,
+                                content=answer,
                                 tool_calls=worker.calls,
                             )
                         )
                         self.messages.extend(results)
+                        answer = ""  # Already recorded with the tool calls.
                         self.render(preserve_scroll=True)
                         if not self.save() and not self.readonly:
                             raise ValueError(self.status.text())
                         self.request(False)
                         return
-                    if not self.answer:
+                    if not answer:
                         raise ValueError("Empty response")
-                    self.messages.append(dict(role="assistant", content=self.answer))
+                    self.messages.append(dict(role="assistant", content=answer))
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
             if self.error:
-                if self.answer and not any(
-                    m.get("role") == "assistant" and m.get("content") == self.answer
-                    for m in self.messages[-3:]
-                ):
+                if answer:
                     self.messages.append(
                         dict(
                             role="assistant",
-                            content=self.answer.rstrip() + "\n\n" + self.extra[15],
+                            content=answer.rstrip() + "\n\n" + self.extra[15],
                         )
                     )
                 elif (
-                    not self.answer
-                    and self.messages
+                    self.messages
                     and self.messages[-1].get("role") == "tool"
                 ):
                     self.messages.append(
                         dict(role="assistant", content=self.extra[15])
                     )
                 elif (
-                    not self.answer
-                    and not getattr(self, "closing", False)
+                    not self.closing
+                    and not self.prompt.composing
                     and self.messages
                     and self.messages[-1].get("role") == "user"
                     and not self.prompt.toPlainText().strip()
@@ -979,7 +1071,7 @@ class Window(QMainWindow):
         saved = self.save() if worker.kind == "chat" else True
         if not self.error and saved:
             self.setStatus(self.t[6], "success")
-        if getattr(self, "closing", False):
+        if self.closing:
             self.closing = False
             self.close()
 
@@ -1014,24 +1106,15 @@ class Window(QMainWindow):
         )
         if tools:
             payload["tools"] = core.TOOLS
-        bar = self.chat.verticalScrollBar()
-        follow = bar.maximum() - bar.value() <= 32
-        cursor = QTextCursor(self.chat.document())
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertText("\n" + self.t[12] + "\n")
-        if follow:
-            bar.setValue(bar.maximum())
+        self.chat.append_stream("\n" + self.t[12] + "\n")
         self.start("chat", payload)
 
     def send(self):
         s = self.prompt.toPlainText().strip()
-        if not self.model.currentText().strip():
-            self.setStatus(self.t[22], "warning")
+        if not self.canSend(s):
+            if s and not self.model.currentText().strip():
+                self.setStatus(self.t[22], "warning")
             return
-        if not s or self.worker or self.bootstrap_worker or self.services.pull is not None:
-            return
-        self._retry_text = ""
-        self.retryChat.hide()
         self.messages.append(dict(role="user", content=s))
         if not self.save() and not self.readonly:
             self.messages.pop()
@@ -1061,19 +1144,19 @@ class Window(QMainWindow):
                 self.fail(str(e))
 
     def closeEvent(self, e):
-        if self.services.pull is not None:
-            self.services.cancel()
+        self.closing = True
+        self.setup_timer.stop()
+        self.services.stop()
         if self.bootstrap_worker is not None:
-            self.closing = True
             self.bootstrap_worker.cancel()
             self.setStatus(self.extra[23], "warning")
-            e.ignore()
-        elif self.worker:
-            self.closing = True
+        if self.worker is not None:
             self.worker.cancel()
             self.setStatus(self.t[7], "warning")
+        if self.bootstrap_worker is not None or self.worker is not None:
             e.ignore()
         else:
+            self.started = False
             e.accept()
 
 
@@ -1093,6 +1176,8 @@ if __name__ == "__main__":
             "すでに起動しています。",
         )
         sys.exit(0)
+    if lock.isLocked():
+        app.aboutToQuit.connect(lock.unlock)
     w = Window()
     w.show()
     if "--smoke" in sys.argv:

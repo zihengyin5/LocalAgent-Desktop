@@ -167,6 +167,32 @@ class InstallTests(unittest.TestCase):
 
 
 class EnsureTests(unittest.TestCase):
+    def test_malformed_model_list_does_not_trigger_a_download(self):
+        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+            core, "local_request"
+        ) as request, patch.object(bootstrap, "pull_model") as pull:
+            response = request.return_value.__enter__.return_value
+            for invalid in ("", {}, [{"name": " "}]):
+                response.json.return_value = {"models": invalid}
+                with self.assertRaises(ValueError):
+                    bootstrap.ensure_ready()
+            pull.assert_not_called()
+
+    def test_cancel_during_start_probe_prevents_launch(self):
+        cancel = threading.Event()
+
+        def probe():
+            if online.call_count == 2:
+                cancel.set()
+            return False
+
+        with patch.object(bootstrap, "is_online", side_effect=probe) as online, patch.object(
+            bootstrap, "find_ollama", return_value=Path("ollama")
+        ), patch.object(bootstrap, "start_server") as start:
+            with self.assertRaises(bootstrap.BootstrapCancelled):
+                bootstrap.ensure_ready(cancel=cancel)
+            start.assert_not_called()
+
     def test_failed_probe_does_not_download(self):
         with patch.object(bootstrap, "is_online", return_value=True), patch.object(
             core, "models", side_effect=TimeoutError
@@ -327,6 +353,27 @@ class WindowSetupTests(unittest.TestCase):
         models.assert_called_once()
         self.assertEqual(self.w.model.count(), len(names))
         self.assertEqual(self.w.model.currentText(), bootstrap.DEFAULT_MODEL)
+
+    def test_manual_refresh_supersedes_slow_setup_check(self):
+        release = threading.Event()
+
+        def stale_check(models):
+            release.wait(3)
+            models.append("old")
+            return ""
+
+        with patch.object(bootstrap, "needs_setup", side_effect=stale_check), patch.object(
+            core, "models", return_value=["new"]
+        ):
+            self.w.maybe_bootstrap()
+            try:
+                self.w.refresh()
+                self.until(lambda: self.w.worker is None)
+            finally:
+                release.set()
+            self.until(lambda: self.w.bootstrap_worker is None)
+        self.assertEqual(self.w.model.currentText(), "new")
+        self.assertEqual(bootstrap.load_marker(self.w.setup_marker()), {})
 
     def test_setup_marker_io_error_recovers(self):
         self.w.confirm = lambda text: False

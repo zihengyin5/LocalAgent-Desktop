@@ -27,7 +27,7 @@ class Services(QObject):
         self.net = QNetworkAccessManager(self)
         self.net.setProxy(QNetworkProxy(QNetworkProxy.NoProxy))
         self.pull = None
-        self.probing = False
+        self.probing = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sample)
         self.check = QTimer(self)
@@ -38,6 +38,14 @@ class Services(QObject):
         self.probe()
         self.timer.start(2000)
         self.check.start(10000)
+
+    def stop(self):
+        self.timer.stop()
+        self.check.stop()
+        if self.probing is not None:
+            reply, self.probing = self.probing, None
+            reply.abort()
+        self.cancel()
 
     def sample(self):
         if self.pool.activeThreadCount() == 0:
@@ -53,13 +61,15 @@ class Services(QObject):
         return req
 
     def probe(self):
-        if self.probing:
+        if self.probing is not None:
             return
-        self.probing = True
-        reply = self.net.get(self.request("/api/version", 2500))
+        self.probing = reply = self.net.get(self.request("/api/version", 2500))
 
         def complete():
-            self.probing = False
+            reply.deleteLater()
+            if self.probing is not reply:
+                return
+            self.probing = None
             try:
                 data = json.loads(bytes(reply.readAll()))
                 ok = (
@@ -67,9 +77,8 @@ class Services(QObject):
                     and isinstance(data, dict)
                     and bool(data.get("version"))
                 )
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 ok = False
-            reply.deleteLater()
             self.online.emit(ok)
 
         reply.finished.connect(complete)
@@ -96,27 +105,25 @@ class Services(QObject):
     def read(self, final=False):
         if self.cancelled or self.error:
             return
-        self.buffer += bytes(self.pull.readAll())
+        reply = self.pull
+        self.buffer += bytes(reply.readAll())
         lines = self.buffer.split(b"\n")
         self.buffer = b"" if final else lines.pop()
         try:
             if len(self.buffer) > 65536:
                 raise ValueError("Oversized progress record")
             for line in lines:
+                if len(line) > 65536:
+                    raise ValueError("Oversized progress record")
                 if not line.strip():
                     continue
-                data = json.loads(line)
-                if not isinstance(data, dict):
-                    raise ValueError("Invalid pull response")
-                if data.get("error"):
-                    raise ValueError(str(data["error"]))
-                status = str(data.get("status", ""))
+                status, percent = core.pull_progress(json.loads(line))
                 self.success = status == "success"
-                total = int(data.get("total") or 0)
-                count = int(data.get("completed") or 0)
-                percent = max(0, min(100, count * 100 // total)) if total > 0 else -1
-                self.progress.emit(status[:160], percent)
-        except (ValueError, TypeError, OverflowError) as exc:
+                self.progress.emit(status, percent)
+                # A progress slot can abort this reply and start a retry.
+                if self.pull is not reply or self.cancelled:
+                    return
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.error = str(exc)[:240]
             if not final and self.pull.isRunning():
                 self.pull.abort()
@@ -132,5 +139,6 @@ class Services(QObject):
         ):
             self.error = "Incomplete Ollama response"
         self.pull = None
+        self.buffer = b""
         reply.deleteLater()
         self.finished.emit(self.error if not self.cancelled else "", self.cancelled)

@@ -9,6 +9,7 @@ from pygments.lexers.python import PythonLexer
 from pygments.lexers.javascript import JavascriptLexer
 from pygments.lexers.data import JsonLexer
 from pygments.lexers.shell import BashLexer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QTextBrowser
 from ui import THEME
 
@@ -45,14 +46,12 @@ def transcript(messages, roles):
         color = THEME[role]
         if role == "assistant" and len(text) <= 65536:
             body = MD.render(text)
-        elif role == "tool":
-            body = (
-                '<p style="font-family:monospace;font-size:14px">'
-                + escape(text).replace("\n", "<br>")
-                + "</p>"
-            )
         else:
-            body = "<p>" + escape(text).replace("\n", "<br>") + "</p>"
+            # Keep indentation and consecutive spaces in pasted code and files.
+            style = "white-space:pre-wrap"
+            if role == "tool":
+                style += ";font-family:monospace;font-size:14px"
+            body = f'<p style="{style}">' + escape(text).replace("\n", "<br>") + "</p>"
         sections.append(f'<h4 style="color:{color}">{escape(roles[role])}</h4>{body}')
     return "".join(sections)
 
@@ -70,3 +69,12 @@ class Conversation(QTextBrowser):
 
     def loadResource(self, kind, url):
         return None
+
+    def append_stream(self, text):
+        bar = self.verticalScrollBar()
+        follow = bar.maximum() - bar.value() <= 32
+        cursor = QTextCursor(self.document())
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(text)
+        if follow:
+            bar.setValue(bar.maximum())

@@ -90,16 +90,22 @@ QPushButton, QPushButton#primary {padding:0 6px;}
 QPushButton#suggest {padding:0 8px;font-size:13px;}
 """
 
+SEND_HINT = {
+    "中文": "Enter 发送，Shift+Enter 换行",
+    "English": "Enter to send, Shift+Enter for a new line",
+    "日本語": "Enter で送信、Shift+Enter で改行",
+}
+
 WORDS = {
-    "中文": "新建会话|删除会话|建议模型|输入消息，按 Ctrl+Enter 发送|允许模型请求计算|允许本次计算并向模型返回结果？|就绪|请等待当前操作完成|选择文本文件|算式|删除此会话及其本地记录？|你|助手|工具|正在处理…|请启动 Ollama 后重试|无法保存记录|确认|取消|历史记录损坏，已暂停保存|下载模型？|删除模型？|选择或输入模型|暂无消息|仅将文件内容加入草稿，发送前请检查。|历史记录",
-    "English": "New chat|Delete chat|Suggested model|Message · Ctrl+Enter to send|Allow calculator requests|Calculate once and return the result to the model?|Ready|Wait for the current operation|Choose a text file|Expression|Delete this conversation and its local history?|You|Assistant|Tool|Working…|Start Ollama and retry|Could not save history|Confirm|Cancel|Invalid history. Saving disabled|Download model?|Delete model?|Choose or enter a model|No messages yet|File text goes into the draft. Review before sending.|History",
-    "日本語": "新しい会話|会話を削除|推奨モデル|メッセージを入力して Ctrl+Enter で送信|計算リクエストを許可|今回だけ計算して結果をモデルに返しますか？|準備完了|処理が終わるまでお待ちください|テキストファイルを選択|数式|この会話とローカル履歴を削除しますか？|あなた|アシスタント|ツール|処理中…|Ollama を起動して再試行してください|履歴を保存できません|確認|キャンセル|履歴が破損したため保存を停止しました|モデルを取得しますか？|モデルを削除しますか？|モデルを選択または入力|まだメッセージがありません|ファイルは下書きに追加されます。送信前に確認してください。|履歴",
+    "中文": f"新建会话|删除会话|建议模型|输入消息 · {SEND_HINT['中文']}|允许模型请求计算|允许本次计算并向模型返回结果？|就绪|请等待当前操作完成|选择文本文件|算式|删除此会话及其本地记录？|你|助手|工具|正在处理…|请启动 Ollama 后重试|无法保存记录|确认|取消|历史记录损坏，已暂停保存|下载模型？|删除模型？|选择或输入模型|暂无消息|仅将文件内容加入草稿，发送前请检查。|历史记录",
+    "English": f"New chat|Delete chat|Suggested model|Message · {SEND_HINT['English']}|Allow calculator requests|Calculate once and return the result to the model?|Ready|Wait for the current operation|Choose a text file|Expression|Delete this conversation and its local history?|You|Assistant|Tool|Working…|Start Ollama and retry|Could not save history|Confirm|Cancel|Invalid history. Saving disabled|Download model?|Delete model?|Choose or enter a model|No messages yet|File text goes into the draft. Review before sending.|History",
+    "日本語": f"新しい会話|会話を削除|推奨モデル|メッセージを入力 · {SEND_HINT['日本語']}|計算リクエストを許可|今回だけ計算して結果をモデルに返しますか？|準備完了|処理が終わるまでお待ちください|テキストファイルを選択|数式|この会話とローカル履歴を削除しますか？|あなた|アシスタント|ツール|処理中…|Ollama を起動して再試行してください|履歴を保存できません|確認|キャンセル|履歴が破損したため保存を停止しました|モデルを取得しますか？|モデルを削除しますか？|モデルを選択または入力|まだメッセージがありません|ファイルは下書きに追加されます。送信前に確認してください。|履歴",
 }
 
 EXTRA = {
-    "中文": "检测中|已连接|未连接|自动安装 Ollama|检查连接|取消下载|重试下载|已取消下载|下载完成|请从官网安装并启动 Ollama，或运行 ollama serve。返回后点击「检查连接」。打开官方下载页？|当前分层进度|使用推荐模型|可用内存很低，请先释放内存。|停止生成|已停止生成|[生成中断]|重试|显示/隐藏侧栏|模型管理|正在连接本地 Ollama 服务…|尚未连接 Ollama，请启动服务并点击「检查连接」|尚未安装模型，请选择推荐模型并点击「下载模型」|开始新对话，输入消息并按 Ctrl+Enter 发送|正在取消…",
-    "English": "Checking|Connected|Offline|Install Ollama|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.|Stop|Generation stopped|[Generation interrupted]|Retry|Toggle sidebar|Models|Connecting to local Ollama…|Ollama is not connected. Start it, then click Check again|No model installed yet. Pick the suggested model and click Pull model|Start a new chat: type a message and press Ctrl+Enter|Cancelling…",
-    "日本語": "確認中|接続済み|未接続|Ollama を導入|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。|生成を停止|生成を停止しました|[生成が中断されました]|再試行|サイドバー表示切替|モデル管理|ローカル Ollama に接続中…|Ollama 未接続です。起動して「再確認」を押してください|モデル未取得です。推奨モデルを選んで「モデル取得」を押してください|新しい会話を始めましょう。Ctrl+Enter で送信|中止しています…",
+    "中文": f"检测中|已连接|未连接|自动安装 Ollama|检查连接|取消下载|重试下载|已取消下载|下载完成|请从官网安装并启动 Ollama，或运行 ollama serve。返回后点击「检查连接」。打开官方下载页？|当前分层进度|使用推荐模型|可用内存很低，请先释放内存。|停止生成|已停止生成|[生成中断]|重试|显示/隐藏侧栏|模型管理|正在连接本地 Ollama 服务…|尚未连接 Ollama，请启动服务并点击「检查连接」|尚未安装模型，请选择推荐模型并点击「下载模型」|开始新对话 · {SEND_HINT['中文']}|正在取消…",
+    "English": f"Checking|Connected|Offline|Install Ollama|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.|Stop|Generation stopped|[Generation interrupted]|Retry|Toggle sidebar|Models|Connecting to local Ollama…|Ollama is not connected. Start it, then click Check again|No model installed yet. Pick the suggested model and click Pull model|Start a new chat · {SEND_HINT['English']}|Cancelling…",
+    "日本語": f"確認中|接続済み|未接続|Ollama を導入|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。|生成を停止|生成を停止しました|[生成が中断されました]|再試行|サイドバー表示切替|モデル管理|ローカル Ollama に接続中…|Ollama 未接続です。起動して「再確認」を押してください|モデル未取得です。推奨モデルを選んで「モデル取得」を押してください|新しい会話を始めましょう。{SEND_HINT['日本語']}|中止しています…",
 }
 # First-run integrated setup (bootstrap.py).  Order: prompt, checking,
 # downloading installer, verifying signature, installing, starting engine,

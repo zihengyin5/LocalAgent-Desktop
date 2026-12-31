@@ -1,4 +1,4 @@
-import os, tempfile, unittest, time
+import os, tempfile, threading, unittest, time
 from pathlib import Path
 from unittest.mock import patch, Mock
 
@@ -35,6 +35,14 @@ class Tests(unittest.TestCase):
         chats.append([])
         core.save(self.path, chats)
         self.assertEqual(core.load(self.path), chats)
+
+    def test_failed_write_preserves_history_and_removes_temp_file(self):
+        core.save(self.path, [[]])
+        with patch.object(core.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                core.save(self.path, [[], []])
+        self.assertEqual(core.load(self.path), [[]])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_corruption(self):
         self.path.write_text("{")
@@ -219,6 +227,26 @@ class Tests(unittest.TestCase):
         self.assertIn("partial", w.messages[1]["content"])
         self.assertIn("中断", w.messages[1]["content"])
 
+    def test_partial_answer_matching_a_previous_turn_is_preserved(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.messages.extend([
+            dict(role="user", content="earlier"),
+            dict(role="assistant", content="same"),
+        ])
+
+        def broken(*args, **kwargs):
+            yield {"message": {"content": "sa"}}
+            yield {"message": {"content": "me"}}
+            raise RuntimeError("connection lost")
+
+        with patch.object(core, "stream", side_effect=broken):
+            w.prompt.setPlainText("again")
+            w.send()
+            self.wait_idle(w)
+        self.assertEqual(w.messages[-1]["content"], "same\n\n" + w.extra[15])
+        self.assertEqual(core.load(self.path), w.chats)
+
     def test_failed_stream_restores_question(self):
         w = main.Window()
         self.addCleanup(w.close)
@@ -233,7 +261,6 @@ class Tests(unittest.TestCase):
         self.assertTrue(w.retryChat.isHidden())
 
     def test_stream_stops_on_done_and_cancel(self):
-        import threading
         with patch.object(core, "local_request") as post:
             post.return_value.__enter__.return_value.iter_lines.return_value = [
                 b'{"done":true}', b'{"done":false}'
@@ -246,7 +273,39 @@ class Tests(unittest.TestCase):
             ]
             with self.assertRaises(core.StreamCancelled):
                 list(core.stream("/api/chat", {}, cancel=cancel))
+            post.assert_called_once()
 
+    def test_closing_stream_stops_cancel_watcher(self):
+        cancel = threading.Event()
+        self.addCleanup(cancel.set)
+        thread_type = threading.Thread
+        watchers = []
+
+        def capture(**kwargs):
+            watchers.append(thread_type(**kwargs))
+            return watchers[-1]
+
+        with patch.object(core, "local_request") as post, patch.object(
+            threading, "Thread", side_effect=capture
+        ):
+            reply = post.return_value.__enter__.return_value
+            reply.iter_lines.return_value = [b'{"done":false}']
+            stream = core.stream("/api/chat", {}, cancel=cancel)
+            next(stream)
+            stream.close()
+            post.return_value.__exit__.assert_called_once()
+            watcher, = watchers
+            watcher.join(timeout=1)
+            self.assertFalse(watcher.is_alive())
+
+    def test_wrong_stream_terminator_is_not_success(self):
+        with patch.object(core, "local_request") as post:
+            reply = post.return_value.__enter__.return_value
+            for path, line in (("/api/chat", b'{"status":"success"}'),
+                               ("/api/pull", b'{"done":true}')):
+                reply.iter_lines.return_value = [line]
+                with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                    list(core.stream(path, {}))
 
     def test_recommend(self):
         self.assertEqual(core.recommend(dict(ram=8, vram=0)), "qwen2.5:3b")

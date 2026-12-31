@@ -81,9 +81,16 @@ def local_request(method, endpoint, **kwargs):
 
 def models():
     with local_request("GET", "/api/tags", timeout=5) as r:
-        names = [x["name"] for x in r.json()["models"]]
-        if not all(isinstance(name, str) for name in names):
+        data = r.json()
+        entries = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
             raise ValueError("Invalid model list")
+        names = []
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Invalid model name")
+            names.append(name)
         return names
 
 
@@ -92,52 +99,73 @@ class StreamCancelled(Exception):
 
 
 def stream(endpoint, payload, cancel=None, deadline=600):
-    started = time.monotonic()
+    if cancel is not None and cancel.is_set():
+        raise StreamCancelled
+    expires = time.monotonic() + deadline
     with local_request(
         "POST", endpoint, json=payload, stream=True, timeout=(5, 300)
     ) as r:
         finished = threading.Event()
-        if cancel is not None:
-            def close_on_cancel():
-                while not finished.is_set():
-                    if cancel.wait(0.1):
-                        try:
-                            # Force a blocked recv() to return; close()
-                            # alone can wait on the buffered reader.
-                            r.raw._connection.sock.shutdown(2)
-                        except Exception:
-                            pass
-                        r.close()
-                        return
 
-            watcher = threading.Thread(target=close_on_cancel, daemon=True)
-            watcher.start()
-        complete = False
+        def close_on_cancel():
+            while not finished.wait(0.1):
+                if not cancel.is_set() and time.monotonic() < expires:
+                    continue
+                # Interrupt a blocked read without competing with the reader
+                # to close its buffered response. Older urllib3 lacks shutdown.
+                try:
+                    r.raw.shutdown()
+                except (AttributeError, OSError, RuntimeError, ValueError):
+                    try:
+                        sock = r.raw._connection.sock or r.raw._fp.fp.raw._sock
+                        sock.shutdown(2)
+                    except (AttributeError, OSError):
+                        pass  # Already closed or released by the reader.
+                return
+
+        if cancel is not None:
+            threading.Thread(target=close_on_cancel, daemon=True).start()
         try:
             for line in r.iter_lines():
                 if cancel is not None and cancel.is_set():
                     raise StreamCancelled
-                if time.monotonic() - started > deadline:
+                if time.monotonic() > expires:
                     raise RuntimeError("Ollama response timed out")
-                if line:
-                    x = json.loads(line)
-                    if x.get("error"):
-                        raise RuntimeError(x["error"])
-                    complete = x.get("done") is True or x.get("status") == "success"
-                    yield x
-                    if complete:
-                        finished.set()
-                        return
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("Invalid Ollama response")
+                if event.get("error"):
+                    raise RuntimeError(event["error"])
+                complete = (
+                    event.get("status") == "success" if endpoint == "/api/pull"
+                    else event.get("done") is True
+                )
+                yield event
+                if complete:
+                    return
+            raise RuntimeError("Incomplete Ollama response")
         except Exception:
-            finished.set()
             if cancel is not None and cancel.is_set():
                 raise StreamCancelled from None
+            if time.monotonic() >= expires:
+                raise RuntimeError("Ollama response timed out") from None
             raise
-        finished.set()
-        if cancel is not None and cancel.is_set():
-            raise StreamCancelled
-        if not complete:
-            raise RuntimeError("Incomplete Ollama response")
+        finally:
+            # Also stop the watcher if a consumer closes the generator at yield.
+            finished.set()
+
+
+def pull_progress(event):
+    if not isinstance(event, dict):
+        raise ValueError("Invalid pull response")
+    if event.get("error"):
+        raise ValueError(str(event["error"]))
+    total = int(event.get("total") or 0)
+    done = int(event.get("completed") or 0)
+    percent = max(0, min(100, done * 100 // total)) if total > 0 else -1
+    return str(event.get("status", ""))[:160], percent
 
 
 OPS = {
@@ -240,17 +268,20 @@ def load(path):
     return chats
 
 
-def save(path, chats):
+def write_json(path, data):
+    """Replace atomically and remove the temporary file even on flush failure."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = pathlib.Path(f.name)
-        try:
-            f.write(json.dumps({"chats": chats}, ensure_ascii=False).encode())
-        except Exception:
-            f.close()
-            tmp.unlink()
-            raise
+    handle = tempfile.NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf8", delete=False
+    )
+    tmp = pathlib.Path(handle.name)
     try:
+        with handle:
+            json.dump(data, handle, ensure_ascii=False)
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def save(path, chats):
+    write_json(path, {"chats": chats})

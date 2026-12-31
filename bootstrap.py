@@ -133,14 +133,17 @@ def wait_online(timeout=90, interval=1.0, cancel=None, probe=is_online):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         _check_cancel(cancel)
-        if probe():
+        ready = probe()
+        _check_cancel(cancel)
+        if ready:
             return True
+        delay = max(0, min(interval, deadline - time.monotonic()))
         if cancel is not None:
-            cancel.wait(interval)
+            cancel.wait(delay)
         else:
-            time.sleep(interval)
+            time.sleep(delay)
     _check_cancel(cancel)
-    return probe()
+    return False
 
 
 def _validate_url(url):
@@ -249,7 +252,11 @@ def install_windows(installer, cancel=None, popen=None):
             proc.kill()
             proc.wait(timeout=10)
             raise BootstrapError("Ollama installer timed out")
-        time.sleep(0.5)
+        if cancel is None:
+            time.sleep(0.5)
+        else:
+            cancel.wait(0.5)
+    _check_cancel(cancel)
     if proc.returncode != 0:
         raise BootstrapError(f"Ollama installer failed (exit {proc.returncode})")
 
@@ -263,10 +270,8 @@ def pull_model(model=DEFAULT_MODEL, progress=None, cancel=None):
         deadline=7200,
     ):
         if progress:
-            total = int(event.get("total") or 0)
-            done = int(event.get("completed") or 0)
-            percent = max(0, min(100, done * 100 // total)) if total else -1
-            progress("pull", percent, str(event.get("status", ""))[:160])
+            status, percent = core.pull_progress(event)
+            progress("pull", percent, status)
 
 
 def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
@@ -274,8 +279,10 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
     use (an already-installed model is kept as-is)."""
 
     def report(stage, percent=-1, detail=""):
+        _check_cancel(cancel)
         if progress:
             progress(stage, percent, detail)
+            _check_cancel(cancel)
 
     _check_cancel(cancel)
     report("check")
@@ -319,7 +326,9 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
     report("pull", -1, model)
     pull_model(model, progress=progress, cancel=cancel)
     _check_cancel(cancel)
-    if model not in installed_models():
+    models = installed_models()
+    _check_cancel(cancel)
+    if model not in models:
         raise BootstrapError(f"Model {model} did not appear after download")
     report("done", 100)
     return model
@@ -340,15 +349,5 @@ def save_marker(path, **values):
     path = pathlib.Path(path)
     data = load_marker(path)
     data.update(values)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle = tempfile.NamedTemporaryFile(
-        dir=path.parent, mode="w", encoding="utf8", delete=False
-    )
-    tmp = pathlib.Path(handle.name)
-    try:
-        with handle:
-            json.dump(data, handle, ensure_ascii=False)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    core.write_json(path, data)
     return data

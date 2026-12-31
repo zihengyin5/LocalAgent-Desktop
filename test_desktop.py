@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import main, core, rendering
 
 app = main.QApplication.instance() or main.QApplication([])
@@ -30,7 +30,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b'{"status":"layer","total":20,"completed":5}\n')
         self.wfile.flush()
         if self.server.mode == "wait":
-            self.server.release.wait(4)
+            self.server.streaming.set()
+            if not self.server.release.wait(4):
+                self.server.timed_out = True
         elif self.server.mode == "ok":
             self.wfile.write(b'{"status":"success"}')
 
@@ -39,6 +41,8 @@ class NetworkTests(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.release = threading.Event()
+        self.server.streaming = threading.Event()
+        self.server.timed_out = False
         threading.Thread(
             target=self.server.serve_forever,
             kwargs={"poll_interval": 0.05},
@@ -89,8 +93,53 @@ class NetworkTests(unittest.TestCase):
             self.w.prompt.setPlainText("hello")
             self.assertTrue(self.w.buttons[-1].isEnabled())
 
+    def test_close_cancels_download_and_stops_background_work(self):
+        self.server.mode = "wait"
+        services = self.w.services
+        services.start()
+        self.w.setup_timer.start(60000)
+        self.w.pull()
+        self.until(lambda: self.w.transfer.value() == 25)
+        self.w.close()
+        self.until(lambda: services.pull is None)
+        self.assertIsNone(services.probing)
+        for timer in (services.timer, services.check, self.w.setup_timer):
+            self.assertFalse(timer.isActive())
+
+    def test_stop_interrupts_stalled_stream_before_server_closes(self):
+        self.server.mode = "wait"
+        self.w.save = Mock(return_value=True)
+        self.w.prompt.setPlainText("question")
+        self.w.send()
+        self.until(self.server.streaming.is_set)
+        self.w.stopGeneration()
+        self.until(lambda: self.w.worker is None)
+        self.assertFalse(self.server.timed_out)
+        self.assertEqual(self.w.prompt.toPlainText(), "question")
+        self.assertEqual(self.w.status.text(), self.w.extra[14])
+
 
 class DesktopTests(unittest.TestCase):
+    def test_oversized_complete_pull_record_is_rejected(self):
+        services = main.Services(None)
+        with patch.object(services.net, "post", return_value=Mock()) as post:
+            services.download("test")
+        reply = post.return_value
+        reply.readAll.return_value = b'{"status":"success","detail":"' + b"x" * 65536 + b'"}\n'
+        services.read()
+        self.assertIn("Oversized", services.error)
+        self.assertFalse(services.success)
+        reply.abort.assert_called_once()
+
+    def test_plain_text_preserves_indentation_and_escapes_markup(self):
+        text = "    a  b\n\t<img src='file:///tmp/a'>"
+        widget = rendering.Conversation()
+        for role in ("user", "tool"):
+            markup = rendering.transcript([dict(role=role, content=text)], {role: role})
+            self.assertNotIn("<img", markup)
+            widget.setHtml(markup)
+            self.assertTrue(widget.toPlainText().endswith(text))
+
     def test_capacity(self):
         h = dict(ram=32, available=2, vram=24, free_vram=1)
         self.assertEqual(core.recommend(h), "qwen2.5:0.5b")

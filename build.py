@@ -1,4 +1,4 @@
-import subprocess, sys
+import os, subprocess, sys
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -17,13 +17,12 @@ if __name__ == "__main__":
             "--icon",
             "app.ico",
             "--add-data",
-            "LICENSE:.",
+            f"LICENSE{os.pathsep}.",
             "main.py",
         ],
         check=True,
     )
     exe = Path("dist") / (name + ".exe" if sys.platform == "win32" else name)
-    import os
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     result = subprocess.run([str(exe), "--smoke"], timeout=90, env=env, capture_output=True, text=True)
     print(result.stdout[-2000:], result.stderr[-2000:])

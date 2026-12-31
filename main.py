@@ -889,7 +889,7 @@ class Window(QMainWindow):
         b.setIconSize(QSize(18, 18))
         b.setObjectName("compactBtn")
         b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        b.setMinimumWidth(0)
+        b.setMinimumWidth(120)
         b.clicked.connect(fn)
         bar.addWidget(b)
         self.buttons.append(b)

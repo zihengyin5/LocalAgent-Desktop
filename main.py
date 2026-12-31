@@ -1320,7 +1320,7 @@ if __name__ == "__main__":
     except OSError:
         pass
     lock = QLockFile(str(STORE.parent / "app.lock"))
-    if not lock.tryLock(100) and lock.error() == QLockFile.LockFailedError:
+    if "--smoke" not in sys.argv and not lock.tryLock(100) and lock.error() == QLockFile.LockFailedError:
         QMessageBox.information(
             None,
             "LocalAgent Desktop",

@@ -23,4 +23,8 @@ if __name__ == "__main__":
         check=True,
     )
     exe = Path("dist") / (name + ".exe" if sys.platform == "win32" else name)
-    subprocess.run([str(exe), "--smoke"], check=True, timeout=90)
+    import os
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    result = subprocess.run([str(exe), "--smoke"], timeout=90, env=env, capture_output=True, text=True)
+    print(result.stdout[-2000:], result.stderr[-2000:])
+    raise SystemExit(result.returncode)

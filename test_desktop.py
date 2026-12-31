@@ -1,6 +1,5 @@
 import os
 import os as _os, unittest as _u
-if _os.name=='nt': raise _u.SkipTest('bisect-gui')
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_test_support import require_qt

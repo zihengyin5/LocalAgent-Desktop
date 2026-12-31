@@ -1,6 +1,5 @@
 import os, tempfile, threading, time, unittest
 import os as _os, unittest as _u
-if _os.name=='nt': raise _u.SkipTest('bisect-gui')
 from pathlib import Path
 from unittest.mock import Mock, patch
 

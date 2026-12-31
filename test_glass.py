@@ -102,6 +102,8 @@ class GlassWindowTests(unittest.TestCase):
                 self.assertEqual(window.sidebar.isVisible(), sidebar_visible)
                 for widget in [*window.cards, window.info, window.prompt, *window.buttons]:
                     self.assertTrue(widget.isVisible())
+                    if widget.width() < widget.minimumSizeHint().width():
+                        print("::error::WIDGETDIAG", type(widget).__name__, getattr(widget,'text',lambda:'')(), widget.width(), widget.minimumSizeHint().width(), flush=True)
                     self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width())
             window.resize(900, 600)
             window.metrics(dict(window.stats, available=1, free_vram=1, vram=24,

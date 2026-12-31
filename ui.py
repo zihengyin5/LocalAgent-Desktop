@@ -90,6 +90,8 @@ QComboBox {padding:0 15px 0 10px;}
 QPushButton, QPushButton#compactBtn {padding:0 8px;font-size:13px;}
 QPushButton#primary {padding:0 6px;}
 QPushButton#suggest {padding:0 8px;font-size:13px;}
+QLabel#metric {font-size:13px;}
+QLabel#unit {font-size:11px;}
 """
 
 SEND_HINT = {

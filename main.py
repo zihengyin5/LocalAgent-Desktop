@@ -474,7 +474,7 @@ class Window(QMainWindow):
         self.agent = GlassCheckBox()
         self.agent.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.agent.setMinimumWidth(0)
-        self.agent.setMaximumWidth(190)
+        self.agent.setMaximumWidth(150)
         bar.addWidget(self.agent)
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):

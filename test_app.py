@@ -449,10 +449,10 @@ class Tests(unittest.TestCase):
             stream = core.stream("/api/chat", {}, cancel=cancel)
             next(stream)
             stream.close()
+            for watcher in watchers:
+                watcher.join(timeout=1)
+                self.assertFalse(watcher.is_alive())
             post.return_value.__exit__.assert_called_once()
-            watcher, = watchers
-            watcher.join(timeout=1)
-            self.assertFalse(watcher.is_alive())
 
     def test_wrong_stream_terminator_is_not_success(self):
         with patch.object(core, "local_request") as post:

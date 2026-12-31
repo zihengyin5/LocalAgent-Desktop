@@ -1,6 +1,6 @@
-# LocalAgent Desktop v0.5.0 · release draft
+# LocalAgent Desktop v0.5.0
 
-Unpublished development source. The [remaining work and risk register](docs/remaining-and-risks.md) tracks Windows acceptance, verification and release decisions. Earlier binaries do not establish coverage of these changes.
+Local-first personal AI agent for Windows, powered by Ollama. Liquid-glass UI, long-term memory, hybrid embedding search, local knowledge base, task plans, skills, web tools, MCP and guarded desktop tools — all with per-action approval. Download `LocalAgent.exe` below and verify it against `SHA256SUMS.txt`.
 
 ## Changes
 
@@ -25,9 +25,26 @@ Keep backups of `~/.localagent-desktop` private. Memory is enabled by default. H
 - Browsers handle their own DNS and redirects. Windows controls protocol handlers and shortcut targets, which can change after approval. Review each launch.
 - LocalAgent Windows builds remain unsigned. The Ollama signature check applies only to the engine and installer. See [Security policy](SECURITY.md) for limitations.
 
-## Release checks still open
+## Unsigned Windows build (no code-signing certificate)
 
-- Run the full Qt suite and packaged smoke test on a physical Windows PC. Launch Bilibili, YouTube and Notepad, exercise fallback handlers, focus the exact window, insert text and save manually. Test clipboard denial, changed titles, F8 during a task, high DPI and unsupported captures.
-- With local llama3.2-vision, confirm that rejecting capture or the highlighted preview produces no click. Verify the actual editor click and the changed-screen veto.
-- Pull nomic-embed-text with confirmation. Compare the [20 fixed paraphrase queries](docs/recall-cases.csv), restart with a populated cache, go offline, edit and delete entries. Verify download cancellation and the selected chat model.
-- Check live web search, real stdio MCP servers and model tool compatibility. No Windows, live provider or retrieval quality claim follows from the simulated tests.
+LocalAgent.exe is a portable, unsigned PyInstaller build. Windows
+SmartScreen may show "Windows protected your PC" / unknown publisher on
+first run. This is expected for unsigned builds and is not by itself a
+malware verdict, but only proceed if you downloaded from the official
+GitHub release and the SHA-256 in SHA256SUMS.txt matches
+`Get-FileHash .\LocalAgent.exe -Algorithm SHA256`. Do not bypass
+SmartScreen for copies from any other source. No administrator rights are
+required; uninstalling is closing the app and deleting the EXE (profile
+data in ~/.localagent-desktop and Ollama models remain until you delete
+them).
+
+## Known issues
+
+- Unsigned build: SmartScreen warning as above; some antivirus tools may
+  flag one-file PyInstaller binaries heuristically.
+- Visual desktop clicks are experimental and restricted to a verified
+  Notepad editor; accuracy on physical Windows is still being validated.
+- Embedding retrieval quality depends on the local nomic-embed-text model;
+  without it, search falls back to TF-IDF.
+- Profile, memory and MCP configuration are stored in plaintext locally.
+- Ollama's loopback API is unauthenticated; use a trusted machine/account.

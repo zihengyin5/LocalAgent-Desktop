@@ -761,6 +761,11 @@ class Window(QMainWindow):
             self.content.setStyleSheet(COMPACT_STYLE if compact else "")
             for ring in self.rings:
                 ring.setVisible(not compact)
+        labels = getattr(self, "button_labels", None)
+        if labels:
+            for button, label in zip(self.buttons, labels):
+                button.setText("" if compact else label)
+                button.setToolTip(label)
         self.resizePrompt()
 
     def resizeEvent(self, event):
@@ -889,8 +894,8 @@ class Window(QMainWindow):
         b = QPushButton()
         b.setIconSize(QSize(18, 18))
         b.setObjectName("compactBtn")
-        b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        b.setMinimumWidth(140)
+        b.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        b.setMinimumWidth(44)
         b.clicked.connect(fn)
         bar.addWidget(b)
         self.buttons.append(b)
@@ -898,8 +903,11 @@ class Window(QMainWindow):
     def translate(self, l):
         self.t = WORDS[l].split("|")
         t = self.t
-        for b, i in zip(self.buttons, [0, 1, 2, 4, 5, 3]):
-            b.setText(LANG[l][i])
+        self.button_labels = [LANG[l][i] for i in [0, 1, 2, 4, 5, 3]]
+        for b, label in zip(self.buttons, self.button_labels):
+            b.setText(label)
+            b.setToolTip(label)
+        self.updateContentLayout()
         self.words = labels(l)
         self.memoryButton.setText(self.words["memory"])
         self.filesButton.setText(self.words["files"])

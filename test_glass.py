@@ -1,6 +1,5 @@
 import ctypes as ct
-import os, unittest
-if os.name=='nt': raise unittest.SkipTest('bisect-all windows CI')
+import unittest
 from unittest.mock import Mock, patch
 
 import glass

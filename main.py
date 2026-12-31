@@ -592,6 +592,8 @@ class Window(QMainWindow):
         worker.start()
 
     def bootstrap_needs(self, _reason):
+        self.hasLocalModels = False
+        self.updateSetupButton()
         worker = self.bootstrap_worker
         if worker is None or worker.cancel_event.is_set():
             return

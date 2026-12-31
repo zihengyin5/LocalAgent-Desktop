@@ -399,6 +399,8 @@ class Window(QMainWindow):
         for unit, color in zip(("CPU", "RAM", "GPU", "VRAM"),
                                ("#67f1db", "#92c9ff", "#d2acff", "#ffbad6")):
             panel = QFrame()
+            panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            panel.setMinimumWidth(0)
             panel.setObjectName("usage")
             meter = QHBoxLayout(panel)
             meter.setContentsMargins(10, 10, 10, 10)
@@ -409,6 +411,8 @@ class Window(QMainWindow):
             reading = QVBoxLayout()
             reading.setSpacing(1)
             name = QLabel(unit)
+            name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            name.setMinimumWidth(0)
             name.setObjectName("unit")
             reading.addWidget(name)
             card = QLabel()
@@ -421,8 +425,6 @@ class Window(QMainWindow):
             row.addWidget(panel, 2 if unit != "VRAM" else 3)
             self.cards.append(card)
         self.info = QPushButton()
-        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.info.setMinimumWidth(0)
         self.info.setObjectName("suggest")
         self.info.clicked.connect(lambda: self.model.setCurrentText(self.suggest))
         row.addWidget(self.info, 3)

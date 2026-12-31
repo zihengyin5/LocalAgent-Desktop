@@ -126,6 +126,10 @@ def stream(endpoint, payload, cancel=None, deadline=600):
                     sock.close()
                 except (AttributeError, OSError):
                     pass  # Already closed or released by the reader.
+                try:
+                    r.close()
+                except Exception:
+                    pass
                 return
 
         threading.Thread(target=close_on_cancel, daemon=True).start()

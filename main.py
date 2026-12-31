@@ -792,7 +792,7 @@ class Window(QMainWindow):
     def updateSetupButton(self):
         self.install.setVisible(
             self.connected is False
-            or (sys.platform == "win32" and self.hasLocalModels is not True)
+            or (sys.platform == "win32" and self.hasLocalModels is False)
         )
 
     def connection(self, online):

@@ -1,5 +1,4 @@
 import ctypes as ct
-import os as _os, unittest as _u
 import unittest
 from unittest.mock import Mock, patch
 

@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QVBoxLayout,
     QHBoxLayout,
-    QPushButton,
     QListWidget,
     QListWidgetItem,
     QSizePolicy,
@@ -25,8 +24,9 @@ import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, approval_dialog
 from glass_widgets import (
-    GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
+    GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
 )
+from design import COLLAPSE, COMPACT, METRICS, MOTION, SIDEBAR, SHORT, SPACE, THEME, motion_enabled
 from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP, SEND_HINT
 from services import Services
 from version import __version__
@@ -65,7 +65,7 @@ LANG = {
 
 
 class Worker(QThread):
-    chunk = Signal(str)
+    chunk = Signal()
     failed = Signal(str)
     result = Signal(list)
 
@@ -75,10 +75,17 @@ class Worker(QThread):
         self.kind = kind
         self.data = data
         self.calls = []
+        self.pending = []
+        self.buffer_lock = threading.Lock()
         self.cancel_event = threading.Event()
 
     def cancel(self):
         self.cancel_event.set()
+
+    def take_chunks(self):
+        with self.buffer_lock:
+            pending, self.pending = self.pending, []
+        return "".join(pending)
 
     def run(self):
         try:
@@ -105,7 +112,12 @@ class Worker(QThread):
                         raise ValueError("Oversized reply")
                     if content:
                         content.encode("utf8")
-                        self.chunk.emit(content)
+                        # At most one outstanding wake-up while the UI batches tokens.
+                        with self.buffer_lock:
+                            wake = not self.pending
+                            self.pending.append(content)
+                        if wake:
+                            self.chunk.emit()
             elif self.kind == "delete":
                 with core.local_request(
                     "DELETE", "/api/delete", json={"model": self.data}, timeout=30
@@ -120,7 +132,7 @@ class Worker(QThread):
         except requests.ConnectionError:
             self.failed.emit("offline")
         except Exception as e:
-            self.failed.emit(str(e))
+            self.failed.emit("cancelled" if self.cancel_event.is_set() else str(e)[:400])
 
 
 class ToolWorker(QThread):
@@ -154,8 +166,11 @@ class ToolWorker(QThread):
         return self.approved and not self.cancel_event.is_set()
 
     def run(self):
-        self.results = toolreg.dispatch(self.calls, self.offered, self.rounds, self.ask,
-                                        self.cancel_event, self.manager, self.computer)
+        try:
+            self.results = toolreg.dispatch(self.calls, self.offered, self.rounds, self.ask,
+                                            self.cancel_event, self.manager, self.computer)
+        except toolreg.ToolError:
+            self.cancel_event.set()
 
 
 class BootstrapWorker(QThread):
@@ -299,9 +314,17 @@ class Window(QMainWindow):
         super().__init__()
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("LocalAgent Desktop")
-        self.resize(1120, 760)
+        screen = self.screen().availableGeometry()
+        if QApplication.platformName() == "offscreen":
+            self.resize(1180, 800)
+        else:
+            self.resize(min(1180, screen.width()), min(800, screen.height()))
         self.setStyleSheet(STYLE)
         self.worker = None
+        self.stream_timer = QTimer(self)
+        self.stream_timer.setSingleShot(True)
+        self.stream_timer.setInterval(MOTION["stream"])
+        self.stream_timer.timeout.connect(self.flush_stream)
         self.bootstrap_worker = None
         self._bootstrap_locked = False
         self._bootstrap_busy = False
@@ -338,19 +361,19 @@ class Window(QMainWindow):
         root.setObjectName("workspace")
         self.setCentralWidget(root)
         body = QHBoxLayout(root)
-        body.setContentsMargins(20, 20, 20, 20)
-        body.setSpacing(16)
+        body.setContentsMargins(*([SPACE["lg"]] * 4))
+        body.setSpacing(SPACE["lg"])
         self.splitter = SidebarSplitter(Qt.Horizontal)
         body.addWidget(self.splitter)
         self.sidebar = QWidget()
         self.sidebar.setObjectName("sidebar")
         # Let the first resize decide whether the sidebar fits.
         self.sidebar.hide()
-        self.sidebar.setMinimumWidth(202)
-        self.sidebar.setMaximumWidth(320)
+        self.sidebar.setMinimumWidth(SIDEBAR[0])
+        self.sidebar.setMaximumWidth(SIDEBAR[2])
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(15, 20, 15, 16)
-        side.setSpacing(8)
+        side.setContentsMargins(SPACE["md"], SPACE["lg"], SPACE["md"], SPACE["md"])
+        side.setSpacing(3)
         self.splitter.addWidget(self.sidebar)
         self._sidebar_hidden = False
         brand = QLabel("LocalAgent")
@@ -358,7 +381,7 @@ class Window(QMainWindow):
         branding = QHBoxLayout()
         mark = QLabel()
         mark.setPixmap(line_icon(
-            "M3 10v4 M7.5 6v12 M12 2v20 M16.5 7v10 M21 9v6", "#8affdf", 32
+            "M3 10v4 M7.5 6v12 M12 2v20 M16.5 7v10 M21 9v6", THEME["accent"], 32
         ).pixmap(QSize(32, 32), self.devicePixelRatioF()))
         branding.addWidget(mark)
         branding.addWidget(brand, 1)
@@ -377,6 +400,10 @@ class Window(QMainWindow):
         self.filesButton.clicked.connect(lambda: self.panel(SearchPanel))
         self.mcpButton = QPushButton()
         self.mcpButton.clicked.connect(lambda: self.panel(McpPanel))
+        self.memoryButton.setObjectName("nav")
+        self.filesButton.setObjectName("nav")
+        self.memoryButton.setIcon(line_icon("M5 4h14v16H5z M9 4v16 M13 9h3 M13 13h3"))
+        self.filesButton.setIcon(line_icon("M3 6V4h7l2 3h9v12H3z M4 10h16"))
         side.addWidget(self.memoryButton)
         side.addWidget(self.filesButton)
         self.desktopButton = QPushButton()
@@ -406,13 +433,16 @@ class Window(QMainWindow):
         self.historyLabel.setObjectName("sectionTitle")
         side.addWidget(self.historyLabel)
         self.history = QListWidget()
-        self.history_icon = line_icon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", "#c8e3ff")
+        self.history_icon = line_icon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", THEME["busy"])
+        self.history.setMinimumHeight(40)
+        self.history.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
+        self.history.setUniformItemSizes(True)
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.history.setTextElideMode(Qt.ElideRight)
         side.addWidget(self.history, 1)
         self.history.currentRowChanged.connect(self.select)
         self.remove = QPushButton()
-        trash = line_icon("M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7", "#ffcbdb")
+        trash = line_icon("M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7", THEME["danger"])
         self.remove.setIcon(trash)
         self.remove.setProperty("danger", True)
         side.addWidget(self.remove)
@@ -421,9 +451,9 @@ class Window(QMainWindow):
         self.content = QWidget()
         layout = QVBoxLayout(self.content)
         layout.setContentsMargins(12, 0, 0, 0)
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE["md"])
         self.splitter.addWidget(self.content)
-        self.splitter.setSizes([238, 842])
+        self.splitter.setSizes([SIDEBAR[1], 880])
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(1, False)
@@ -454,7 +484,8 @@ class Window(QMainWindow):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         layout.addLayout(bar)
-        self.toggleSidebar = QPushButton("☰")
+        self.toggleSidebar = QPushButton()
+        self.toggleSidebar.setIcon(line_icon("M3 4h18v16H3z M9 4v16"))
         self.toggleSidebar.setFixedWidth(40)
         self.toggleSidebar.clicked.connect(self.toggle_sidebar)
         bar.addWidget(self.toggleSidebar)
@@ -477,13 +508,13 @@ class Window(QMainWindow):
         self.cards = []
         self.rings = []
         for unit, color in zip(("CPU", "RAM", "GPU", "VRAM"),
-                               ("#67f1db", "#92c9ff", "#d2acff", "#ffbad6")):
+                               METRICS):
             panel = QFrame()
             panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             panel.setMinimumWidth(0)
             panel.setObjectName("usage")
             meter = QHBoxLayout(panel)
-            meter.setContentsMargins(6, 10, 6, 10)
+            meter.setContentsMargins(10, 7, 8, 7)
             meter.setSpacing(8)
             ring = MetricRing(color)
             self.rings.append(ring)
@@ -508,7 +539,7 @@ class Window(QMainWindow):
         self.info = QPushButton()
         self.info.setObjectName("suggest")
         self.info.clicked.connect(lambda: self.model.setCurrentText(self.suggest))
-        row.addWidget(self.info, 2)
+        row.addWidget(self.info, 3)
         self.transfer = QProgressBar()
         self.cancel = QPushButton()
         self.retry = QPushButton()
@@ -529,20 +560,26 @@ class Window(QMainWindow):
         self.planProgress.setCheckable(True)
         self.planProgress.setChecked(True)
         self.checklist = QListWidget()
+        self.planBar = QProgressBar()
+        self.planBar.setObjectName("planBar")
+        self.planBar.setTextVisible(False)
+        self.planBar.setFixedHeight(4)
+        self.checklist.setObjectName("steps")
         self.checklist.setWordWrap(True)
-        self.checklist.setFixedHeight(106)
         self.checklist.itemChanged.connect(self.check_step)
         self.planProgress.toggled.connect(self.show_plan)
         layout.addWidget(self.planProgress)
+        layout.addWidget(self.planBar)
         layout.addWidget(self.checklist)
         composer = QFrame()
         composer.setObjectName("composer")
         shadow(composer)
         compose = QVBoxLayout(composer)
-        compose.setContentsMargins(11, 11, 11, 11)
-        compose.setSpacing(10)
+        compose.setContentsMargins(SPACE["md"], SPACE["sm"], SPACE["md"], SPACE["md"])
+        compose.setSpacing(SPACE["xs"])
         layout.addWidget(composer)
         self.prompt = Composer()
+        self.prompt.setObjectName("draft")
         compose.addWidget(self.prompt)
         self.prompt.sendRequested.connect(self.send)
         self.prompt.compositionChanged.connect(self.updateSendState)
@@ -551,18 +588,18 @@ class Window(QMainWindow):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         compose.addLayout(bar)
-        bar.addSpacing(7)
+        bar.addSpacing(2)
         self.agent = GlassCheckBox()
-        self.agent.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.agent.setMinimumWidth(0)
         self.agent.setMaximumWidth(150)
         bar.addWidget(self.agent)
         self.webToggle = GlassCheckBox()
-        self.webToggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.webToggle.setMinimumWidth(0)
         bar.addWidget(self.webToggle)
         self.mcpToggle = GlassCheckBox()
-        self.mcpToggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.agent.toggled.connect(self.update_tool_switches)
+        self.planToggle.toggled.connect(self.update_tool_switches)
+        self.update_tool_switches()
         self.mcpToggle.setMinimumWidth(0)
         bar.addWidget(self.mcpToggle)
         bar.addStretch()
@@ -570,7 +607,7 @@ class Window(QMainWindow):
             self.add_button(bar, fn)
         self.buttons[3].setIcon(line_icon("M20 12l-8 8a6 6 0 0 1-9-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"))
         self.buttons[4].setIcon(line_icon("M4 2h16v20H4z M8 7h8 M8 12h1 M12 12h1 M16 12h.1 M8 17h1 M12 17h1 M16 17h.1"))
-        self.buttons[5].setIcon(line_icon("M12 20V4 M5 11l7-7 7 7", "#062e34"))
+        self.buttons[5].setIcon(line_icon("M12 20V4 M5 11l7-7 7 7", THEME["ink"]))
         self.buttons[-1].setObjectName("primary")
         self.sendButton = self.buttons[-1]
         self.retryChat = QPushButton()
@@ -578,12 +615,14 @@ class Window(QMainWindow):
         self.retryChat.hide()
         bar.addWidget(self.retryChat)
         self.stop = QPushButton()
+        self.stop.setProperty("danger", True)
         self.stop.clicked.connect(self.stopGeneration)
         self.stop.hide()
         bar.addWidget(self.stop)
         self.shortcuts = []
         for key, action in [
             ("Ctrl+N", self.new.click),
+            ("Ctrl+B", self.toggleSidebar.click),
             ("Ctrl+L", self.prompt.setFocus),
             ("Ctrl+R", self.buttons[0].click),
             ("Ctrl+O", self.buttons[3].click),
@@ -597,9 +636,48 @@ class Window(QMainWindow):
         self.status.setMinimumWidth(0)
         self.status.setObjectName("status")
         self.status.setTextFormat(Qt.PlainText)
-        layout.addWidget(self.status)
+        footer = QHBoxLayout()
+        self.activity = QLabel()
+        self.activity.setObjectName("notice")
+        self.activity.hide()
+        self.pulse = QTimer(self)
+        self.pulse.setInterval(MOTION["loading"])
+        self.pulse.timeout.connect(self.advance_activity)
+        footer.addWidget(self.activity)
+        footer.addWidget(self.status, 1)
+        self.copyButton = QPushButton()
+        self.copyButton.setObjectName("copy")
+        self.copyButton.setIcon(line_icon("M8 8h12v13H8z M4 16V3h12"))
+        self.copyButton.clicked.connect(self.copy_chat)
+        self.chat.copyAvailable.connect(self.update_copy)
+        footer.addWidget(self.copyButton)
+        layout.addLayout(footer)
         self.lang.currentTextChanged.connect(self.translate)
         self.translate(self.lang.currentText())
+
+    def update_tool_switches(self):
+        available = not self.planToggle.isChecked() and self.planToggle.isEnabled()
+        self.agent.setEnabled(available)
+        self.webToggle.setEnabled(available and self.agent.isChecked())
+        self.mcpToggle.setEnabled(available and self.agent.isChecked())
+
+    def update_copy(self, selected=False):
+        if hasattr(self, "words"):
+            self.copyButton.setText(self.words["copy_selection" if selected else "copy_reply"])
+            self.copyButton.setVisible(selected or bool(self.last_reply()))
+
+    def last_reply(self):
+        return next((m["content"] for m in reversed(self.messages)
+                     if m["role"] == "assistant" and m["content"]), "")
+
+    def copy_chat(self):
+        cursor = self.chat.textCursor()
+        text = cursor.selection().toPlainText() if cursor.hasSelection() else self.last_reply()
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def advance_activity(self):
+        self.activity.setText("●" if self.activity.text() == "◦" else "◦")
 
     def panel(self, panel_type):
         dialog = panel_type(self)
@@ -627,6 +705,10 @@ class Window(QMainWindow):
         arrow = "▾" if expanded else "▸"
         self.planProgress.setText(f"{arrow}  {self.words['plan']}   {done} / {total}")
         self.planProgress.setVisible(bool(total))
+        self.planBar.setVisible(bool(total))
+        self.planBar.setRange(0, max(1, total))
+        self.planBar.setValue(done)
+        self.planBar.setAccessibleName(self.planProgress.text())
         self.checklist.setVisible(bool(total) and expanded)
 
     def show_plan(self):
@@ -636,7 +718,7 @@ class Window(QMainWindow):
             self.checklist.clear()
             for step in steps:
                 item = QListWidgetItem(step["text"], self.checklist)
-                item.setCheckState(Qt.Checked if step["done"] else Qt.Unchecked)
+                self.style_step(item, step["done"])
 
     def check_step(self, item):
         step = self.states[self.index]["plan"][self.checklist.row(item)]
@@ -646,8 +728,15 @@ class Window(QMainWindow):
             step["done"] = old
         # Keep the list intact during itemChanged and preserve its scroll position.
         with QSignalBlocker(self.checklist):
-            item.setCheckState(Qt.Checked if step["done"] else Qt.Unchecked)
+            self.style_step(item, step["done"])
         self.update_progress()
+
+    @staticmethod
+    def style_step(item, done):
+        item.setCheckState(Qt.Checked if done else Qt.Unchecked)
+        font = item.font()
+        font.setStrikeOut(done)
+        item.setFont(font)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -793,11 +882,19 @@ class Window(QMainWindow):
 
     def setStatus(self, text, level="normal"):
         # Keep the endpoint compact. Give progress and errors room to wrap.
+        if level == "busy" and motion_enabled():
+            if not self.pulse.isActive():
+                self.advance_activity()
+                self.activity.show()
+                self.pulse.start()
+        else:
+            self.pulse.stop()
+            self.activity.hide()
+        if self.status.property("level") == level:
+            self.status.setText(text)
+            return
         self.status.setWordWrap(level != "normal")
-        self.status.setSizePolicy(
-            QSizePolicy.Maximum if level == "normal" else QSizePolicy.Preferred,
-            QSizePolicy.Preferred,
-        )
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status.setText(text)
         self.status.setProperty("level", level)
         style = self.status.style()
@@ -817,7 +914,9 @@ class Window(QMainWindow):
 
     def updateSendState(self):
         text = self.prompt.toPlainText().strip()
-        if not text:
+        if not text and not (self.prompt.document().isUndoAvailable()
+                             or self.prompt.document().isRedoAvailable()):
+            # Undo can restore a deleted file excerpt. Keep its untrusted origin.
             self.attachments.discard(self.states[self.index]["id"])
         if self._retry_text and text != self._retry_text:
             self._retry_text = ""
@@ -848,8 +947,11 @@ class Window(QMainWindow):
         # Leave room for the longer low-memory warning and for a manually
         # reopened sidebar below the automatic collapse point.
         visible = not self.sidebar.isHidden()
-        compact = self.width() < 980
-        self.content.layout().setContentsMargins(12 if visible else 0, 0, 0, 0)
+        compact = self.width() < COMPACT
+        short = self.height() < SHORT
+        self.content.layout().setSpacing(SPACE["sm"] if short else SPACE["md"])
+        self.content.layout().setContentsMargins(SPACE["sm"] if visible else 0, 0, 0, 0)
+        self.checklist.setFixedHeight(min(112, max(64, self.height() // 8)))
         if compact != self.rings[0].isHidden():
             self.content.setStyleSheet(COMPACT_STYLE if compact else "")
             for ring in self.rings:
@@ -859,11 +961,12 @@ class Window(QMainWindow):
             for button, label in zip(self.buttons, labels):
                 button.setText("" if compact else label)
                 button.setToolTip(label)
+                button.setAccessibleName(label)
         self.resizePrompt()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if event.size().width() < 900:
+        if event.size().width() < COLLAPSE:
             self.sidebar.hide()
         elif not self._sidebar_hidden:
             self.sidebar.show()
@@ -878,7 +981,9 @@ class Window(QMainWindow):
             text = self.extra[21]
         else:
             text = self.extra[22]
+        self.chat.empty_title = self.t[0] if self.connected and self.hasLocalModels is not False else "Ollama"
         self.chat.setPlaceholderText(text)
+        self.chat.setAccessibleDescription(text if not self.messages else "")
 
     def cancelDownload(self):
         self.cancel.setEnabled(False)
@@ -1010,8 +1115,17 @@ class Window(QMainWindow):
         self.mcpButton.setText("MCP")
         self.mcpButton.setToolTip(self.words["mcp"])
         self.desktopButton.setText(("● " if self.computer.enabled else "") + self.words["desktop"])
-        self.webToggle.setText(self.words["web"])
-        self.mcpToggle.setText(self.words["mcp_on"])
+        for toggle, short, description in (
+            (self.agent, self.words["tools_short"], t[4]),
+            (self.webToggle, self.words["web_short"], self.words["web"]),
+            (self.mcpToggle, "MCP", self.words["mcp_on"]),
+        ):
+            toggle.setText(short)
+            toggle.setToolTip(description)
+            toggle.setAccessibleName(description)
+            toggle.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.skill.setAccessibleName(self.words["skill"])
+        self.checklist.setAccessibleName(self.words["plan"])
         self.addSkill.setToolTip(self.words["add_skill"])
         self.addSkill.setAccessibleName(self.words["add_skill"])
         self.fill_skills(self.skill.currentData())
@@ -1025,6 +1139,7 @@ class Window(QMainWindow):
         self.check.setText(self.extra[4])
         self.cancel.setText(self.extra[5])
         self.stop.setText(self.extra[13])
+        self.stop.setShortcut("Escape")
         self.retryChat.setText(self.extra[16])
         self.toggleSidebar.setToolTip(self.extra[17])
         self.toggleSidebar.setAccessibleName(self.extra[17])
@@ -1043,7 +1158,6 @@ class Window(QMainWindow):
         self.metrics(self.stats)
         self.connection(self.connected)
         self.model.lineEdit().setPlaceholderText(t[22])
-        self.agent.setText(t[4])
         self.prompt.setHint(t[3])
         self.updatePlaceholder()
         self.setStatus(
@@ -1080,7 +1194,9 @@ class Window(QMainWindow):
                 item.setToolTip("<qt>" + escape(title) + "</qt>")
             self.history.setCurrentRow(self.index)
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
-        self.chat.setHtml(transcript(self.messages, roles))
+        self.chat.sync(self.messages, roles)
+        self.chat.setAccessibleDescription("" if self.messages else self.chat.placeholderText())
+        self.update_copy(self.chat.textCursor().hasSelection())
         if preserve_scroll and not follow:
             bar.setValue(min(position, bar.maximum()))
         else:
@@ -1214,6 +1330,7 @@ class Window(QMainWindow):
         for b in self.controls:
             b.setEnabled(True)
         self.remove.setEnabled(not self.readonly)
+        self.update_tool_switches()
         self.metrics(self.stats)
         self.updateSendState()
 
@@ -1232,7 +1349,7 @@ class Window(QMainWindow):
 
     def stopGeneration(self):
         self.computer.stop.set()
-        if self.tool_worker and hasattr(QApplication.activeModalWidget(), "reject"):
+        if (self.tool_worker or self.emergency.isActive()) and hasattr(QApplication.activeModalWidget(), "reject"):
             QApplication.activeModalWidget().reject()
         if self.tool_worker is not None:
             self.tool_worker.cancel()
@@ -1253,9 +1370,14 @@ class Window(QMainWindow):
         elif not self.hasLocalModels:
             self.model.setCurrentText(self.suggest)
 
-    def chunk(self, s):
-        self.answer_chunks.append(s)
-        self.chat.append_stream(s)
+    def chunk(self):
+        if self.sender() == self.worker and not self.stream_timer.isActive():
+            self.stream_timer.start()
+
+    def flush_stream(self):
+        if self.worker is not None and (text := self.worker.take_chunks()):
+            self.answer_chunks.append(text)
+            self.chat.append_stream(text)
 
     def done(self):
         worker = self.worker
@@ -1272,6 +1394,8 @@ class Window(QMainWindow):
                 self.updatePlaceholder()
                 self.updateSetupButton()
         if worker.kind == "chat":
+            self.stream_timer.stop()
+            self.answer_chunks.append(worker.take_chunks())
             answer = "".join(self.answer_chunks)
             self.answer_chunks.clear()
             try:
@@ -1291,7 +1415,7 @@ class Window(QMainWindow):
                         self.worker = None
                         self.tool_worker.needs.connect(self.approve_tool)
                         self.tool_worker.finished.connect(self.tools_done)
-                        self.setStatus(self.t[14], "busy")
+                        self.setStatus(f"{self.t[13]} · {self.tool_rounds + 1}/4", "busy")
                         self.stop.show()
                         self.tool_worker.start()
                         return
@@ -1399,12 +1523,15 @@ class Window(QMainWindow):
         if worker is None or worker.cancel_event.is_set() or self.sender() != worker:
             return
         try:
+            self.setStatus(f"{self.words['approve_tool']}  ·  {self.tool_rounds + 1}/4", "busy")
             prompt = self.words["approve_tool"] + "\n" + text
             if preview or len(prompt) > 480:
                 worker.approved = approval_dialog(self, prompt, preview)
             else:
                 worker.approved = self.confirm(prompt)
         finally:
+            if not worker.cancel_event.is_set():
+                self.setStatus(f"{self.t[13]}  ·  {self.tool_rounds + 1}/4  ·  {self.t[14]}", "busy")
             worker.decision.set()
 
     def tools_done(self):
@@ -1441,7 +1568,12 @@ class Window(QMainWindow):
             self.computer.begin()
             if tools and self.computer.enabled and sys.platform == "win32":
                 from win_desktop import Windows
-                self.computer.platform = Windows(int(self.winId()))
+                try:
+                    self.computer.platform = Windows(int(self.winId()))
+                except (KeyError, AttributeError, OSError):
+                    self.computer.platform = None
+                    self.fail(self.words["desktop"] + " · " + self.words["failed"])
+                    return
                 self.emergency.start(50)
             if tools and self.mcpToggle.isChecked():
                 reviewed, commands = self.mcp_manager.review()
@@ -1452,16 +1584,26 @@ class Window(QMainWindow):
             # Only the worker performs network I/O. Controls remain locked until completion.
             if first:
                 self.turn_context = self.memory.context(query, cancel.is_set)
+                if cancel.is_set():
+                    raise core.StreamCancelled
                 if tools:
                     specs = self.mcp_manager.refresh(approved_servers, cancel)
                     self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
+            if cancel.is_set():
+                raise core.StreamCancelled
             payload["messages"] = toolreg.chat_messages(self.messages, prefix, self.turn_context)
             if tools:
                 payload["tools"] = self.turn_specs
 
+        if self.computer.stop.is_set():
+            self.finish_turn()
+            self.fail("cancelled")
+            return
         if not self.closing:
-            self.chat.append_stream("\n" + self.t[12] + "\n")
+            self.chat.append_stream(self.t[12] + "\n")
             self.start("chat", payload, prepare)
+            stage = self.words["plan"] if self.planning else self.t[12]
+            self.setStatus(stage + "  ·  " + self.t[14], "busy")
 
     def insert_attachment(self, text):
         self.prompt.appendPlainText(text)
@@ -1520,8 +1662,7 @@ class Window(QMainWindow):
                 self.insert_attachment(
                     "[" + pathlib.Path(p).name + "]\n" + core.read_file(p)
                 )
-                self.status.setText(self.t[24])
-            except Exception as e:
+            except (ValueError, OSError) as e:
                 self.fail(str(e))
 
     def calc(self):
@@ -1529,12 +1670,13 @@ class Window(QMainWindow):
         if ok:
             try:
                 self.prompt.appendPlainText(f"{s} = {core.calculate(s)}")
-            except Exception as e:
+            except (ValueError, SyntaxError, ArithmeticError) as e:
                 self.fail(str(e))
 
     def closeEvent(self, e):
         self.closing = True
         self.stopGeneration()
+        self.pulse.stop()
         self.setup_timer.stop()
         self.services.stop()
         if self.bootstrap_worker is not None:

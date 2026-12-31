@@ -3,31 +3,15 @@
 import os
 import sys
 
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGraphicsDropShadowEffect, QSplitter, QStyle, QStyleOptionButton, QWidget,
+    QCheckBox, QComboBox, QGraphicsDropShadowEffect, QSplitter, QStyle, QStyleOptionButton, QWidget, QPushButton,
 )
 
 from glass import apply_native_glass, decide_mode
-
-
-# Normalized center, radii, rotation, color. The narrower lights cross the
-# broad color fields diagonally so they remain visible through the sheets.
-BASE = "#121b35"
-LIGHTS = (
-    (0.06, 0.02, .50, .73, -25, "#216f80"),
-    (0.43, 0.12, .45, .56, -20, "#304984"),
-    (0.94, 0.15, .53, .48, -25, "#594298"),
-    (0.83, 0.04, .44, .16, -36, "#815a99"),
-    (0.12, 0.95, .47, .57, -30, "#42377c"),
-    (0.11, 0.71, .42, .15, -43, "#4264b3"),
-    (0.83, 1.00, .52, .52, -35, "#174e70"),
-    (0.92, 0.80, .44, .18, -52, "#128691"),
-    (0.56, 0.94, .42, .16, -45, "#30539c"),
-)
-
+from design import LIGHTS, MOTION, RADIUS, SHADOW, THEME, motion_enabled
 
 class SidebarSplitter(QSplitter):
     def minimumSizeHint(self):
@@ -42,6 +26,7 @@ class GlassBackdrop(QWidget):
     def __init__(self):
         super().__init__()
         self.mode = "off"
+        self._background = None
         self.native_status = "not requested"
         self.setAutoFillBackground(False)
 
@@ -55,33 +40,50 @@ class GlassBackdrop(QWidget):
     def paintEvent(self, event):
         if self.mode == "native":
             return
-        with QPainter(self) as painter:
-            painter.fillRect(self.rect(), QColor(BASE))
-            if self.mode == "painted":
-                for x, y, rx, ry, angle, color in LIGHTS:
-                    painter.save()
-                    painter.scale(self.width(), self.height())
-                    painter.translate(x, y)
-                    painter.rotate(angle)
-                    painter.scale(rx, ry)
-                    glow = QRadialGradient(0, 0, 1)
-                    glow.setColorAt(0, QColor(color))
-                    edge = QColor(color)
-                    edge.setAlpha(0)
-                    glow.setColorAt(1, edge)
-                    painter.fillRect(QRectF(-1, -1, 2, 2), glow)
-                    painter.restore()
+        with QPainter(self) as target:
+            if self.mode == "off":
+                self._background = None
+                target.fillRect(event.rect(), QColor(THEME["window"]))
+                return
+            ratio = self.devicePixelRatioF()
+            size = self.size() * ratio
+            if (self._background is None or self._background.size() != size
+                    or self._background.devicePixelRatio() != ratio):
+                self._background = QPixmap(size)
+                self._background.setDevicePixelRatio(ratio)
+                self._background.fill(QColor(THEME["window"]))
+                with QPainter(self._background) as painter:
+                    self._paint_lights(painter)
+            target.drawPixmap(0, 0, self._background)
+
+    def _paint_lights(self, painter):
+        for x, y, rx, ry, angle, color in LIGHTS:
+            painter.save()
+            painter.scale(self.width(), self.height())
+            painter.translate(x, y)
+            painter.rotate(angle)
+            painter.scale(rx, ry)
+            glow = QRadialGradient(0, 0, 1)
+            glow.setColorAt(0, QColor(color))
+            edge = QColor(color)
+            edge.setAlpha(0)
+            glow.setColorAt(1, edge)
+            painter.fillRect(QRectF(-1, -1, 2, 2), glow)
+            painter.restore()
 
 
 def shadow(widget):
+    if not motion_enabled():
+        return
+    blur, offset, color = SHADOW
     effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(22)
-    effect.setOffset(0, 5)
-    effect.setColor(QColor(4, 8, 35, 65))
+    effect.setBlurRadius(blur)
+    effect.setOffset(0, offset)
+    effect.setColor(QColor(*color))
     widget.setGraphicsEffect(effect)
 
 
-def line_icon(path, color="#e5efff", size=18):
+def line_icon(path, color=THEME["text"], size=18):
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
            f'<path d="{path}" stroke="{color}" stroke-width="1.8" fill="none" '
            'stroke-linecap="round" stroke-linejoin="round"/></svg>')
@@ -129,7 +131,7 @@ class GlassComboBox(QComboBox):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.translate(self.width() - 17, self.height() // 2)
             pen = painter.pen()
-            pen.setColor(QColor("#e0eaff"))
+            pen.setColor(QColor(THEME["muted"]))
             pen.setWidthF(1.6)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
@@ -137,21 +139,79 @@ class GlassComboBox(QComboBox):
             painter.drawLine(0, 2, 4, -2)
 
 
-class GlassCheckBox(QCheckBox):
-    """Keep the checked state legible without relying on color alone."""
+class GlassButton(QPushButton):
+    """Short, local highlight transitions. No idle animation or layout changes."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.light = 0
+        self.animation = None
+        if motion_enabled():
+            self.animation = QVariantAnimation(self)
+            self.animation.valueChanged.connect(self._highlight)
+            self.pressed.connect(lambda: self._fade(32, "press"))
+            self.released.connect(lambda: self._fade(12 if self.underMouse() else 0))
+
+    def _highlight(self, value):
+        self.light = value
+        self.update()
+
+    def _fade(self, value, timing="hover"):
+        if self.animation:
+            self.animation.stop()
+            self.animation.setDuration(MOTION[timing])
+            self.animation.setStartValue(self.light)
+            self.animation.setEndValue(value)
+            self.animation.start()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._fade(12)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._fade(0)
+
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.isChecked():
-            option = QStyleOptionButton()
-            self.initStyleOption(option)
-            rect = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, self)
+        if self.light and self.isEnabled():
             with QPainter(self) as painter:
                 painter.setRenderHint(QPainter.Antialiasing)
-                painter.translate(rect.center())
-                pen = painter.pen()
-                pen.setWidth(2)
-                pen.setColor(QColor("#133250"))
-                pen.setCapStyle(Qt.RoundCap)
-                painter.setPen(pen)
-                painter.drawLine(-4, 0, -1, 3)
-                painter.drawLine(-1, 3, 5, -3)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(255, 255, 255, self.light))
+                painter.drawRoundedRect(self.rect(), RADIUS["control"], RADIUS["control"])
+
+
+class GlassCheckBox(QCheckBox):
+    """Native checkbox semantics and keyboard behavior with a sliding thumb."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(MOTION["hover"])
+        self.slide.valueChanged.connect(lambda _: self.update())
+        self.toggled.connect(self._toggle)
+
+    def _toggle(self, checked):
+        self.slide.stop()
+        if motion_enabled() and self.isVisible():
+            self.slide.setStartValue(float(not checked))
+            self.slide.setEndValue(float(checked))
+            self.slide.start()
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, self)
+        position = (self.slide.currentValue() if self.slide.state() == QVariantAnimation.Running
+                    else float(self.isChecked()))
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setOpacity(1 if self.isEnabled() else .55)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(THEME["accent" if self.isChecked() else "border_strong"]))
+            painter.drawRoundedRect(rect, 8, 8)
+            painter.setBrush(QColor(THEME["ink" if self.isChecked() else "text"]))
+            painter.drawEllipse(QRectF(rect.x() + 2 + 12 * position, rect.y() + 2, 12, 12))

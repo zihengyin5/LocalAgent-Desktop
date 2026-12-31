@@ -2,6 +2,7 @@
 import hashlib
 import math
 from collections import Counter
+from functools import cached_property
 
 from storage import JsonFile, valid_text
 
@@ -14,14 +15,19 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def vector(values):
+def _check_vector(values):
     if (not isinstance(values, list) or not 1 <= len(values) <= 4096
             or not all(type(x) in (float, int) and abs(x) <= 1e6 for x in values)):
         raise ValueError("Invalid embedding")
-    rounded = [round(x, 4) for x in values]
-    if not any(rounded):
+    # Check the largest magnitude once instead of rounding a whole cached row.
+    if not round(max(map(abs, values)), 4):
         raise ValueError("Zero embedding")
-    return rounded
+    return len(values)
+
+
+def vector(values):
+    _check_vector(values)
+    return [round(x, 4) for x in values]
 
 
 def valid_cache(rows):
@@ -36,7 +42,7 @@ def valid_cache(rows):
         if (not isinstance(kind, str) or kind not in LIMITS or not valid_text(row.get("id"), 1200)
                 or not valid_text(row.get("text_hash"), 64)
                 or not valid_text(row.get("model"), 128)
-                or type(row.get("dim")) is not int or row["dim"] != len(vector(row.get("vector")))
+                or type(row.get("dim")) is not int or row["dim"] != _check_vector(row.get("vector"))
                 or (kind, row["id"]) in seen):
             return False
         seen.add((kind, row["id"]))
@@ -57,8 +63,9 @@ def ollama_embed(texts):
         return response.json()["embeddings"]
 
 
-def cosine(x, y):
-    return sum(a*b for a, b in zip(x, y)) / (math.hypot(*x) * math.hypot(*y))
+def cosine(x, y, norm=None):
+    dot = math.sumprod(x, y) if hasattr(math, "sumprod") else sum(a*b for a, b in zip(x, y))
+    return dot / ((norm or math.hypot(*x)) * math.hypot(*y))
 
 
 def lexical(wanted, docs):
@@ -73,9 +80,14 @@ def lexical(wanted, docs):
 
 class VectorIndex:
     def __init__(self, directory, embedder=None):
-        self.file = JsonFile(directory / "embeddings.json", [], valid_cache)
+        self.path = directory / "embeddings.json"
         self.embed = embedder or ollama_embed
         self.mode = "TF-IDF"
+
+    @cached_property
+    def file(self):
+        # Most launches use lexical recall. Load derived data on first use/prune.
+        return JsonFile(self.path, [], valid_cache)
 
     def prune(self, kind, texts):
         keep = [r for r in self.file.data if r["kind"] != kind or
@@ -121,8 +133,12 @@ class VectorIndex:
                 other = [r for r in self.file.data if r["kind"] != kind]
                 self.file.commit(other + list(rows.values()))
             scale = max(1, max(scores))
-            hybrid = [0.7 * cosine(q, rows[key]["vector"]) + 0.3 * score / scale
-                      for key, score in zip(texts, scores, strict=True)]
+            norm = math.hypot(*q)
+            hybrid = []
+            for key, score in zip(texts, scores, strict=True):
+                if cancelled():
+                    return scores
+                hybrid.append(0.7 * cosine(q, rows[key]["vector"], norm) + 0.3 * score / scale)
             self.mode = "Hybrid"
             return hybrid
         except Exception:

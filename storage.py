@@ -39,8 +39,22 @@ def _finite_number(value):
 
 
 def decode_json(raw):
-    return json.loads(raw.decode("utf8"), object_pairs_hook=_unique_object,
-                      parse_constant=_finite_number, parse_float=_finite_number)
+    """One strict decoder for profile files, network records and nested JSON."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf8")
+    elif isinstance(raw, str):
+        raw.encode("utf8")
+    if not isinstance(raw, str):
+        raise ValueError("Expected UTF-8 JSON")
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_object,
+                           parse_constant=_finite_number, parse_float=_finite_number)
+        # Python accepts isolated escaped UTF-16 surrogates. Qt and UTF-8 do not.
+        if "\\ud" in raw or "\\uD" in raw:
+            json.dumps(value, ensure_ascii=False).encode("utf8")
+        return value
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
 
 
 def read_json(path):

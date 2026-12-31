@@ -82,6 +82,7 @@ def valid_entries(entries):
 
 class MemoryStore:
     def __init__(self, directory=PROFILE, embedder=None):
+        self._terms = {}
         self.vectors = VectorIndex(directory, embedder)
         self.file = JsonFile(directory / "memory.json", [], valid_entries)
         self.settings = JsonFile(
@@ -121,6 +122,7 @@ class MemoryStore:
         # Remove obsolete derived data first. It can be rebuilt if the primary write fails.
         self.vectors.prune("memory", {e["id"]: e["text"] for e in entries})
         self.file.commit(entries)
+        self._terms.clear()
 
     def _put(self, entries, text, kind, source, tags):
         text = text.strip()
@@ -209,7 +211,21 @@ class MemoryStore:
         if not self.enabled or not self.entries or k < 1 or cancelled():
             return []
         wanted = tokens(query[:4096])
-        docs = (tokens(e["text"] + " " + " ".join(e["tags"])) for e in self.entries)
+        if not wanted and not self.semantic:
+            return []
+        # Store-local, invalidated on commit so deleted memories aren't retained.
+        docs = []
+        for entry in self.entries:
+            if cancelled():
+                return []
+            key = entry["id"]
+            if key not in self._terms:
+                terms = tokens(entry["text"] + " " + " ".join(entry["tags"]))
+                if len(terms) <= 256:
+                    self._terms[key] = terms
+            else:
+                terms = self._terms[key]
+            docs.append(terms)
         scores = lexical(wanted, docs)
         if self.semantic:
             scores = self.vectors.rank("memory", query[:4096],

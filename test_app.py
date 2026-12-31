@@ -1,5 +1,4 @@
 import os, tempfile, threading, unittest, time
-import os as _os, unittest as _u
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch, Mock
@@ -7,7 +6,6 @@ from unittest.mock import patch, Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_test_support import require_qt
 require_qt()
-import unittest as _u
 import core, main
 
 app = main.QApplication.instance() or main.QApplication([])

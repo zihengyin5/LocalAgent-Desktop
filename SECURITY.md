@@ -20,3 +20,15 @@ See the [remaining work and risk register](docs/remaining-and-risks.md) for the 
 - MCP startup checks the resolved program, working directory, configured arguments and environment against the review. It also checks file metadata for recognized script paths. Module loading, dependencies and file changes after the check remain outside this protection.
 - MCP arguments and environment values in `mcp.json` are **plaintext**. Startup approvals show environment keys and mask likely secrets in arguments. Masking can miss secrets and does not change what the server receives. Avoid credentials in arguments and configuration. Review the executable, script, working directory and environment before approval.
 - LocalAgent Windows builds are **unsigned**. Check downloads against the checksum from the official release and verify the source of that checksum. PR artifacts are for testing only.
+
+## Input and output handling
+
+The shared JSON decoder rejects repeated keys, non-finite numbers and invalid UTF-8 or surrogate escapes. It covers saved files, local service responses, streamed records, nested tool and vision JSON, and MCP responses. An invalid record fails that operation. A failed transfer can leave partial data in Ollama.
+
+Manual attachments reject parent traversal, network share paths, alternate streams, hard links, symlinks and reparse points. Search rechecks files before reading them. A local path can still point to a mounted or synchronized volume. Review drafts before sending. Keeping an imported excerpt in the undo history can keep the draft marked as file data even after editing.
+
+Approved searches can contact DuckDuckGo and Bing. Search redirects stay within each provider's domain. An approved generic fetch may follow redirects to other public HTTPS hosts. DNS, TLS and operating system calls may delay cancellation. External results are untrusted and suspected credentials can cause a result to be withheld. Copying an answer places its contents on the operating system clipboard, which may have history or synchronization enabled.
+
+## Build and release
+
+The desktop workflow uses read-only repository permissions, disables persisted checkout credentials and pins actions by commit. It does not publish a release. Python version pins constrain resolution without authenticating wheel contents. Review provenance and scan artifacts before distribution.

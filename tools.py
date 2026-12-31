@@ -7,6 +7,7 @@ import copy
 import json
 
 from privacy import sensitive
+from storage import decode_json
 import web
 import desktop
 import re
@@ -57,7 +58,7 @@ def parse_call(call):
         if len(args) > MAX_ARGS:
             raise ToolError("Tool arguments too large")
         try:
-            args = json.loads(args) if args.strip() else {}
+            args = decode_json(args)
         except (ValueError, TypeError, RecursionError):
             raise ToolError("Invalid tool arguments")
     if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name)
@@ -174,6 +175,8 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                 # Keep the approved payload independent of mutable chat history.
                 args = copy.deepcopy(args)
                 text = describe(name, args, manager)
+                if name == "calculate":
+                    text = "calculate\n" + text
                 if approve(text, None) and not cancel.is_set():
                     result = _execute(name, args, manager, cancel)
         except (desktop.Denied, ToolError) as exc:
@@ -181,8 +184,8 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         except Exception:
             # An exception can contain sensitive server output, a URL or a local path.
             result = "Tool failed"
-        if name.startswith("mcp__") and sensitive(result):
-            result = "MCP result withheld: possible credential"
+        if name.startswith(("mcp__", "web_")) and sensitive(result):
+            result = "Tool result withheld: possible credential"
         result = result[:12000].encode("utf-8", "replace").decode()
         results.append(dict(role="tool", tool_name=name, content=result))
     return results
@@ -204,7 +207,7 @@ def chat_messages(history, prefix="", context=""):
     latest = max(i for i, m in enumerate(history) if m["role"] == "user")
     for i, original in enumerate(history):
         msg = {k: v for k, v in original.items() if k in ("role", "content", "tool_name", "tool_calls")}
-        if msg["role"] == "tool" and msg.get("tool_name") != "calculate":
+        if msg["role"] == "tool":
             msg["content"] = data_block("tool", msg["content"])
         if original.get("attachment"):
             msg["content"] = data_block("file draft", msg["content"])

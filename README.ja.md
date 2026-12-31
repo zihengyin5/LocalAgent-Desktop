@@ -2,8 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-[Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話と計算ごとの承認に対応します。
-
+[Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
 
 **v0.5.0 の開発中のソースです。未公開です。** 配布版とは機能や安全対策が異なる場合があります。[リリースノート](RELEASE-NOTES.md)と[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
 
@@ -11,7 +10,7 @@
 
 - **ガラステーマ** — Windows では標準の Acrylic、次に互換効果を試します。利用できない場合はアプリが背景を描画します。環境変数 `LOCALAGENT_GLASS` は既定で `auto` です。`painted` でアプリ描画、`off` で単色背景になります。
 - **ハードウェアに合わせたモデル提案** — CPU と RAM、取得できる場合は NVIDIA の情報も表示します。推奨サイズは目安です。
-- **承認制ツール** — 計算ツールは初期状態で無効、有効化しても呼び出しごとに承認が必要です。信頼できる MCP プログラムだけを登録してください。
+- **承認制ツール** — ツールは初期状態で無効、有効化しても呼び出しごとに承認が必要です。信頼できる MCP プログラムだけを登録してください。
 - **ローカルモデルの確認** — 既知のクラウドモデルを拒否します。ダウンロード、承認した Web ツール、外部プログラムはネットワークを利用できます。
 - **3言語UI** — English、简体中文、日本語。
 - **Windows ポータブル版** — 未署名の単体 EXE を作成できます。Ollama とモデルは別途必要です。
@@ -23,7 +22,11 @@
 - 進捗はレイヤー単位です。中止すると接続が切れ、再試行で同じモデルを要求します。キャッシュは Ollama が管理します。
 - 返信完了後は Markdown と Python、JavaScript、JSON、Bash のコード強調に対応します。生成中や長大な返信はプレーンテキストです。画像やリンクは無効です。
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+Ctrl+B でサイドバーを切り替え、Ctrl+L で入力欄に移動します。「回答をコピー」は直近の回答をコードブロック付きの Markdown でコピーします。テキスト選択時は選択範囲だけをコピーします。モデルの呼び出しには「ツール」、Web と MCP にはそれぞれのスイッチも必要です。計画は手動でチェックします。 `painted` または `off` を指定すると、アニメーションと入力欄の影が無効になります。
+
+![合成した会話とハードウェア情報を使ったオフスクリーンの例](docs-screenshot.png)
+
+[構成](docs/architecture.md) · [変更履歴](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
 ## Windows x64 公開版
 
@@ -56,8 +59,8 @@ python main.py
 先にテストを実行します。環境変数 LOCALAGENT_TEST_MODEL に取得済みのモデル名を指定すると実際の会話もテストできます。最後の 2 行は Windows x64 で実行します。GitHub Actions は Linux と Windows でテストし、Windows ビルド成功時に未署名の EXE をアップロードします。Ollama とモデルは別途必要です。
 
 ```sh
-python -m unittest -v
-python -m pip install "pyinstaller>=6.10,<7"
+python -m unittest discover -s . -p 'test_*.py'
+python -m pip install "pyinstaller==6.20.0"
 python build.py
 ```
 

@@ -42,7 +42,8 @@ def _public_ip(text):
     if ip.version == 6:
         # Exclude transition/tunnel addresses even on older ipaddress releases.
         return (ip in ipaddress.ip_network("2000::/3") and not ip.sixtofour
-                and not ip.teredo and ip not in ipaddress.ip_network("2001::/23"))
+                and not ip.teredo and ip not in ipaddress.ip_network("2001::/23")
+                and ip not in ipaddress.ip_network("3fff::/20"))
     return ip not in ipaddress.ip_network("192.0.0.0/24")
 
 
@@ -123,6 +124,7 @@ def _fetch_once(url, resolver, connector, cancel, deadline):
                 status, headers, body = connector(ip, host, port, path)
             else:
                 status, headers, body = _pinned_get(ip, host, port, path, cancel, deadline)
+            _check(cancel, deadline)
             return status, headers, body
         except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
             last = exc
@@ -359,11 +361,14 @@ def parse_search(markup, limit=8):
 
 def _search_engine(url, resolver, connector, limit, cancel, deadline):
     current = url
+    provider = validate_url(url)[0].split(".", 1)[1]
     for _ in range(3):
         status, headers, body = _fetch_once(current, resolver, connector, cancel, deadline)
         if status in (301, 302, 303, 307, 308) and headers.get("location"):
             current = urljoin(current, headers["location"])
-            validate_url(current)
+            host = validate_url(current)[0]
+            if host != provider and not host.endswith("." + provider):
+                raise WebError("Search redirect outside provider")
             continue
         if status != 200:
             raise WebError("Search HTTP %d" % status)

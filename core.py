@@ -252,7 +252,9 @@ def _stream(endpoint, payload, cancel=None, deadline=600):
                 raise line
             if not line.strip():
                 continue
-            event = json.loads(line)
+            if cancel is not None and cancel.is_set():
+                raise StreamCancelled
+            event = decode_json(line)
             if not isinstance(event, dict):
                 raise ValueError("Invalid Ollama response")
             if event.get("error"):
@@ -281,8 +283,11 @@ def pull_progress(event):
         raise ValueError("Invalid pull response")
     if event.get("error"):
         raise ValueError(str(event["error"]))
-    total = int(event.get("total") or 0)
-    done = int(event.get("completed") or 0)
+    total = event.get("total", 0)
+    done = event.get("completed", 0)
+    if (type(total) is not int or type(done) is not int or min(total, done) < 0
+            or not isinstance(event.get("status", ""), str)):
+        raise ValueError("Invalid pull progress")
     percent = max(0, min(100, done * 100 // total)) if total > 0 else -1
     return str(event.get("status", ""))[:160], percent
 
@@ -317,6 +322,9 @@ def calculate(s):
 
 def read_file(path):
     p = pathlib.Path(path)
+    if (pathlib.PureWindowsPath(path).drive.startswith("\\\\") or ".." in p.parts
+            or any(":" in part for part in p.parts if part != p.anchor)):
+        raise ValueError("Select a local file without alternate streams")
     if p.suffix.lower() not in {".txt", ".md", ".csv", ".json", ".py", ".log"}:
         raise ValueError("Unsupported file type")
     info = regular_file_info(p)
@@ -325,7 +333,8 @@ def read_file(path):
         flags |= os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(p, flags), "rb") as f:
         opened = os.fstat(f.fileno())
-        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or not os.path.samestat(info, opened)):
             raise ValueError("Attachment changed while opening")
         return f.read(65536).decode("utf-8", errors="replace")
 
@@ -392,8 +401,8 @@ def load(path, states=None):
                 if (m["role"] != "assistant" or not isinstance(calls, list)
                         or len(calls) > 4):
                     raise ValueError("Invalid tool history")
-                for call in calls:
-                    tools.parse_call(call)
+                # Drop unreviewed metadata before replaying old tool requests.
+                m["tool_calls"] = [tools.history_call(*tools.parse_call(call)) for call in calls]
     metadata = data.get("states") if isinstance(data, dict) else None
     if metadata is None:
         metadata = [conversation() for _ in chats]

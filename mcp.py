@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 
 from privacy import sensitive
-from storage import JsonFile
+from storage import JsonFile, decode_json
 from version import __version__
 
 PROTOCOL = "2024-11-05"
@@ -45,7 +45,7 @@ INTERPRETER = re.compile(r"(pythonw?|pypy|py|node(?:js)?|deno|bun|ruby|perl|php|
 PYTHON = {"python", "pythonw", "pypy", "py"}
 BLOCKED_PROGRAMS = {
     "cmd", "powershell", "powershell_ise", "pwsh", "sh", "bash", "dash", "zsh",
-    "ksh", "fish", "csh", "tcsh", "regedit", "wscript", "cscript", "mshta", "env",
+    "ksh", "fish", "ash", "busybox", "wsl", "wslhost", "csh", "tcsh", "regedit", "wscript", "cscript", "mshta", "env",
 }
 SECRET_ARG = re.compile(r"token|key|secret|password|passwd|bearer|authorization|credential", re.I)
 SECRET_FLAG = re.compile(r"-{1,2}[\w.-]*(?:token|key|secret|password|passwd|bearer|auth(?:orization)?|credentials?)", re.I)
@@ -115,6 +115,7 @@ def validate_server(name, cfg):
     path = pathlib.Path(command.strip())
     if (path.suffix.lower() in (".cmd", ".bat", ".ps1", ".vbs", ".com")
             or path.stem.lower() in BLOCKED_PROGRAMS
+            or path.name.endswith(".") or not path.name.isprintable()
             or path.drive.startswith("\\\\") or (path.drive and not path.is_absolute())
             or (not path.is_absolute() and ("/" in command or "\\" in command))
             or "\0" in command):
@@ -323,7 +324,7 @@ class McpClient:
             raise McpError("Cancelled")
         try:
             self.proc = subprocess.Popen(
-                [launch.command, *launch.args], executable=launch.command,
+                [launch.command, *launch.args], executable=launch.command, shell=False,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, cwd=launch.cwd, env=_minimal_env(dict(launch.env)),
                 start_new_session=os.name == "posix",
@@ -377,8 +378,10 @@ class McpClient:
                     remaining -= len(raw)
                     if not raw or len(raw) > MAX_LINE or remaining < 0:
                         return
-                    msg = json.loads(raw)
-                    if not isinstance(msg, dict) or msg.get("id") != payload["id"]:
+                    msg = decode_json(raw)
+                    if not isinstance(msg, dict) or ("id" in msg and type(msg["id"]) is not int):
+                        return
+                    if msg.get("id") != payload["id"]:
                         continue
                     if msg.get("jsonrpc") != "2.0" or "error" in msg or "method" in msg:
                         return
@@ -398,6 +401,9 @@ class McpClient:
                 self.close()
                 raise McpError("Server timed out or cancelled")
             thread.join(0.05)
+        if self.cancel and self.cancel.is_set():
+            self.close()
+            raise McpError("Cancelled")
         if not box:
             self.close()
             raise McpError("Server error or invalid response")

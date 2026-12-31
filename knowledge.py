@@ -241,7 +241,15 @@ class KnowledgeIndex:
         except (OSError, ValueError):
             # A failed cache write must not hide literal matches or send more data.
             return literal[:30]
-        scores = lexical(tokens(query[:256]), (tokens(t) for t in texts.values()))
+        def documents():
+            for text in texts.values():
+                if cancelled():
+                    return
+                yield tokens(text)
+
+        scores = lexical(tokens(query[:256]), documents())
+        if cancelled():
+            return []
         scores = self.vectors.rank("chunk", query[:256], texts, scores, cancelled)
         if cancelled():
             return []
@@ -249,9 +257,12 @@ class KnowledgeIndex:
         best = {}
         for score, name, text in sorted(zip(scores, names, texts.values()), reverse=True):
             if score > 0 and name not in best:
-                pos = min((text.lower().find(t) for t in terms if t in text.lower()), default=0)
+                lower = text.lower()
+                pos = min((i for term in terms if (i := lower.find(term)) >= 0), default=0)
                 start = max(0, pos - 80)
                 best[name] = text[start:start+320].strip()
+                if len(best) == 30:
+                    return list(best.items())
         for name, snippet in literal:
             best.setdefault(name, snippet)
         return list(best.items())[:30]

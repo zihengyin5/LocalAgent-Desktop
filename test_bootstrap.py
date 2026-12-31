@@ -1,5 +1,4 @@
 import os, tempfile, threading, time, unittest
-import os as _os, unittest as _u
 from pathlib import Path
 from unittest.mock import Mock, patch
 

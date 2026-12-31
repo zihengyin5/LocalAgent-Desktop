@@ -24,7 +24,11 @@ class Sample(QRunnable):
         self.signal = signal
 
     def run(self):
-        self.signal.emit(core.hardware())
+        try:
+            self.signal.emit(core.hardware())
+        except (OSError, RuntimeError, core.psutil.Error):
+            # Telemetry is optional and the owning QObject can close mid-sample.
+            return
 
 
 class Services(QObject):
@@ -83,13 +87,12 @@ class Services(QObject):
                 return
             self.probing = None
             try:
-                if reply.bytesAvailable() > 65536:
-                    raise ValueError("Oversized Ollama version")
-                data = json.loads(bytes(reply.readAll()))
+                if reply.error() != reply.NetworkError.NoError or reply.bytesAvailable() > 65536:
+                    raise ValueError("Invalid Ollama version response")
+                data = decode_json(bytes(reply.readAll()))
                 ok = (
                     reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) == 200
                     and isinstance(data, dict)
-                    and reply.error() == reply.NetworkError.NoError
                     and isinstance(data.get("version"), str)
                     and bool(data["version"].strip())
                 )
@@ -139,7 +142,7 @@ class Services(QObject):
                     raise ValueError("Oversized progress record")
                 if not line.strip():
                     continue
-                status, percent = core.pull_progress(json.loads(line))
+                status, percent = core.pull_progress(decode_json(line))
                 self.success = status == "success"
                 self.progress.emit(status, percent)
                 # A progress slot can abort this reply and start a retry.

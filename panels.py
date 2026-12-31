@@ -6,13 +6,24 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtCore import Qt, QThread, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QListWidgetItem, QPlainTextEdit, QVBoxLayout, QGraphicsOpacityEffect,
 )
-from glass_widgets import GlassCheckBox
+from glass_widgets import GlassCheckBox, GlassButton as QPushButton
+from design import MOTION, PANEL_SIZE, SPACE, motion_enabled
+from PySide6.QtCore import QPropertyAnimation
 from knowledge import KnowledgeIndex
 from memory import normalize
 
 LABELS = {
+    "tools_short": ("Tools", "工具", "ツール"),
+    "web_short": ("Web", "联网", "Web"),
+    "copy_selection": ("Copy selection", "复制所选内容", "選択範囲をコピー"),
+    "copy_reply": ("Copy reply", "复制回答", "回答をコピー"),
+    "no_memory": ("No saved memories", "暂无记忆", "保存された記憶はありません"),
+    "no_servers": ("No configured servers", "尚未配置服务器", "サーバー未設定"),
+    "disable_server": ("Disable", "禁用", "無効にする"),
+    "enable_server": ("Enable", "启用", "有効にする"),
+    "limit": ("10 attempts per task", "每个任务最多 10 次尝试", "タスクごとに最大10回"),
     "local_only": ("Cloud models are not supported", "不支持云端模型", "クラウドモデルは使用できません"),
     "local_model": ("Choose an installed local model", "请选择已安装的本地模型", "インストール済みのローカルモデルを選んでください"),
     "semantic": ("Hybrid recall · memory and files", "混合检索 · 记忆与文件", "ハイブリッド検索 · 記憶とファイル"),
@@ -80,9 +91,24 @@ class Panel(QDialog):
         self.window = window
         self.words = window.words
         self.setWindowTitle(self.words[title])
-        self.resize(570, 450)
+        area = window.screen().availableGeometry()
+        self.resize(min(PANEL_SIZE[0], area.width()), min(PANEL_SIZE[1], area.height()))
         self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(*([SPACE["xl"]] * 4))
+        self.body.setSpacing(SPACE["md"])
+        heading = QLabel(self.words[title])
+        heading.setObjectName("panelTitle")
+        self.body.addWidget(heading)
+        if motion_enabled():
+            fade = QGraphicsOpacityEffect(heading)
+            heading.setGraphicsEffect(fade)
+            self.fade = QPropertyAnimation(fade, b"opacity", self)
+            self.fade.setDuration(MOTION["panel"])
+            self.fade.setStartValue(0.35)
+            self.fade.setEndValue(1.0)
+            self.fade.start()
         self.notice = QLabel()
+        self.notice.setObjectName("notice")
         self.notice.setTextFormat(Qt.PlainText)
         self.notice.setWordWrap(True)
         self.body.addWidget(self.notice)
@@ -95,6 +121,9 @@ class Panel(QDialog):
 
     def button(self, key, action):
         button = QPushButton(self.words[key])
+        button.setProperty("danger", key in ("delete", "clear"))
+        if key in ("save", "insert", "search"):
+            button.setObjectName("primary")
         button.setAutoDefault(False)
         button.clicked.connect(action)
         return button
@@ -132,9 +161,11 @@ class MemoryPanel(Panel):
         self.query = self.field("filter")
         self.body.addWidget(self.query)
         self.entries = QListWidget()
+        self.entries.setAccessibleName(self.words["memory"])
         self.entries.setTextElideMode(Qt.ElideRight)
         self.body.addWidget(self.entries, 2)
         self.editor = QPlainTextEdit()
+        self.editor.setAccessibleName(self.words["memory"])
         self.body.addWidget(self.editor, 1)
         self.save = self.button("save", self.update_entry)
         self.delete = self.button("delete", self.remove)
@@ -175,6 +206,9 @@ class MemoryPanel(Panel):
             if query in normalize(" ".join([kind, entry["text"], *entry["tags"]])):
                 item = QListWidgetItem(kind + " · " + " ".join(entry["text"].split()), self.entries)
                 item.setData(Qt.UserRole, entry)
+        if not self.entries.count() and not (self.store.file.error or self.store.settings.error
+                                              or self.store.vectors.file.error):
+            self.notice.setText(self.words["none" if query else "no_memory"])
         self.clear.setEnabled(bool(self.store.entries))
         self.entries.setCurrentRow(0)
         self.select(self.entries.currentItem())
@@ -204,6 +238,7 @@ class SkillPanel(Panel):
         super().__init__(window, "add_skill")
         self.name = self.field("name")
         self.prompt = QPlainTextEdit()
+        self.prompt.setAccessibleName(self.words["prompt"])
         self.prompt.setPlaceholderText(self.words["prompt"])
         self.body.addWidget(self.name)
         self.body.addWidget(self.prompt)
@@ -255,6 +290,7 @@ class SearchPanel(Panel):
         self.query.textChanged.connect(self.reset_results)
         self.row(self.query, self.search)
         self.results = QListWidget()
+        self.results.setAccessibleName(self.words["search"])
         self.results.setWordWrap(True)
         self.results.currentItemChanged.connect(lambda item: self.insert.setEnabled(item is not None))
         self.body.addWidget(self.results)
@@ -365,6 +401,7 @@ class McpPanel(Panel):
         self.name = self.field("server_name")
         self.command = self.field("command")
         self.args = QPlainTextEdit()
+        self.args.setAccessibleName(self.words["args"])
         self.args.setPlaceholderText(self.words["args"])
         self.args.setFixedHeight(70)
         self.body.addWidget(self.name)
@@ -373,8 +410,9 @@ class McpPanel(Panel):
         self.add = self.button("add_server", self.add_server)
         self.test = self.button("test_server", self.test_server)
         self.delete = self.button("delete", self.remove_server)
-        self.toggle = self.button("mcp_on", self.toggle_server)
+        self.toggle = self.button("enable_server", self.toggle_server)
         self.row(self.add, self.test, self.delete, self.toggle)
+        self.entries.setAccessibleName(self.words["mcp"])
         self.entries.currentItemChanged.connect(self.select)
         self.refresh()
 
@@ -386,7 +424,9 @@ class McpPanel(Panel):
                 "%s %s · %s" % (mark, name, cfg["command"]),
                 self.entries)
             item.setData(Qt.UserRole, name)
-        self.notice.setText(self.config.error or "")
+        self.notice.setText(self.config.error or ("" if self.config.servers else self.words["no_servers"]))
+        self.delete.setEnabled(bool(self.config.servers))
+        self.toggle.setEnabled(bool(self.config.servers))
         self.entries.setCurrentRow(0)
 
     def current(self):
@@ -397,6 +437,7 @@ class McpPanel(Panel):
         name = item.data(Qt.UserRole) if item else None
         cfg = self.config.servers.get(name) if name else None
         if cfg:
+            self.toggle.setText(self.words["disable_server" if cfg["enabled"] else "enable_server"])
             self.name.setText(name)
             self.command.setText(cfg["command"])
             self.args.setPlainText("\n".join(cfg["args"]))
@@ -442,7 +483,9 @@ class McpPanel(Panel):
             return
         if not approval_dialog(self.window, self.words["start_servers"] + "\n" + details):
             return
-        self.test.setEnabled(False)
+        for field in (self.name, self.command, self.args, self.entries, self.add,
+                      self.delete, self.toggle, self.test):
+            field.setEnabled(False)
         self.notice.setText(self.window.t[14])
         self.worker = McpTestWorker(client)
         self.worker.finished.connect(self.test_done)
@@ -454,7 +497,10 @@ class McpPanel(Panel):
         if worker.cancel.is_set():
             self.reject()
             return
-        self.test.setEnabled(True)
+        for field in (self.name, self.command, self.args, self.entries, self.add, self.test):
+            field.setEnabled(True)
+        self.delete.setEnabled(bool(self.current()))
+        self.toggle.setEnabled(bool(self.current()))
         self.notice.setText(
             worker.error or ("OK · " + ", ".join(worker.tools) if worker.tools else "OK · 0 tools"))
 
@@ -471,6 +517,8 @@ def approval_dialog(window, text, preview=None):
     box = QDialog(window)
     box.setWindowTitle(window.words["approve_tool"])
     layout = QVBoxLayout(box)
+    layout.setContentsMargins(*([SPACE["lg"]] * 4))
+    layout.setSpacing(SPACE["md"])
     if preview:
         pixmap = QPixmap()
         if not pixmap.loadFromData(preview, "PNG"):
@@ -480,12 +528,14 @@ def approval_dialog(window, text, preview=None):
         image.setPixmap(pixmap.scaled(660, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         layout.addWidget(image)
     details = QPlainTextEdit()
+    details.setAccessibleName(window.words["approve_tool"])
     details.setReadOnly(True)
     details.setPlainText(text)
     layout.addWidget(details)
     yes, no = QPushButton(window.t[17]), QPushButton(window.t[18])
     yes.setAutoDefault(False)
     no.setDefault(True)
+    no.setFocus()
     yes.clicked.connect(box.accept)
     no.clicked.connect(box.reject)
     buttons = QHBoxLayout()
@@ -513,10 +563,11 @@ class DesktopPanel(Panel):
         self.body.addWidget(enable)
         self.body.addWidget(dry)
         self.entries = QListWidget()
+        self.entries.setAccessibleName(self.words["actions"])
         self.entries.addItems(list(reversed(self.computer.log.data)))
         self.body.addWidget(self.entries)
         self.body.addWidget(self.button("clear", self.clear))
-        self.notice.setText(self.computer.log.error or window.t[4] + " · 10 / task · Windows")
+        self.notice.setText(self.computer.log.error or self.words["limit"] + " · Windows")
 
     def enable(self, value):
         self.computer.enabled = value

@@ -47,7 +47,9 @@ class ComputerTests(unittest.TestCase):
         self.enable()
         self.p.protocol_handler.return_value = r"C:\Apps\Handler.exe"
         self.p.open.side_effect = [False, False, False, True]
-        self.act("launch", app="B站")
+        with patch.object(desktop.web, "resolve_public", return_value=["93.184.216.34"]) as dns:
+            self.act("launch", app="B站")
+            dns.assert_called_once_with("www.bilibili.com")
         self.assertEqual([call.args[0] for call in self.p.open.call_args_list],
                          ["protocol", "exe", "shortcut", "url"])
         for ask, opened in zip(self.ask.call_args_list, self.p.open.call_args_list):

@@ -7,7 +7,7 @@ import unicodedata
 from datetime import datetime, timezone
 
 from privacy import sensitive
-from storage import JsonFile, PROFILE, valid_text
+from storage import JsonFile, PROFILE, valid_text, decode_json
 import web
 
 MAX_ACTIONS = 10
@@ -137,7 +137,7 @@ def ollama_vision(image, width, height, target):
     data = {"model": VISION_MODEL, "stream": False, "format": "json", "prompt": prompt,
             "images": [base64.b64encode(image).decode("ascii")], "options": {"temperature": 0}}
     with core.local_request("POST", "/api/generate", json=data, timeout=(2, 30)) as response:
-        return json.loads(response.json()["response"])
+        return decode_json(response.json()["response"])
 
 
 class Desktop:
@@ -166,8 +166,11 @@ class Desktop:
         return True
 
     def run(self, op, args, approve, cancel):
+        dry_run = self.dry_run
+
         def stopped():
-            return self.stop.is_set() or cancel.is_set() or not self.enabled
+            return (self.stop.is_set() or cancel.is_set() or not self.enabled
+                    or self.dry_run != dry_run)
 
         def check():
             if stopped():
@@ -195,7 +198,7 @@ class Desktop:
                 label += "\nNever type passwords or secrets. Verify the editor and text."
             if op == "open_url":
                 label += "\n" + BROWSER_NOTICE
-            if self.dry_run:
+            if dry_run:
                 if op == "launch":
                     label += "\n" + json.dumps(APPS[args["app"]])
                 confirm("DRY RUN\n" + label)
@@ -272,6 +275,7 @@ class Desktop:
                     check()
                     if p.window(title, True) != window:
                         raise Denied("Window changed")
+                    check()
                     screen = p.capture(window)
                     x, y = vision_point(screen, args["target"], self.vision, stopped)
                     label += f"\nEditor pixel ({x}, {y})"

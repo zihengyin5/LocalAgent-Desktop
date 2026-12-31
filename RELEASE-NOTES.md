@@ -1,6 +1,6 @@
 # LocalAgent Desktop v0.5.0
 
-Local-first personal AI agent for Windows, powered by Ollama. Liquid-glass UI, long-term memory, hybrid embedding search, local knowledge base, task plans, skills, web tools, MCP and guarded desktop tools — all with per-action approval. Download `LocalAgent.exe` below and verify it against `SHA256SUMS.txt`.
+**Unpublished release draft.** The source targets local Ollama chat and optional tools. Review the [changelog](CHANGELOG.md) and [open acceptance checks](docs/remaining-and-risks.md) before packaging. This draft provides no executable or release checksum.
 
 ## Changes
 
@@ -27,16 +27,14 @@ Keep backups of `~/.localagent-desktop` private. Memory is enabled by default. H
 
 ## Unsigned Windows build (no code-signing certificate)
 
-LocalAgent.exe is a portable, unsigned PyInstaller build. Windows
+The Windows target is a portable, unsigned PyInstaller build. Windows
 SmartScreen may show "Windows protected your PC" / unknown publisher on
 first run. This is expected for unsigned builds and is not by itself a
 malware verdict, but only proceed if you downloaded from the official
 GitHub release and the SHA-256 in SHA256SUMS.txt matches
 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`. Do not bypass
-SmartScreen for copies from any other source. No administrator rights are
-required; uninstalling is closing the app and deleting the EXE (profile
-data in ~/.localagent-desktop and Ollama models remain until you delete
-them).
+SmartScreen for copies from any other source. To uninstall the client, close it and delete the EXE. The profile
+and Ollama models remain until removed separately.
 
 ## Known issues
 

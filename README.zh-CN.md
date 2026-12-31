@@ -2,8 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的计算工具。
-
+基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
 **v0.5.0 开发版源码，尚未发布。** 公开版本的功能和安全检查可能不同。请参阅[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
 
@@ -11,7 +10,7 @@
 
 - **玻璃主题** — Windows 上优先尝试原生 Acrylic，再尝试兼容效果。原生效果不可用时，应用会自行绘制背景。环境变量 `LOCALAGENT_GLASS` 默认为 `auto`，设为 `painted` 可强制绘制背景，设为 `off` 可使用纯色背景。
 - **按硬件推荐模型** — 显示 CPU 和内存占用，可读取时显示 NVIDIA 指标。推荐大小仅供参考。
-- **工具逐次授权** — 计算工具默认关闭，每次调用都要你批准。请只配置可信的 MCP 程序。
+- **工具逐次授权** — 工具默认关闭，每次调用都要你批准。请只配置可信的 MCP 程序。
 - **本地模型检查** — 应用拒绝已知云模型。下载、获批的联网工具和外部程序可能对外通信。
 - **三语界面** — English、简体中文、日本語。
 - **Windows 便携版** — 打包目标是未签名的单文件 EXE，Ollama 和模型需另行安装。
@@ -23,7 +22,11 @@
 - 进度按当前层显示。取消会断开下载请求，重试会重新请求同一模型。缓存和部分文件由 Ollama 管理。
 - 回复完成后显示 Markdown，支持 Python、JavaScript、JSON、Bash 围栏代码高亮。流式输出和超长回复保留纯文本，图片和链接不激活。
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+按 Ctrl+B 切换侧栏，Ctrl+L 聚焦输入框。「复制回答」复制最近一条助手回复的 Markdown 原文，包括代码块。选中文字后只复制所选内容。模型请求工具需先打开「工具」，联网和 MCP 还需各自开启。计划进度由你手动勾选。 显式选择 `painted` 或 `off` 可关闭过渡动画和输入区阴影。
+
+![离屏示例，消息和硬件数据均为模拟数据](docs-screenshot.png)
+
+[架构](docs/architecture.md) · [更新日志](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
 ## Windows x64 公开发行版
 
@@ -56,8 +59,8 @@ python main.py
 先运行测试。设置环境变量 LOCALAGENT_TEST_MODEL 为已安装的模型名即可启用真实对话测试。最后两条命令在 Windows x64 上运行。GitHub Actions 会在 Linux 和 Windows 测试，Windows 构建成功后上传未签名的 EXE。Ollama 和模型需要单独安装。
 
 ```sh
-python -m unittest -v
-python -m pip install "pyinstaller>=6.10,<7"
+python -m unittest discover -s . -p 'test_*.py'
+python -m pip install "pyinstaller==6.20.0"
 python build.py
 ```
 

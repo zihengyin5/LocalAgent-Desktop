@@ -755,7 +755,7 @@ class Window(QMainWindow):
         # Leave room for the longer low-memory warning and for a manually
         # reopened sidebar below the automatic collapse point.
         visible = not self.sidebar.isHidden()
-        compact = visible and self.width() < 980
+        compact = self.width() < 980
         self.content.layout().setContentsMargins(12 if visible else 0, 0, 0, 0)
         if compact != self.rings[0].isHidden():
             self.content.setStyleSheet(COMPACT_STYLE if compact else "")

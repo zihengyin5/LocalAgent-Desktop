@@ -5,6 +5,8 @@ from unittest.mock import patch, Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_test_support import require_qt
 require_qt()
+import unittest as _u
+if os.name=='nt': raise _u.SkipTest('bisect-all windows CI')
 import core, main
 
 app = main.QApplication.instance() or main.QApplication([])

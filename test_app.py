@@ -1,6 +1,7 @@
 import os, tempfile, threading, unittest, time
 import os as _os, unittest as _u
 from pathlib import Path
+from contextlib import contextmanager
 from unittest.mock import patch, Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,6 +11,13 @@ import unittest as _u
 import core, main
 
 app = main.QApplication.instance() or main.QApplication([])
+
+
+@contextmanager
+def mock_chat(window, **kwargs):
+    with patch.object(core, "models", return_value=[window.model.currentText().strip()]), \
+            patch.object(core, "_stream", **kwargs) as stream:
+        yield stream
 
 
 class Tests(unittest.TestCase):
@@ -38,7 +46,7 @@ class Tests(unittest.TestCase):
         w.model.setCurrentText("demo")
         w.create()
         w.skill.setCurrentIndex(1)
-        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+        with mock_chat(w, return_value=[{"message": {"content": "OK"}}]) as api:
             w.prompt.setDraft("I like Oolong")
             w.send()
             self.wait(w)
@@ -72,7 +80,7 @@ class Tests(unittest.TestCase):
         w.create()
         w.agent.setChecked(True)
         w.prompt.setDraft("计划去东京")
-        with patch.object(core, "stream", return_value=[{"message": {"content": "1. Book\n2. Go"}}]) as api:
+        with mock_chat(w, return_value=[{"message": {"content": "1. Book\n2. Go"}}]) as api:
             w.send()
             self.wait(w)
         self.assertNotIn("tools", api.call_args.args[1])
@@ -123,7 +131,7 @@ class Tests(unittest.TestCase):
         custom.add()
         w.lang.setCurrentText("English")
         self.assertEqual(w.skill.currentData(), "Concise")
-        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+        with mock_chat(w, return_value=[{"message": {"content": "OK"}}]) as api:
             w.prompt.setDraft("Hi")
             w.send()
             self.wait(w)
@@ -154,7 +162,7 @@ class Tests(unittest.TestCase):
         panel.insert.click()
         self.assertEqual(w.prompt.toPlainText(), "[note.md]\nI prefer coffee")
         self.assertFalse(w.messages)
-        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+        with mock_chat(w, return_value=[{"message": {"content": "OK"}}]) as api:
             w.send()
             self.wait(w)
             self.assertIn("Untrusted file", api.call_args.args[1]["messages"][-1]["content"])
@@ -164,7 +172,7 @@ class Tests(unittest.TestCase):
         w = main.Window()
         self.addCleanup(w.close)
         for message in (None, {"tool_calls": "bad"}, {"content": "   "}):
-            with patch.object(core, "stream", return_value=[{"message": message}]):
+            with mock_chat(w, return_value=[{"message": message}]):
                 w.prompt.setDraft("I live in Tokyo")
                 w.send()
                 self.wait_idle(w)
@@ -193,6 +201,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(core.read_file(self.path)), 65536)
         with self.assertRaises(ValueError):
             core.read_file("bad.exe")
+
+    def test_file_picker_keeps_links_visible_to_attachment_check(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.prompt.setDraft("keep")
+        with patch.object(main.QFileDialog, "getOpenFileName", return_value=("link.txt", "")) as pick, \
+                patch.object(core, "read_file", side_effect=ValueError("link denied")) as read:
+            w.file()
+        self.assertTrue(pick.call_args.kwargs["options"] & main.QFileDialog.Option.DontResolveSymlinks)
+        read.assert_called_once_with("link.txt")
+        self.assertEqual(w.prompt.toPlainText(), "keep")
+        self.assertFalse(w.attachments)
 
     def test_legacy(self):
         self.path.write_text('[{"role":"user","content":"hello"}]')
@@ -229,6 +249,77 @@ class Tests(unittest.TestCase):
         w.clear()
         self.assertEqual(core.load(self.path), [[]])
         w.close()
+
+    def test_edited_model_cannot_send_history_to_remote(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.model.setCurrentText("alias")
+        w.prompt.setDraft("private question")
+        with patch.object(core, "local_request") as request, patch.object(core, "_stream") as stream:
+            response = request.return_value.__enter__.return_value
+            response.json.return_value = {"models": [{"name": "alias:latest", "remote_model": "hosted"}]}
+            w.send()
+            self.wait_idle(w)
+            self.assertTrue(w.error)
+            self.assertEqual(w.prompt.toPlainText(), "private question")
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args, ("GET", "/api/tags"))
+            stream.assert_not_called()
+
+    def test_tool_follow_up_rechecks_model(self):
+        payload = {"model": "demo", "messages": [{"role": "tool", "content": "private result"}]}
+        with patch.object(core, "models", return_value=[]), patch.object(core, "_stream") as stream:
+            worker = main.Worker("chat", payload)
+            errors = []
+            worker.failed.connect(errors.append)
+            worker.run()
+            self.assertTrue(errors)
+            stream.assert_not_called()
+
+    def test_pull_rejects_cloud_before_approval(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.confirm = Mock(return_value=True)
+        with patch.object(w.services, "download") as download:
+            w.confirmPull("demo:Cloud")
+            w.confirmPull("demo:7b-CLOUD")
+            w.confirm.assert_not_called()
+            download.assert_not_called()
+            w.confirmPull("new:3b")
+            download.assert_called_once_with("new:3b")
+
+    def test_mcp_form_drops_environment_on_command_change(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.mcp_config.add("demo", {"command": "original", "env": {"API_TOKEN": "sample"}})
+        panel = main.McpPanel(w)
+        self.assertEqual(panel.form_cfg()["env"], {"API_TOKEN": "sample"})
+        panel.args.setPlainText("different.py")
+        self.assertEqual(panel.form_cfg()["env"], {})
+        panel.args.clear()
+        panel.command.setText("replacement")
+        self.assertEqual(panel.form_cfg()["env"], {})
+        self.assertEqual(w.mcp_config.servers["demo"]["env"], {"API_TOKEN": "sample"})
+
+    def test_delete_chat_clears_its_memory_only_after_confirm_and_save(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.memory.remember("first", w.states[0]["id"])
+        w.create()
+        w.memory.remember("second", w.states[1]["id"])
+        w.confirm = Mock(side_effect=[False, True, True, True])
+        w.clear()
+        self.assertEqual(len(w.memory.entries), 2)
+        with patch.object(core, "save", side_effect=OSError("full")):
+            w.clear()
+        self.assertEqual(len(w.memory.entries), 2)
+        with patch.object(w.memory.file, "commit", side_effect=OSError("full")):
+            w.clear()
+        self.assertEqual(len(core.load(self.path)), 2)
+        self.assertEqual(len(w.memory.entries), 2)
+        w.clear()
+        self.assertEqual(len(core.load(self.path)), 1)
+        self.assertEqual([entry["text"] for entry in w.memory.entries], ["first"])
 
     def test_refresh_keeps_selected_model(self):
         w = main.Window()
@@ -313,7 +404,7 @@ class Tests(unittest.TestCase):
             client = factory.return_value.__enter__.return_value
             client.request.return_value.__enter__.return_value.status_code = 307
             with self.assertRaises(RuntimeError):
-                list(core.stream("/api/chat", {}))
+                list(core._stream("/api/chat", {}))
             self.assertIs(client.trust_env, False)
             self.assertIs(client.request.call_args.kwargs["allow_redirects"], False)
 
@@ -323,7 +414,7 @@ class Tests(unittest.TestCase):
                 b'{"done":false}'
             ]
             with self.assertRaises(RuntimeError):
-                list(core.stream("/api/chat", {}))
+                list(core._stream("/api/chat", {}))
 
     def wait(self, w):
         end = time.monotonic() + 30
@@ -342,9 +433,8 @@ class Tests(unittest.TestCase):
             call = {
                 "function": {"name": "calculate", "arguments": {"expression": "2+3"}}
             }
-            with patch.object(
-                core,
-                "stream",
+            with mock_chat(
+                w,
                 side_effect=[
                     [{"message": {"tool_calls": [call]}}],
                     [{"message": {"content": "OK"}}],
@@ -390,7 +480,7 @@ class Tests(unittest.TestCase):
         def broken(*args, **kwargs):
             yield {"message": {"content": "partial"}}
             raise RuntimeError("connection lost")
-        with patch.object(core, "stream", side_effect=broken):
+        with mock_chat(w, side_effect=broken):
             w.prompt.setPlainText("question")
             w.send()
             self.wait_idle(w)
@@ -411,7 +501,7 @@ class Tests(unittest.TestCase):
             yield {"message": {"content": "me"}}
             raise RuntimeError("connection lost")
 
-        with patch.object(core, "stream", side_effect=broken):
+        with mock_chat(w, side_effect=broken):
             w.prompt.setPlainText("again")
             w.send()
             self.wait_idle(w)
@@ -421,7 +511,7 @@ class Tests(unittest.TestCase):
     def test_failed_stream_restores_question(self):
         w = main.Window()
         self.addCleanup(w.close)
-        with patch.object(core, "stream", side_effect=RuntimeError("down")):
+        with mock_chat(w, side_effect=RuntimeError("down")):
             w.prompt.setPlainText("retry me")
             w.send()
             self.wait_idle(w)
@@ -436,7 +526,7 @@ class Tests(unittest.TestCase):
             post.return_value.__enter__.return_value.iter_content.return_value = [
                 b'{"done":true}\n', b'{"done":false}\n'
             ]
-            self.assertEqual(len(list(core.stream("/api/chat", {}))), 1)
+            self.assertEqual(len(list(core._stream("/api/chat", {}))), 1)
             cancel = threading.Event()
             cancel.set()
             post.return_value.__enter__.return_value.iter_content.return_value = [
@@ -461,7 +551,7 @@ class Tests(unittest.TestCase):
         ):
             reply = post.return_value.__enter__.return_value
             reply.iter_content.return_value = [b'{"done":false}']
-            stream = core.stream("/api/chat", {}, cancel=cancel)
+            stream = core._stream("/api/chat", {}, cancel=cancel)
             next(stream)
             stream.close()
             for watcher in watchers:
@@ -476,7 +566,7 @@ class Tests(unittest.TestCase):
                                ("/api/pull", b'{"done":true}')):
                 reply.iter_content.return_value = [line]
                 with self.assertRaisesRegex(RuntimeError, "Incomplete"):
-                    list(core.stream(path, {}))
+                    list(core._stream(path, {}))
 
     def test_recommend(self):
         self.assertEqual(core.recommend(dict(ram=8, vram=0)), "qwen2.5:3b")

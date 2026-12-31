@@ -4,19 +4,21 @@ LocalAgent Desktop is a client; Ollama is the inference engine.  Instead of
 bundling a llama.cpp build (per-GPU binaries, GGUF management, a second
 update channel), first launch provisions the official Ollama:
 
-1. If the local API already answers, do nothing.
-2. If Ollama is installed but not running, start ``ollama serve``.
+1. Probe the local service and check installed models.
+2. If Ollama is installed but not running, verify its signature on Windows
+   and start ``ollama serve``.
 3. On Windows, if it is missing, download the official installer from
    ollama.com, verify its Authenticode signature is valid and issued to
    Ollama Inc., then install silently (per-user, no admin rights).
-4. If no model is installed, pull the default model.
+4. If no local chat model is installed, pull the default model.
 
-Every step is cancellable and reports ``(stage, percent)`` progress, where
-percent is -1 for indeterminate stages.  Nothing here runs without the
-user confirming the setup prompt in the UI first.
+Setup reports ``(stage, percent)`` progress where
+percent is -1 for indeterminate stages. Provisioning requires the
+user's confirmation. Cancellation is cooperative between blocking operations.
 """
 
-import json
+from contextlib import contextmanager
+import ctypes
 import os
 import pathlib
 import re
@@ -30,6 +32,7 @@ import urllib.parse
 import requests
 
 import core
+from storage import JsonFile, regular_file_info
 
 DEFAULT_MODEL = "qwen2.5:7b"
 INSTALLER_URL = "https://ollama.com/download/OllamaSetup.exe"
@@ -89,7 +92,8 @@ def find_ollama(env=None, which=None, platform=None):
 def is_online(timeout=2.5):
     try:
         with core.local_request("GET", "/api/version", timeout=timeout) as r:
-            return bool(r.json().get("version"))
+            version = r.json().get("version")
+            return isinstance(version, str) and bool(version.strip())
     except Exception:
         return False
 
@@ -109,23 +113,23 @@ def needs_setup(models_out=None):
     return "start" if find_ollama() else "install"
 
 
-def start_server(executable):
+def start_server(executable, cancel=None, on_verified=None):
     """Start ``ollama serve`` detached; it outlives this app, like the
     tray app would.  Returns the Popen handle."""
-    kwargs = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = (
+    if sys.platform == "win32":
+        flags = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0)
         )
-    else:
-        kwargs["start_new_session"] = True
+        return _launch_windows(executable, "ollama.exe", ["serve"], flags,
+                               cancel, on_verified, subprocess.Popen)
+    _check_cancel(cancel)
     return subprocess.Popen(
         [str(executable), "serve"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        **kwargs,
+        start_new_session=True,
     )
 
 
@@ -162,6 +166,7 @@ def download_installer(dest, progress=None, cancel=None, get=None):
             session.trust_env = False
             return download_installer(dest, progress, cancel, session.get)
     part = dest.with_suffix(dest.suffix + ".part")
+    created = False
     try:
         url = INSTALLER_URL
         for _ in range(6):
@@ -178,7 +183,8 @@ def download_installer(dest, progress=None, cancel=None, get=None):
                     raise BootstrapError(f"Unexpected installer response: {status}")
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
-                with part.open("wb") as f:
+                with part.open("xb") as f:
+                    created = True
                     for chunk in response.iter_content(1024 * 256):
                         _check_cancel(cancel)
                         if not chunk:
@@ -201,27 +207,44 @@ def download_installer(dest, progress=None, cancel=None, get=None):
         part.replace(dest)
         return dest
     except BaseException:
-        part.unlink(missing_ok=True)
+        if created:
+            part.unlink(missing_ok=True)
         raise
 
 
-def verify_signature(installer, run=None):
-    """Refuse to run an installer that is not validly signed by Ollama Inc.
-    (the same check Ollama's own install.ps1 performs)."""
+def _system_directory():
+    if os.name != "nt":
+        return pathlib.Path(r"C:\Windows\System32")  # For injected runners in tests.
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW(buf, len(buf))
+    if not 0 < length < len(buf):
+        raise BootstrapError("Cannot locate Windows system directory")
+    return pathlib.Path(buf.value)
+
+
+def verify_signature(executable, run=None):
+    """Require a valid Ollama Inc. Authenticode signature on installer or CLI."""
     run = subprocess.run if run is None else run
     script = (
-        "$s = Get-AuthenticodeSignature -LiteralPath $env:LOCALAGENT_INSTALLER;"
-        "Write-Output $s.Status;"
-        "Write-Output $s.SignerCertificate.Subject"
+        "$ErrorActionPreference = 'Stop';"
+        "$env:PSModulePath = $PSHOME + '\\Modules';"
+        "$s = Microsoft.PowerShell.Security\\Get-AuthenticodeSignature "
+        "-LiteralPath $env:LOCALAGENT_EXECUTABLE;"
+        "$s.Status.ToString(); $s.SignerCertificate.Subject"
     )
-    env = dict(os.environ, LOCALAGENT_INSTALLER=str(installer))
-    powershell = (
-        pathlib.Path(env.get("SystemRoot", r"C:\Windows"))
-        / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    )
+    system = _system_directory()
+    powershell = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    # Do not inherit CLR profiler hooks or user module search paths.
+    env = {key: os.environ[key] for key in ("TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+           if key in os.environ}
+    env.update(LOCALAGENT_EXECUTABLE=str(executable), SYSTEMROOT=str(system.parent),
+               WINDIR=str(system.parent), PATH=str(system),
+               PSMODULEPATH=str(powershell.parent / "Modules"))
     try:
         result = run(
             [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+            executable=str(powershell),
+            cwd=str(powershell.parent),
             capture_output=True,
             text=True,
             timeout=120,
@@ -229,24 +252,68 @@ def verify_signature(installer, run=None):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BootstrapError(f"Could not verify installer signature: {exc}")
+        raise BootstrapError(f"Could not verify executable signature: {exc}")
     lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
-    if result.returncode != 0 or len(lines) < 2 or lines[0] != "Valid":
-        raise BootstrapError("Installer signature is not valid; refusing to run it")
-    if not re.search(r"(?:^|, )O=Ollama Inc\.(?:,|$)", lines[1], re.I):
-        raise BootstrapError(f"Installer signer is not Ollama Inc.: {lines[1]}")
+    if result.returncode != 0 or len(lines) != 2 or lines[0] != "Valid":
+        raise BootstrapError("Invalid executable signature")
+    # Ignore commas inside quoted DN values, which can resemble another attribute.
+    subject = re.sub(r'"[^"]*"', '""', lines[1])
+    organizations = re.findall(r"(?:^|, )O=([^,]*)", subject, re.I | re.ASCII)
+    if len(organizations) != 1 or organizations[0].lower() != "ollama inc.":
+        raise BootstrapError(f"Executable signer is not Ollama Inc.: {lines[1]}")
 
 
-def install_windows(installer, cancel=None, popen=None):
+@contextmanager
+def _hold_executable(path):
+    """Share only reads until CreateProcess has opened the verified file."""
+    if os.name != "nt":
+        yield
+        return
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    create.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    handle = create(str(path), 0x80000000, 1, None, 3, 0x00200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _launch_windows(path, filename, args, flags, cancel, on_verified, popen):
     _check_cancel(cancel)
+    path = pathlib.Path(path)
+    if (not path.is_absolute() or path.name.lower() != filename.lower()
+            or path.drive.startswith("\\\\") or ".." in path.parts):
+        raise BootstrapError("Unexpected Ollama executable path")
+    try:
+        before = regular_file_info(path)
+        with _hold_executable(path):
+            verify_signature(path)
+            _check_cancel(cancel)
+            if on_verified:
+                on_verified()
+            after = regular_file_info(path)
+            if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_size != after.st_size):
+                raise BootstrapError("Ollama executable changed during verification")
+            _check_cancel(cancel)
+            return popen([str(path), *args], executable=str(path), cwd=str(path.parent),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags)
+    except (OSError, ValueError) as exc:
+        raise BootstrapError(f"Cannot verify or launch Ollama: {exc}") from exc
+
+
+def install_windows(installer, cancel=None, popen=None, on_verified=None):
     popen = subprocess.Popen if popen is None else popen
-    proc = popen(
-        [str(installer), *SILENT_INSTALL_ARGS],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    proc = _launch_windows(installer, "OllamaSetup.exe", SILENT_INSTALL_ARGS,
+                           getattr(subprocess, "CREATE_NO_WINDOW", 0), cancel, on_verified, popen)
     deadline = time.monotonic() + 1800
     while proc.poll() is None:
         if cancel is not None and cancel.is_set():
@@ -268,6 +335,8 @@ def install_windows(installer, cancel=None, popen=None):
 
 def pull_model(model=DEFAULT_MODEL, progress=None, cancel=None):
     """Pull via the local API, reusing core.stream's cancellation."""
+    if core.cloud_model(model):
+        raise BootstrapError("Cloud models are not supported")
     for event in core.stream(
         "/api/pull",
         {"model": model, "stream": True},
@@ -279,7 +348,7 @@ def pull_model(model=DEFAULT_MODEL, progress=None, cancel=None):
             progress("pull", percent, status)
 
 
-def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
+def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL, expected_executable=None):
     """Provision engine + default model.  Returns the model name ready to
     use (an already-installed model is kept as-is)."""
 
@@ -293,6 +362,8 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
     report("check")
     if not is_online():
         executable = find_ollama()
+        if expected_executable is not None and executable != expected_executable:
+            raise BootstrapError("Ollama path changed since approval. Retry setup.")
         if executable is None:
             if sys.platform != "win32":
                 raise BootstrapError(
@@ -308,18 +379,19 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
                 )
                 _check_cancel(cancel)
                 report("verify")
-                verify_signature(installer)
-                _check_cancel(cancel)
-                report("install")
-                install_windows(installer, cancel=cancel)
+                install_windows(installer, cancel=cancel, on_verified=lambda: report("install"))
             _check_cancel(cancel)
             executable = find_ollama()
             if executable is None and not is_online():
                 raise BootstrapError("Ollama installed but ollama.exe not found")
         _check_cancel(cancel)
         if executable and not is_online():
-            report("start")
-            start_server(executable)
+            if sys.platform == "win32":
+                report("verify", detail=str(executable))
+                start_server(executable, cancel, lambda: report("start", detail=str(executable)))
+            else:
+                report("start", detail=str(executable))
+                start_server(executable, cancel)
             if not wait_online(cancel=cancel):
                 raise BootstrapError("Ollama did not start in time")
     _check_cancel(cancel)
@@ -342,17 +414,17 @@ def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL):
 # --- first-run marker -------------------------------------------------------
 
 
+def _marker(path):
+    return JsonFile(path, {}, lambda data: isinstance(data, dict)
+                    and all(type(data.get(key, False)) is bool
+                            for key in ("setup_done", "setup_declined")))
+
+
 def load_marker(path):
-    try:
-        data = json.loads(pathlib.Path(path).read_text(encoding="utf8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
+    return _marker(path).data
 
 
 def save_marker(path, **values):
-    path = pathlib.Path(path)
-    data = load_marker(path)
-    data.update(values)
-    core.write_json(path, data)
-    return data
+    marker = _marker(path)
+    marker.commit({**marker.data, **values})
+    return marker.data

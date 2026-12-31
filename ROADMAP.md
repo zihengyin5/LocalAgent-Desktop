@@ -19,7 +19,9 @@ Local Ollama chat, conversation history, manual text attachments, calculator app
 
 These candidates have no scheduled release dates. Priorities depend on reproducible issues and maintainer review.
 
-## In development · local agent
+## In development · v0.5.0
+
+See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions.
 
 - Local memory, rolling user excerpts, folder search, reusable skills and per-chat checklists. Optional hybrid retrieval uses a bounded local cache and falls back to TF-IDF.
 - Approved public HTTPS search/fetch and trusted stdio MCP servers. Four tool rounds per turn. Planning stays manual.

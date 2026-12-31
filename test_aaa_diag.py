@@ -28,4 +28,5 @@ unittest.TextTestResult.addError = addError
 
 class DiagTests(unittest.TestCase):
     def test_diag_installed(self):
-        self.assertTrue(True)
+        self.assertIs(unittest.TextTestResult.addFailure, addFailure)
+        self.assertIs(unittest.TextTestResult.addError, addError)

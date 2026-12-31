@@ -1,7 +1,7 @@
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from qt_test_support import require_qt
+from qt_test_support import isolate_profile, require_qt
 require_qt()
 import threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +18,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
+        if self.path == "/api/tags":
+            self.wfile.write(b'{"models":[{"name":"demo:latest"},'
+                             b'{"name":"alias:latest","remote_model":"hosted"}]}')
+            return
         self.wfile.write(getattr(self.server, "version_body", b'{"version":"1.0"}'))
 
     def do_POST(self):
@@ -41,6 +45,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class NetworkTests(unittest.TestCase):
     def setUp(self):
+        isolate_profile(self, main)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.release = threading.Event()
         self.server.streaming = threading.Event()
@@ -77,16 +82,23 @@ class NetworkTests(unittest.TestCase):
         self.w.services.probe()
         self.until(lambda: self.w.connected is False)
 
+    def test_oversized_probe_is_offline(self):
+        self.server.version_body = b'{"version":"1"}' + b" " * 70000
+        self.w.services.probe()
+        self.until(lambda: self.w.services.probing is None)
+        self.assertIs(self.w.connected, False)
+
     def test_stalled_stream_times_out_even_without_cancel_handle(self):
         self.server.mode = "wait"
         started = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, "timed out"):
-            list(core.stream("/api/chat", {}, deadline=0.4))
+            list(core.stream("/api/chat", {"model": "demo"}, deadline=0.4))
         self.assertLess(time.monotonic() - started, 3)
         self.assertFalse(self.server.timed_out)
 
     def test_cancel_retry(self):
         self.server.mode = "wait"
+        self.w.model.setCurrentText("demo")
         self.w.pull()
         self.until(lambda: self.w.transfer.value() == 25)
         self.w.cancel.click()
@@ -96,6 +108,15 @@ class NetworkTests(unittest.TestCase):
         self.w.retry.click()
         self.until(lambda: self.w.services.pull is None)
         self.assertEqual(self.w.status.text(), self.w.extra[8])
+        self.assertTrue(self.w.model.isEnabled())
+
+    def test_pull_success_requires_local_metadata_before_selection(self):
+        self.server.mode = "ok"
+        self.w.model.setCurrentText("alias")
+        self.w.pull()
+        self.until(lambda: self.w.services.pull is None)
+        self.assertEqual(self.w.status.text(), self.w.words["local_model"])
+        self.assertEqual(self.w.model.findText("alias"), -1)
         self.assertTrue(self.w.model.isEnabled())
 
     def test_recover(self):
@@ -122,6 +143,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_stop_interrupts_stalled_stream_before_server_closes(self):
         self.server.mode = "wait"
+        self.w.model.setCurrentText("demo")
         self.w.save = Mock(return_value=True)
         self.w.prompt.setPlainText("question")
         self.w.send()
@@ -134,6 +156,14 @@ class NetworkTests(unittest.TestCase):
 
 
 class DesktopTests(unittest.TestCase):
+    def test_cloud_pull_never_posts(self):
+        services = main.Services(None)
+        with patch.object(services.net, "post") as post:
+            services.download("demo:cloud")
+            services.download("demo:7b-cloud")
+            post.assert_not_called()
+        self.assertIsNone(services.pull)
+
     def test_oversized_complete_pull_record_is_rejected(self):
         services = main.Services(None)
         with patch.object(services.net, "post", return_value=Mock()) as post:

@@ -9,21 +9,97 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 
+from privacy import sensitive
 from storage import JsonFile
+from version import __version__
 
 PROTOCOL = "2024-11-05"
 MAX_LINE = 1024 * 1024
 MAX_RESULT = 12000
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+BLOCKED_ENV = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SHELL", "BASH_ENV", "ENV",
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
+    "IFS", "CDPATH", "GCONV_PATH", "LOCPATH", "LIBPATH", "SHLIB_PATH", "PSMODULEPATH",
+    "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED", "BUN_OPTIONS", "DENO_DIR", "OPENSSL_CONF",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "RUBYGEMS_GEMDEPS",
+    "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_HOME", "CLASSPATH",
+    "RUBYOPT", "RUBYLIB", "GEM_PATH", "GEM_HOME", "PERL5OPT", "PERL5LIB", "PERLLIB",
+    "PHPRC", "PHP_INI_SCAN_DIR", "DOTNET_STARTUP_HOOKS", "DOTNET_ADDITIONAL_DEPS",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "__PYVENV_LAUNCHER__",
+    "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_EDITOR", "GIT_PAGER",
+    "GIT_SEQUENCE_EDITOR", "GIT_TEMPLATE_DIR",
+}
+BLOCKED_PREFIXES = ("LD_", "DYLD_", "PYTHON", "COR_", "CORECLR_", "NPM_CONFIG_", "GIT_CONFIG")
+INTERPRETER = re.compile(r"(pythonw?|pypy|py|node(?:js)?|deno|bun|ruby|perl|php|pwsh|powershell)"
+                         r"(?:\d+(?:\.\d+)*[tw]?)?", re.I)
+PYTHON = {"python", "pythonw", "pypy", "py"}
+BLOCKED_PROGRAMS = {
+    "cmd", "powershell", "powershell_ise", "pwsh", "sh", "bash", "dash", "zsh",
+    "ksh", "fish", "csh", "tcsh", "regedit", "wscript", "cscript", "mshta", "env",
+}
+SECRET_ARG = re.compile(r"token|key|secret|password|passwd|bearer|authorization|credential", re.I)
+SECRET_FLAG = re.compile(r"-{1,2}[\w.-]*(?:token|key|secret|password|passwd|bearer|auth(?:orization)?|credentials?)", re.I)
 
 
 class McpError(ValueError):
     pass
+
+
+def _runtime(command):
+    match = INTERPRETER.fullmatch(command.name) or INTERPRETER.fullmatch(command.stem)
+    return match[1].lower() if match else ""
+
+
+def _python_target(args):
+    """Identify the script or module before interpreting server-specific flags."""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return index + 1, False
+        if not arg.startswith("-") or arg == "-":
+            return index, False
+        # Clustered switches such as -IX consume the next argument too.
+        option = re.match(r"^-[bBdEhiIOPqRsStuUvVx]*([cmWX])", arg)
+        if option:
+            if option[1] == "c":
+                raise McpError("Inline interpreter code is not allowed. Use a script file.")
+            separate = option.end() == len(arg)
+            if option[1] == "m":
+                return (index + 1 if separate else index), True
+            index += 2 if separate else 1
+        else:
+            index += 2 if arg == "--check-hash-based-pycs" else 1
+    return index, False
+
+
+def _validate_interpreter(command, args):
+    runtime = _runtime(command)
+    if runtime in PYTHON:
+        _python_target(args)
+        return
+    if not runtime:
+        return
+    for arg in args:
+        option = arg.casefold()
+        if (option.partition("=")[0] in ("--eval", "--print", "--command", "-command",
+                                         "-encodedcommand", "--execute", "--run")
+                or option.startswith(("-c", "-e"))
+                or (runtime in ("deno", "bun") and option == "eval")
+                or (runtime in ("node", "nodejs", "bun") and option.startswith("-p"))
+                or (runtime == "php" and arg.startswith(("-r", "-R", "-B", "-E")))
+                or (runtime in ("perl", "ruby", "node", "nodejs") and re.match(r"^-[anplw]+[eE]", arg))):
+            raise McpError("Inline interpreter code is not allowed. Use a script file.")
 
 
 def validate_server(name, cfg):
@@ -38,7 +114,8 @@ def validate_server(name, cfg):
         raise McpError("Invalid enabled flag")
     path = pathlib.Path(command.strip())
     if (path.suffix.lower() in (".cmd", ".bat", ".ps1", ".vbs", ".com")
-            or path.stem.lower() in ("cmd", "powershell", "pwsh", "sh", "bash", "zsh", "regedit")
+            or path.stem.lower() in BLOCKED_PROGRAMS
+            or path.drive.startswith("\\\\") or (path.drive and not path.is_absolute())
             or (not path.is_absolute() and ("/" in command or "\\" in command))
             or "\0" in command):
         raise McpError("Use a direct executable name or absolute path")
@@ -48,13 +125,17 @@ def validate_server(name, cfg):
     if (not isinstance(args, list) or len(args) > 32
             or not all(isinstance(a, str) and "\0" not in a and len(a) <= 1000 for a in args)):
         raise McpError("Invalid args")
+    _validate_interpreter(path, args)
     env = cfg.get("env", {})
     if (not isinstance(env, dict) or len(env) > 32
-            or not all(ENV_RE.fullmatch(k) and isinstance(v, str) and "\0" not in v and len(v) <= 2000
+            or not all(isinstance(k, str) and len(k) <= 128 and ENV_RE.fullmatch(k)
+                       and k.upper() not in BLOCKED_ENV and not k.upper().startswith(BLOCKED_PREFIXES)
+                       and isinstance(v, str) and "\0" not in v and len(v) <= 2000
                        for k, v in env.items())):
         raise McpError("Invalid env")
     cwd = cfg.get("cwd", "")
-    if not isinstance(cwd, str) or len(cwd) > 500 or "\0" in cwd:
+    if (not isinstance(cwd, str) or len(cwd) > 500 or "\0" in cwd
+            or pathlib.Path(cwd).drive.startswith("\\\\")):
         raise McpError("Invalid cwd")
     try:
         json.dumps(cfg, ensure_ascii=False).encode("utf8")
@@ -98,16 +179,108 @@ class McpConfig:
         if name in self.servers:
             self.add(name, dict(self.servers[name], enabled=bool(enabled)))
 
-    def review(self):
-        return "\n\n".join(startup_text(n, cfg) for n, cfg in self.enabled_servers().items())
-
     def enabled_servers(self):
         return {n: c for n, c in self.servers.items() if c["enabled"]}
 
 
-def startup_text(name, cfg):
-    return name + "\n" + json.dumps({"command": cfg["command"], "args": cfg.get("args", []),
-                                    "cwd": cfg.get("cwd", ""), "environment keys": list(cfg.get("env", {}))})
+def _resolve_command(command):
+    path = pathlib.Path(command)
+    if not path.is_absolute():
+        suffix = ".exe" if os.name == "nt" and not command.lower().endswith(".exe") else ""
+        found = shutil.which(command + suffix)
+        if not found:
+            raise McpError("Command not found: " + command)
+        path = pathlib.Path(found)
+        if not path.is_absolute() or path.parent == pathlib.Path.cwd():
+            raise McpError("Use an absolute executable path")
+    path = path.resolve(strict=True)
+    if not path.is_file() or (os.name == "nt" and path.suffix.lower() != ".exe"):
+        raise McpError("Use a direct executable")
+    return str(path)
+
+
+def _masked_args(args):
+    shown = []
+    hide_next = False
+    for arg in args:
+        key, sep, _ = arg.partition("=")
+        flag = SECRET_FLAG.fullmatch(key)
+        if hide_next:
+            shown.append("[redacted]")
+        elif flag:
+            shown.append(key + "=[redacted]" if sep else key)
+        elif SECRET_ARG.search(arg) or sensitive(arg):
+            shown.append("[redacted]")
+        else:
+            shown.append(arg)
+        hide_next = bool((flag and not sep) or re.search(
+            r"(?:^|[\s:._-])(?:token|key|secret|password|passwd|bearer|authorization)[:=]?\s*$",
+            arg, re.I))
+    return shown
+
+
+@dataclass(frozen=True, repr=False)
+class _Launch:
+    command: str
+    args: tuple
+    cwd: str
+    env: tuple
+    file_id: tuple
+    directory_id: tuple
+    script: tuple | None
+
+    def describe(self, name):
+        details = {
+            "command": self.command, "args": _masked_args(self.args),
+            "cwd": self.cwd, "environment keys": [key for key, _ in self.env],
+        }
+        if self.script:
+            details["script"] = self.script[0]
+        return name + "\n" + json.dumps(details)
+
+
+def _file_id(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _script_details(command, args, cwd):
+    runtime = _runtime(pathlib.Path(command))
+    if runtime in PYTHON:
+        index, module = _python_target(args)
+        if index >= len(args) or args[index] in ("", "-"):
+            raise McpError("Specify a Python script or module")
+    elif runtime and args and not args[0].startswith("-") and runtime not in ("deno", "bun"):
+        index, module = 0, False
+    else:
+        return None
+    target = args[index]
+    if _masked_args(args)[index] != target or target == "[redacted]":
+        raise McpError("Cannot approve a masked interpreter target")
+    if module:
+        return None
+    if pathlib.Path(target).drive.startswith("\\\\"):
+        raise McpError("Use a local script file")
+    script = (cwd / target).resolve(strict=True)
+    if not script.is_file():
+        raise McpError("Use a script file")
+    return str(script), _file_id(script)
+
+
+def _launch_details(name, cfg):
+    try:
+        command = _resolve_command(cfg["command"])
+        cwd = pathlib.Path(cfg["cwd"] or ".").resolve(strict=True)
+        if not cwd.is_dir():
+            raise McpError("Working directory not found")
+        validate_server(name, {**cfg, "command": command, "cwd": str(cwd)})
+        exe = _file_id(pathlib.Path(command))
+        folder = cwd.stat()
+        script = _script_details(command, cfg["args"], cwd)
+    except (OSError, RuntimeError) as exc:
+        raise McpError("Cannot resolve server: " + str(exc)) from exc
+    return _Launch(command, tuple(cfg["args"]), str(cwd), tuple(cfg["env"].items()),
+                   exe, (folder.st_dev, folder.st_ino), script)
 
 
 def _minimal_env(extra):
@@ -124,6 +297,7 @@ class McpClient:
     def __init__(self, name, cfg, timeout=30):
         self.name = name
         self.cfg = validate_server(name, cfg)
+        self._reviewed = None
         self.timeout = timeout
         self.proc = None
         self._id = 0
@@ -131,33 +305,30 @@ class McpClient:
         self.tools = []
         self.server_info = {}
 
+    def review(self):
+        self._reviewed = None
+        self._reviewed = _launch_details(self.name, self.cfg)
+        return self._reviewed.describe(self.name)
+
     def start(self, cancel=None):
         if cancel and cancel.is_set():
             raise McpError("Cancelled")
         self.cancel = cancel
         if self.proc is not None:
             return
-        command = self.cfg["command"]
-        resolved = command if pathlib.Path(command).is_absolute() else shutil.which(
-            command + (".exe" if os.name == "nt" and not command.lower().endswith(".exe") else ""))
-        if resolved:
-            resolved = pathlib.Path(resolved)
-            if (not resolved.is_absolute() or (os.name == "nt" and resolved.suffix.lower() != ".exe")
-                    or (not pathlib.Path(command).is_absolute() and resolved.parent == pathlib.Path.cwd())):
-                raise McpError("Use an absolute executable path")
-            resolved = str(resolved.resolve(strict=True))
-            validate_server(self.name, {**self.cfg, "command": resolved})
-        if not resolved or not pathlib.Path(resolved).is_file():
-            raise McpError("Command not found: " + command)
-        cwd = self.cfg["cwd"] or None
-        if cwd and not pathlib.Path(cwd).is_dir():
-            raise McpError("Working directory not found")
+        launch, self._reviewed = self._reviewed, None
+        if launch is None or launch != _launch_details(self.name, self.cfg):
+            raise McpError("Server requires a new startup review")
+        if cancel and cancel.is_set():
+            raise McpError("Cancelled")
         try:
             self.proc = subprocess.Popen(
-                [resolved, *self.cfg["args"]],
+                [launch.command, *launch.args], executable=launch.command,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, cwd=cwd, env=_minimal_env(self.cfg["env"]),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                stderr=subprocess.DEVNULL, cwd=launch.cwd, env=_minimal_env(dict(launch.env)),
+                start_new_session=os.name == "posix",
+                creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                               | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)),
             )
         except OSError as exc:
             raise McpError("Could not start server: " + str(exc))
@@ -165,7 +336,7 @@ class McpClient:
             result = self._request("initialize", {
                 "protocolVersion": PROTOCOL,
                 "capabilities": {},
-                "clientInfo": {"name": "LocalAgent Desktop", "version": "0.5.0"},
+                "clientInfo": {"name": "LocalAgent Desktop", "version": __version__},
             })
             if result.get("protocolVersion") != PROTOCOL:
                 raise McpError("Unsupported protocol version")
@@ -200,9 +371,11 @@ class McpClient:
                 if "id" not in payload:
                     box.append({})
                     return
+                remaining = 4 * MAX_LINE
                 for _ in range(256):
                     raw = proc.stdout.readline(MAX_LINE + 1)
-                    if not raw or len(raw) > MAX_LINE:
+                    remaining -= len(raw)
+                    if not raw or len(raw) > MAX_LINE or remaining < 0:
                         return
                     msg = json.loads(raw)
                     if not isinstance(msg, dict) or msg.get("id") != payload["id"]:
@@ -241,10 +414,12 @@ class McpClient:
                 if (isinstance(tool, dict) and isinstance(tool.get("name"), str)
                         and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", tool["name"])):
                     tools.append(tool)
+                    if len(tools) == 128:
+                        return tools
             cursor = result.get("nextCursor")
             if not cursor:
                 break
-        return tools[:128]
+        return tools
 
     def call(self, tool, arguments, cancel=None):
         self.cancel = cancel
@@ -256,19 +431,23 @@ class McpClient:
             raise McpError("Tool arguments must be an object")
         result = self._request("tools/call",
                                {"name": tool, "arguments": arguments})
-        return format_result(result)
+        secrets = set(self.cfg["env"].values())
+        args = self.cfg["args"]
+        for arg, shown in zip(args, _masked_args(args)):
+            if arg != shown:
+                secrets.add(arg)
+                key, _, value = arg.partition("=")
+                if SECRET_ARG.search(key) or SECRET_FLAG.fullmatch(key):
+                    secrets.add(value)
+        return format_result(result, secrets)
 
     def close(self):
         proc, self.proc = self.proc, None
         if proc is None:
             return
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
 
         def reap():
+            _kill_tree(proc)
             proc.wait()
             for pipe in (proc.stdin, proc.stdout):
                 try:
@@ -282,7 +461,28 @@ class McpClient:
         thread.join(0.1)
 
 
-def format_result(result):
+def _kill_tree(proc):
+    try:
+        if os.name == "posix":
+            # The group can outlive its leader, especially if a child holds stdout.
+            os.killpg(proc.pid, signal.SIGKILL)
+        elif os.name == "nt":
+            taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                                    "System32", "taskkill.exe")
+            subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=2,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def format_result(result, secrets=()):
     parts = []
     content = result.get("content", []) if isinstance(result, dict) else []
     for item in content if isinstance(content, list) else []:
@@ -301,10 +501,16 @@ def format_result(result):
             parts.append("[%s content omitted]" % kind)
     if not parts and isinstance(result, dict) and "structuredContent" in result:
         parts.append(json.dumps(result["structuredContent"], ensure_ascii=False))
-    text = "\n".join(parts).strip() or "(empty result)"
+    text = "\n".join(parts)
+    # Match before stripping or truncating. NUL cannot occur in launch values
+    # and prevents short values from expanding earlier replacement markers.
+    for value in sorted(secrets, key=len, reverse=True):
+        if value:
+            text = text.replace(value, "\0")
+    text = text.strip() or "(empty result)"
     if isinstance(result, dict) and result.get("isError"):
         text = "Tool error: " + text
-    return text[:MAX_RESULT]
+    return text[:MAX_RESULT].replace("\0", "[redacted]")[:MAX_RESULT]
 
 
 def tool_name(server, tool):
@@ -339,17 +545,30 @@ class McpManager:
         self.errors = {}
         self._map = {}
 
-    def refresh(self, cancel=None):
-        self.close()
+    def review(self):
+        """Return only clients whose complete startup details can be shown."""
         self.errors = {}
-        self._map = {}
-        specs = []
+        clients, descriptions = [], []
         for name, cfg in self.config.enabled_servers().items():
+            try:
+                client = McpClient(name, cfg)
+                descriptions.append(client.review())
+                clients.append(client)
+            except (OSError, ValueError) as exc:
+                self.errors[name] = str(exc)
+        return clients, "\n\n".join(descriptions)
+
+    def refresh(self, reviewed, cancel=None):
+        self.close()
+        specs = []
+        for client in reviewed:
             if cancel and cancel.is_set():
                 self.close()
                 return []
-            client = McpClient(name, cfg)
+            name = client.name
             try:
+                if self.config.enabled_servers().get(name) != client.cfg:
+                    raise McpError("Server configuration changed")
                 client.start(cancel)
             except (ValueError, OSError, RecursionError) as exc:
                 self.errors[name] = str(exc)
@@ -381,11 +600,7 @@ class McpManager:
         client = self.clients[server]
         if self.config.enabled_servers().get(server) != client.cfg:
             raise McpError("Server configuration changed")
-        text = client.call(tool, arguments, cancel)
-        for value in sorted(client.cfg["env"].values(), key=len, reverse=True):
-            if value:
-                text = text.replace(value, "[redacted]")[:MAX_RESULT]
-        return text
+        return client.call(tool, arguments, cancel)
 
     def describe(self, name, arguments):
         server, tool = self._map[name]

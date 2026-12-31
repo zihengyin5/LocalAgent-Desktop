@@ -1,13 +1,15 @@
 from contextlib import contextmanager
 import json, math, threading, time
-import ast, operator, pathlib, platform, subprocess
+import ast, operator, pathlib, platform, stat, subprocess
 import psutil, requests
 import os, shutil, queue, socket
 from uuid import uuid4
-from storage import write_json
+from storage import decode_json, read_json, regular_file_info, valid_text, write_json
 import tools
 
 BASE = "http://127.0.0.1:11434"
+MAX_REPLY = 4 * 1024 * 1024
+_readers = threading.BoundedSemaphore(4)
 
 
 def hardware(sample_gpu=True):
@@ -69,33 +71,90 @@ def recommend(h):
     return "qwen2.5:0.5b"
 
 
+class _JsonReply:
+    def __init__(self, response):
+        self.response = response
+
+    def json(self):
+        body = bytearray()
+        for chunk in self.response.iter_content(chunk_size=65536):
+            if len(body) + len(chunk) > MAX_REPLY:
+                raise ValueError("Oversized Ollama response")
+            body.extend(chunk)
+        return decode_json(body)
+
+
 @contextmanager
 def local_request(method, endpoint, **kwargs):
     # Keep messages and file excerpts on loopback even with a system proxy.
     with requests.Session() as client:
         client.trust_env = False
+        streaming = kwargs.pop("stream", False)
         with client.request(
-            method, BASE + endpoint, allow_redirects=False, **kwargs
+            method, BASE + endpoint, allow_redirects=False, stream=True, **kwargs
         ) as response:
             response.raise_for_status()
             if not 200 <= response.status_code < 300:
                 raise RuntimeError("Unexpected Ollama response")
-            yield response
+            yield response if streaming else _JsonReply(response)
+
+
+def cloud_model(name):
+    tag = name.strip().casefold().removesuffix(":latest")
+    return tag.endswith((":cloud", "-cloud"))
+
+
+def model_tag(name):
+    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+
+def _model_key(name):
+    # Expand aliases only for rejecting conflicts. A positive match still
+    # requires the installed spelling, apart from the implicit latest tag.
+    tag = model_tag(name).casefold().removeprefix("registry.ollama.ai/")
+    return tag.removeprefix("library/") if tag.count("/") == 1 else tag
 
 
 def models():
     with local_request("GET", "/api/tags", timeout=5) as r:
-        data = r.json()
-        entries = data.get("models") if isinstance(data, dict) else None
-        if not isinstance(entries, list):
-            raise ValueError("Invalid model list")
-        names = []
-        for entry in entries:
-            name = entry.get("name") if isinstance(entry, dict) else None
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError("Invalid model name")
+        return local_model_names(r.json())
+
+
+def local_model_names(data):
+    entries = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("Invalid model list")
+    names, remote = [], set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid model entry")
+        name = entry.get("name")
+        alias = entry.get("model", name)
+        if not all(valid_text(n, 512) and n == n.strip() and n.isprintable()
+                   for n in (name, alias)):
+            raise ValueError("Invalid model name")
+        if not all(isinstance(entry.get(k, ""), str) for k in ("remote_host", "remote_model")):
+            raise ValueError("Invalid remote model metadata")
+        if (entry.get("remote_host") or entry.get("remote_model")
+                or cloud_model(name) or cloud_model(alias)):
+            remote.update((_model_key(name), _model_key(alias)))
+        elif _model_key(name) != _model_key(alias):
+            raise ValueError("Inconsistent model names")
+        else:
             names.append(name)
-        return names
+    return [name for name in names if _model_key(name) not in remote]
+
+
+class LocalModelError(ValueError):
+    pass
+
+
+def require_local_model(name, installed=None):
+    if isinstance(name, str) and name.strip() and not cloud_model(name):
+        names = models() if installed is None else installed
+        if model_tag(name) in {model_tag(n) for n in names}:
+            return
+    raise LocalModelError("Local model unavailable. Choose an installed local model.")
 
 
 class StreamCancelled(Exception):
@@ -105,7 +164,10 @@ class StreamCancelled(Exception):
 def records(response, stopped):
     """Bound incomplete NDJSON records before they can grow without limit."""
     pending = bytearray()
-    for part in response.iter_content(chunk_size=1):
+    # Chunked HTTP delivers partial chunks promptly. Other servers may wait
+    # for the entire requested size, delaying the first token indefinitely.
+    chunked = response.headers.get("Transfer-Encoding", "").lower() == "chunked"
+    for part in response.iter_content(chunk_size=4096 if chunked else 1):
         if stopped.is_set():
             return
         for piece in part.splitlines(keepends=True):
@@ -120,6 +182,21 @@ def records(response, stopped):
 
 
 def stream(endpoint, payload, cancel=None, deadline=600):
+    if cancel is not None and cancel.is_set():
+        raise StreamCancelled
+    # Check the exact model sent, including direct callers and tool follow-ups.
+    payload = dict(payload)
+    if endpoint == "/api/chat":
+        require_local_model(payload.get("model"))
+    elif endpoint == "/api/pull":
+        if cloud_model(payload["model"]):
+            raise LocalModelError("Cloud models are not supported")
+    else:
+        raise ValueError("Unsupported streaming endpoint")
+    yield from _stream(endpoint, payload, cancel, deadline)
+
+
+def _stream(endpoint, payload, cancel=None, deadline=600):
     if cancel is not None and cancel.is_set():
         raise StreamCancelled
     expires = time.monotonic() + deadline
@@ -147,9 +224,18 @@ def stream(endpoint, payload, cancel=None, deadline=600):
             publish(None)
         except Exception as exc:
             publish(exc)
+        finally:
+            _readers.release()
 
     thread = threading.Thread(target=reader, daemon=True)
-    thread.start()
+    # Cancel can return before a stalled connection delivers its headers.
+    if not _readers.acquire(blocking=False):
+        raise RuntimeError("Previous Ollama requests are still closing. Retry shortly.")
+    try:
+        thread.start()
+    except RuntimeError:
+        _readers.release()
+        raise
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -233,9 +319,14 @@ def read_file(path):
     p = pathlib.Path(path)
     if p.suffix.lower() not in {".txt", ".md", ".csv", ".json", ".py", ".log"}:
         raise ValueError("Unsupported file type")
-    if not p.is_file():
-        raise ValueError("Regular files only")
-    with p.open("rb") as f:
+    info = regular_file_info(p)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if os.name == "posix":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(p, flags), "rb") as f:
+        opened = os.fstat(f.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise ValueError("Attachment changed while opening")
         return f.read(65536).decode("utf-8", errors="replace")
 
 
@@ -263,16 +354,16 @@ def conversation():
 def valid_state(state):
     return (
         isinstance(state, dict)
-        and isinstance(state.get("id"), str) and bool(state["id"].strip())
+        and valid_text(state.get("id"), 1200)
         and isinstance(state.get("plan"), list) and len(state["plan"]) <= 50
-        and all(isinstance(step, dict) and isinstance(step.get("text"), str)
-                and len(step["text"]) <= 500 and isinstance(step.get("done"), bool) for step in state["plan"])
+        and all(isinstance(step, dict) and valid_text(step.get("text"), 500)
+                and isinstance(step.get("done"), bool) for step in state["plan"])
     )
 
 
 def load(path, states=None):
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = read_json(path)
     except FileNotFoundError:
         data = []
     chats = (
@@ -290,8 +381,19 @@ def load(path, states=None):
                 not isinstance(m, dict)
                 or m.get("role") not in ("user", "assistant", "tool")
                 or not isinstance(m.get("content"), str)
+                or any(type(m.get(key, False)) is not bool for key in ("attachment", "no_memory"))
             ):
                 raise ValueError("Invalid message")
+            m["content"].encode("utf8")
+            if "tool_name" in m and not valid_text(m["tool_name"], 128):
+                raise ValueError("Invalid tool name")
+            if "tool_calls" in m:
+                calls = m["tool_calls"]
+                if (m["role"] != "assistant" or not isinstance(calls, list)
+                        or len(calls) > 4):
+                    raise ValueError("Invalid tool history")
+                for call in calls:
+                    tools.parse_call(call)
     metadata = data.get("states") if isinstance(data, dict) else None
     if metadata is None:
         metadata = [conversation() for _ in chats]

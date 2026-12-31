@@ -4,6 +4,18 @@ import json
 from PySide6.QtCore import QObject, Signal, QUrl, QTimer, QRunnable, QThreadPool
 from PySide6.QtNetwork import QNetworkRequest, QNetworkProxy, QNetworkAccessManager
 import core
+from storage import decode_json
+
+
+def limit_reply(reply, limit):
+    """These JSON replies are consumed as a whole once finished."""
+    reply.setReadBufferSize(limit + 1)
+
+    def check_size():
+        if reply.bytesAvailable() > limit and reply.isRunning():
+            reply.abort()
+
+    reply.readyRead.connect(check_size)
 
 
 class Sample(QRunnable):
@@ -71,6 +83,8 @@ class Services(QObject):
                 return
             self.probing = None
             try:
+                if reply.bytesAvailable() > 65536:
+                    raise ValueError("Oversized Ollama version")
                 data = json.loads(bytes(reply.readAll()))
                 ok = (
                     reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) == 200
@@ -84,9 +98,13 @@ class Services(QObject):
             self.online.emit(ok)
 
         reply.finished.connect(complete)
+        limit_reply(reply, 65536)
 
     def download(self, model):
         if self.pull is not None:
+            return
+        if core.cloud_model(model):
+            self.finished.emit("Cloud models are not supported", False)
             return
         self.buffer = b""
         self.error = ""
@@ -97,8 +115,9 @@ class Services(QObject):
             req, json.dumps({"model": model, "stream": True}).encode()
         )
         reply = self.pull
+        reply.setReadBufferSize(65536)
         reply.readyRead.connect(lambda: self.read() if self.pull is reply else None)
-        reply.finished.connect(lambda: self.done() if self.pull is reply else None)
+        reply.finished.connect(lambda: self.done(model) if self.pull is reply else None)
 
     def cancel(self):
         if self.pull is not None:
@@ -131,7 +150,7 @@ class Services(QObject):
             if not final and self.pull.isRunning():
                 self.pull.abort()
 
-    def done(self):
+    def done(self, model):
         reply = self.pull
         self.read(True)
         if self.pull is not reply:
@@ -143,7 +162,31 @@ class Services(QObject):
             or reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) != 200
         ):
             self.error = "Incomplete Ollama response"
-        self.pull = None
         self.buffer = b""
         reply.deleteLater()
+        if not self.error and not self.cancelled:
+            # A successful pull can install a remote alias. Keep the transfer
+            # cancellable until the local model list confirms the selection.
+            self.pull = check = self.net.get(self.request("/api/tags", 5000))
+            check.finished.connect(lambda: self.checked(check, model))
+            limit_reply(check, core.MAX_REPLY)
+            return
+        self.pull = None
         self.finished.emit(self.error if not self.cancelled else "", self.cancelled)
+
+    def checked(self, reply, model):
+        reply.deleteLater()
+        if self.pull is not reply:
+            return
+        self.pull = None
+        if not self.cancelled:
+            try:
+                if (reply.error() != reply.NetworkError.NoError
+                        or reply.bytesAvailable() > core.MAX_REPLY
+                        or reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) != 200):
+                    raise ValueError("Cannot verify downloaded model")
+                names = core.local_model_names(decode_json(bytes(reply.readAll())))
+                core.require_local_model(model, names)
+            except (ValueError, TypeError, RecursionError):
+                self.error = "local_model"
+        self.finished.emit(self.error, self.cancelled)

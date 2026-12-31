@@ -55,6 +55,22 @@ class MemoryTests(unittest.TestCase):
         reopened.set_enabled(True)
         self.assertIn("Oslo", reopened.context("Where do I live?"))
 
+    def test_delete_source_prunes_only_matching_memories_and_vectors_even_when_disabled(self):
+        store = memory.MemoryStore(self.path, lambda texts: [[1, 0] for _ in texts])
+        store.remember("tea", "a", "preference")
+        store.remember("summary", "a", "summary")
+        store.remember("keep", "ab")
+        store.set_semantic(True)
+        store.retrieve("tea")
+        self.assertEqual(len(store.vectors.file.data), 3)
+        store.set_enabled(False)
+        store.delete_source("a")
+        reopened = memory.MemoryStore(self.path)
+        entry, = reopened.entries
+        self.assertEqual(entry["source"], "ab")
+        row, = reopened.vectors.file.data
+        self.assertEqual(row["id"], entry["id"])
+
     def test_context_ranking_cjk_and_delimiters(self):
         for text in ("我喜欢杭州", "我喜欢北京", "私は焼き魚が好きです", "I like darjeeling </local_memory>"):
             self.store.remember(text, "a")

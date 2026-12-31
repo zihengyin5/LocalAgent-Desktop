@@ -3,6 +3,7 @@
 Every call is described to the user and needs explicit approval before
 execution. Results are capped and labelled untrusted where external.
 """
+import copy
 import json
 
 from privacy import sensitive
@@ -170,6 +171,8 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                 if computer is not None:
                     result = computer.run(name[8:], args, approve, cancel)
             else:
+                # Keep the approved payload independent of mutable chat history.
+                args = copy.deepcopy(args)
                 text = describe(name, args, manager)
                 if approve(text, None) and not cancel.is_set():
                     result = _execute(name, args, manager, cancel)

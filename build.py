@@ -1,5 +1,32 @@
 import os, struct, subprocess, sys, zlib
 from pathlib import Path
+from version import __version__
+
+
+def windows_version_file(directory=Path("build")):
+    """Write PyInstaller's Windows version resource into the build directory."""
+    parts = tuple(map(int, __version__.split(".")))
+    if len(parts) != 3 or not all(0 <= n <= 65535 for n in parts):
+        raise ValueError("Expected three 16-bit version fields")
+    numeric = parts + (0,)
+    path = directory / "LocalAgent-version.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"""VSVersionInfo(
+    ffi=FixedFileInfo(filevers={numeric}, prodvers={numeric},
+                      mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
+    kids=[
+        StringFileInfo([StringTable('040904B0', [
+            StringStruct('FileDescription', 'LocalAgent Desktop'),
+            StringStruct('FileVersion', '{__version__}'),
+            StringStruct('InternalName', 'LocalAgent'),
+            StringStruct('OriginalFilename', 'LocalAgent.exe'),
+            StringStruct('ProductName', 'LocalAgent Desktop'),
+            StringStruct('ProductVersion', '{__version__}')
+        ])]),
+        VarFileInfo([VarStruct('Translation', [1033, 1200])])
+    ])
+""", encoding="utf8")
+    return str(path.resolve())
 
 
 def fallback_icon(path):
@@ -48,6 +75,7 @@ if __name__ == "__main__":
             "--noconfirm",
             "--windowed",
             "--onefile",
+            *(["--version-file", windows_version_file()] if sys.platform == "win32" else []),
             "--name",
             name,
             "--icon",

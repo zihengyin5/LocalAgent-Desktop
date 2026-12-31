@@ -18,13 +18,14 @@ import threading
 import time
 import zlib
 from privacy import sensitive
+from version import __version__
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote_plus, quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote_plus, quote, unquote_plus, urljoin, urlsplit
 
 MAX_BYTES = 512 * 1024
 MAX_TEXT = 12000
 TIMEOUT = 15
-USER_AGENT = "LocalAgentDesktop/0.5 (+https://github.com/zihengyin5/LocalAgent-Desktop)"
+USER_AGENT = f"LocalAgentDesktop/{__version__} (+https://github.com/zihengyin5/LocalAgent-Desktop)"
 
 
 class WebError(ValueError):
@@ -56,7 +57,8 @@ def validate_url(url):
         raise WebError("Invalid URL") from None
     if parts.scheme != "https":
         raise WebError("Only https URLs are allowed")
-    if "@" in parts.netloc or "\\" in url or sensitive(url):
+    if ("@" in parts.netloc or "\\" in url or sensitive(url)
+            or ("%" in url or "+" in url) and sensitive(unquote_plus(url))):
         raise WebError("URLs with credentials are not allowed")
     host = (parts.hostname or "").rstrip(".")
     if (not host or host.endswith((".local", ".localhost", ".internal"))
@@ -371,7 +373,7 @@ def _search_engine(url, resolver, connector, limit, cancel, deadline):
 
 def search(query, resolver=socket.getaddrinfo, connector=None, limit=8, cancel=None):
     deadline = time.monotonic() + TIMEOUT * 2
-    if not isinstance(query, str) or not query.strip() or len(query) > 300:
+    if not isinstance(query, str) or not query.strip() or len(query) > 300 or sensitive(query):
         raise WebError("Invalid search query")
     q = quote_plus(query.strip())
     errors = []

@@ -13,6 +13,19 @@ import web
 MAX_ACTIONS = 10
 MAX_LOG = 200
 VISION_MODEL = "llama3.2-vision"
+BROWSER_NOTICE = ("The browser performs its own DNS lookups and follows redirects "
+                  "outside LocalAgent's network restrictions.")
+
+
+def _check_public_url(target):
+    """Block URLs resolving to non-public addresses; a DNS failure alone
+    must not break launching (offline browser shows its own error)."""
+    host = web.validate_url(target)[0]
+    try:
+        web.resolve_public(host)
+    except web.WebError as exc:
+        if not str(exc).startswith("DNS lookup failed"):
+            raise Denied(str(exc)) from None
 APPS = {
     "notepad": (("exe", "System32/notepad.exe"), ("shortcut", "Accessories/Notepad.lnk")),
     "calculator": (("protocol", "calculator:"), ("exe", "System32/calc.exe"),
@@ -145,7 +158,12 @@ class Desktop:
 
     def record(self, op, result):
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        self.log.commit((self.log.data + [f"{stamp}  {op}  {result}"])[-MAX_LOG:])
+        try:
+            self.log.commit((self.log.data + [f"{stamp}  {op}  {result}"])[-MAX_LOG:])
+        except (OSError, ValueError) as exc:
+            self.log.error = "desktop-log.json: " + str(exc)
+            return False
+        return True
 
     def run(self, op, args, approve, cancel):
         def stopped():
@@ -154,6 +172,8 @@ class Desktop:
         def check():
             if stopped():
                 raise Denied("Stopped or disabled")
+            if self.log.error:
+                raise Denied("Desktop log unavailable. Check the profile and restart.")
 
         def confirm(text, preview=None):
             check()
@@ -173,11 +193,14 @@ class Desktop:
             p = self.platform
             if op == "type":
                 label += "\nNever type passwords or secrets. Verify the editor and text."
+            if op == "open_url":
+                label += "\n" + BROWSER_NOTICE
             if self.dry_run:
                 if op == "launch":
                     label += "\n" + json.dumps(APPS[args["app"]])
                 confirm("DRY RUN\n" + label)
-                self.record(op, "dry run")
+                if not self.record(op, "dry run"):
+                    raise Denied("Desktop log unavailable")
                 return "Dry run only. No desktop change."
             if p is None:
                 raise Denied("Windows required")
@@ -193,7 +216,23 @@ class Desktop:
                             raise Denied("Desktop task limit reached")
                         self.count += 1
                     attempted = True
-                    confirm(f"{label}\n{kind}  {target}")
+                    prompt = f"{label}\n{kind}  {target}"
+                    if kind == "shortcut":
+                        prompt += "\nThe shortcut target and arguments are unverified."
+                    elif kind == "protocol":
+                        handler = p.protocol_handler(target)
+                        if handler:
+                            prompt += "\n" + str(handler)
+                        prompt += "\nWindows selects the protocol handler. Its identity is unverified."
+                    elif kind == "url":
+                        prompt += "\n" + BROWSER_NOTICE
+                    confirm(prompt)
+                    if kind == "url":
+                        _check_public_url(target)
+                    if (p.resolve(kind, value) != target or
+                            (kind == "protocol" and p.protocol_handler(target) != handler)):
+                        raise Denied("Launch target changed after approval")
+                    check()
                     if p.open(kind, target):
                         break
                     self.record(op, kind + " unavailable")
@@ -206,7 +245,9 @@ class Desktop:
                     raise Denied("Unavailable target")
                 confirm(f"{label}\n{target}")
                 if kind == "url":
-                    web.resolve_public(web.validate_url(target)[0])
+                    _check_public_url(target)
+                if p.resolve(kind, args[kind]) != target:
+                    raise Denied("Open target changed after approval")
                 check()
                 if not p.open(kind, target):
                     raise Denied("Open failed")
@@ -216,7 +257,8 @@ class Desktop:
                 if not valid_text(text, 4096) or sensitive(text):
                     raise Denied("Clipboard empty, oversized or sensitive")
                 confirm("Send to chat history and selected model?\n" + json.dumps(text))
-                self.record(op, "released")
+                if not self.record(op, "released"):
+                    raise Denied("Desktop log unavailable. Clipboard text withheld.")
                 return text
             elif op == "clipboard_write":
                 confirm(label)
@@ -247,8 +289,10 @@ class Desktop:
                         raise Denied("Editor changed")
                     check()
                     p.click(window, x, y)
-            self.record(op, "executed")
+            if not self.record(op, "executed"):
+                return "Desktop action executed. Logging failed. Do not repeat the action."
             return "Desktop action executed"
         except Exception as exc:
-            self.record(op, "denied" if isinstance(exc, Denied) else "failed")
+            if not self.log.error:
+                self.record(op, "denied" if isinstance(exc, Denied) else "failed")
             raise

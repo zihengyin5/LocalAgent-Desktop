@@ -66,6 +66,16 @@ class FakeResponse:
 
 
 class DownloadTests(unittest.TestCase):
+    def test_existing_partial_file_is_never_overwritten_or_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "setup.exe"
+            part = dest.with_suffix(".exe.part")
+            part.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                bootstrap.download_installer(dest, get=Mock(return_value=FakeResponse()))
+            self.assertEqual(part.read_bytes(), b"existing")
+            self.assertFalse(dest.exists())
+
     def test_redirect_checked_before_request(self):
         for target in ("http://ollama.com/x", "https://foreign.example/x"):
             redirect = FakeResponse()
@@ -123,6 +133,16 @@ class DownloadTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    def test_verifier_drops_runtime_injection_variables(self):
+        run = Mock(return_value=Mock(returncode=0, stdout="Valid\nO=Ollama Inc.\n"))
+        with patch.dict(os.environ, COR_ENABLE_PROFILING="1", COR_PROFILER_PATH="bad.dll",
+                        PSMODULEPATH="untrusted"):
+            bootstrap.verify_signature(Path("OllamaSetup.exe"), run=run)
+        env = run.call_args.kwargs["env"]
+        self.assertNotIn("COR_ENABLE_PROFILING", env)
+        self.assertNotIn("COR_PROFILER_PATH", env)
+        self.assertNotEqual(env["PSMODULEPATH"], "untrusted")
+
     def test_verify_signature(self):
         ok = Mock(returncode=0, stdout="Valid\nCN=Ollama Inc., O=Ollama Inc.\n")
         bootstrap.verify_signature(Path("OllamaSetup.exe"), run=lambda *a, **k: ok)
@@ -136,7 +156,9 @@ class InstallTests(unittest.TestCase):
             )
 
     def test_lookalike_signer_rejected(self):
-        for subject in ("CN=Ollama Inc., O=Not Ollama Inc.", "O=Ollama Inc. Other"):
+        for subject in ("CN=Ollama Inc., O=Not Ollama Inc.", "O=Ollama Inc. Other",
+                        "O=Ollama Inc., O=Other", "O=Ollama Inc.\nUnexpected",
+                        'CN="Other, O=Ollama Inc., Ltd", O=Other'):
             run = Mock(return_value=Mock(returncode=0, stdout="Valid\n" + subject))
             with self.assertRaises(bootstrap.BootstrapError):
                 bootstrap.verify_signature(Path("setup.exe"), run=run)
@@ -159,11 +181,33 @@ class InstallTests(unittest.TestCase):
             calls.append(args)
             return proc
 
-        bootstrap.install_windows(Path("OllamaSetup.exe"), popen=popen)
-        self.assertIn("/VERYSILENT", calls[0])
-        proc.returncode = 1
-        with self.assertRaises(bootstrap.BootstrapError):
-            bootstrap.install_windows(Path("OllamaSetup.exe"), popen=popen)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap, "verify_signature") as verify:
+            installer = Path(tmp).resolve() / "OllamaSetup.exe"
+            installer.touch()
+            bootstrap.install_windows(installer, popen=popen)
+            verify.assert_called_once_with(installer)
+            self.assertIn("/VERYSILENT", calls[0])
+            proc.returncode = 1
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.install_windows(installer, popen=popen)
+
+    def test_direct_launch_rechecks_after_progress_and_honors_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            bootstrap.sys, "platform", "win32"
+        ), patch.object(bootstrap, "verify_signature") as verify, patch.object(
+            bootstrap.subprocess, "Popen"
+        ) as start:
+            exe = Path(tmp).resolve() / "ollama.exe"
+            exe.touch()
+            cancel = threading.Event()
+            with self.assertRaises(bootstrap.BootstrapCancelled):
+                bootstrap.start_server(exe, cancel, cancel.set)
+            verify.assert_called_once_with(exe)
+            with patch.object(bootstrap, "regular_file_info", side_effect=[
+                    Mock(st_dev=1, st_ino=1), Mock(st_dev=1, st_ino=2)]):
+                with self.assertRaisesRegex(bootstrap.BootstrapError, "changed"):
+                    bootstrap.start_server(exe)
+            start.assert_not_called()
 
 
 class EnsureTests(unittest.TestCase):
@@ -237,7 +281,9 @@ class EnsureTests(unittest.TestCase):
             self.assertEqual(pull.call_args.args[0], "qwen2.5:7b")
 
     def test_installed_but_not_running_starts_server(self):
-        with patch.object(bootstrap, "is_online", return_value=False), patch.object(
+        with patch.object(bootstrap.sys, "platform", "linux"), patch.object(
+            bootstrap, "verify_signature"
+        ) as verify, patch.object(bootstrap, "is_online", return_value=False), patch.object(
             bootstrap, "find_ollama", return_value=Path("ollama.exe")
         ), patch.object(bootstrap, "start_server") as start, patch.object(
             bootstrap, "wait_online", return_value=True
@@ -246,6 +292,49 @@ class EnsureTests(unittest.TestCase):
         ):
             self.assertEqual(bootstrap.ensure_ready(), "qwen2.5:7b")
             start.assert_called_once()
+            verify.assert_not_called()
+
+    def test_existing_windows_server_requires_valid_signature(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            bootstrap.sys, "platform", "win32"
+        ), patch.object(bootstrap, "is_online", return_value=False), patch.object(
+            bootstrap, "find_ollama"
+        ) as find, patch.object(bootstrap, "verify_signature") as verify, patch.object(
+            bootstrap.subprocess, "Popen"
+        ) as start, patch.object(bootstrap, "wait_online", return_value=True), patch.object(
+            bootstrap, "installed_models", return_value=["local"]
+        ):
+            exe = Path(tmp).resolve() / "ollama.exe"
+            exe.touch()
+            find.return_value = exe
+            verify.side_effect = bootstrap.BootstrapError("invalid signature")
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "invalid signature"):
+                bootstrap.ensure_ready()
+            verify.assert_called_once_with(exe)
+            start.assert_not_called()
+            verify.side_effect = None
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.ensure_ready(expected_executable=exe.parent / "other" / exe.name)
+            start.assert_not_called()
+            self.assertEqual(bootstrap.ensure_ready(expected_executable=exe), "local")
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0], [str(exe), "serve"])
+            self.assertEqual(start.call_args.kwargs["executable"], str(exe))
+
+    def test_windows_server_link_rejected_before_signature(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap, "verify_signature") as verify:
+            exe = Path(tmp).resolve() / "ollama.exe"
+            target = exe.with_name("target.exe")
+            target.touch()
+            try:
+                exe.symlink_to(target)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(str(exc))
+            with patch.object(bootstrap.sys, "platform", "win32"), patch.object(
+                    bootstrap.subprocess, "Popen") as launch, self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.start_server(exe)
+            verify.assert_not_called()
+            launch.assert_not_called()
 
     def test_missing_on_non_windows_is_clear_error(self):
         with patch.object(bootstrap, "is_online", return_value=False), patch.object(
@@ -256,22 +345,31 @@ class EnsureTests(unittest.TestCase):
 
     def test_full_windows_provisioning_order(self):
         order = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        exe = Path(tmp.name).resolve() / "ollama.exe"
+        exe.touch()
+
+        def download(path, **kwargs):
+            order.append("download")
+            path.touch()
+
+        def launch(args, **kwargs):
+            order.append("start" if args[1] == "serve" else "install")
+            return Mock(returncode=0, poll=Mock(return_value=0))
+
         with patch.object(bootstrap, "is_online", return_value=False), patch.object(
-            bootstrap, "find_ollama", side_effect=[None, Path("ollama.exe")]
+            bootstrap, "find_ollama", side_effect=[None, exe]
         ), patch.object(
             bootstrap,
             "download_installer",
-            side_effect=lambda *a, **k: order.append("download"),
+            side_effect=download,
         ), patch.object(
             bootstrap,
             "verify_signature",
             side_effect=lambda *a, **k: order.append("verify"),
         ), patch.object(
-            bootstrap,
-            "install_windows",
-            side_effect=lambda *a, **k: order.append("install"),
-        ), patch.object(
-            bootstrap, "start_server", side_effect=lambda *a, **k: order.append("start")
+            bootstrap.subprocess, "Popen", side_effect=launch
         ), patch.object(
             bootstrap, "wait_online", return_value=True
         ), patch.object(
@@ -282,7 +380,19 @@ class EnsureTests(unittest.TestCase):
             bootstrap.sys, "platform", "win32"
         ):
             self.assertEqual(bootstrap.ensure_ready(), "qwen2.5:7b")
-        self.assertEqual(order, ["download", "verify", "install", "start", "pull"])
+        self.assertEqual(order, ["download", "verify", "install", "verify", "start", "pull"])
+
+    def test_pull_allows_missing_model_but_rejects_cloud(self):
+        with patch.object(core, "stream", return_value=[]) as stream, patch.object(core, "models") as models:
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.pull_model("remote:CLOUD")
+            with self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.pull_model("remote:7b-cloud")
+            stream.assert_not_called()
+            bootstrap.pull_model("new-model:3b")
+            stream.assert_called_once()
+            self.assertEqual(stream.call_args.args[1]["model"], "new-model:3b")
+            models.assert_not_called()
 
     def test_pull_progress(self):
         events = [
@@ -295,6 +405,16 @@ class EnsureTests(unittest.TestCase):
                 progress=lambda stage, percent, detail: seen.append((stage, percent))
             )
         self.assertEqual(seen[0], ("pull", 25))
+
+    def test_corrupt_or_oversized_marker_cannot_enable_setup_or_be_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("storage.MAX_JSON", 64):
+            path = Path(tmp) / "setup.json"
+            for data in (b'{"setup_done":"yes"}', b'{"setup_done":true}' + b' ' * 64, b'{'):
+                path.write_bytes(data)
+                self.assertEqual(bootstrap.load_marker(path), {})
+                with self.assertRaises(ValueError):
+                    bootstrap.save_marker(path, setup_done=True)
+                self.assertEqual(path.read_bytes(), data)
 
     def test_marker_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -329,8 +449,21 @@ class WindowSetupTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(condition())
 
+    def test_windows_setup_discloses_and_passes_approved_path(self):
+        exe = self.store.parent / "ollama.exe"
+        self.w.confirm = Mock(return_value=True)
+        with patch.object(main.sys, "platform", "win32"), patch.object(
+            bootstrap, "needs_setup", return_value="start"
+        ), patch.object(bootstrap, "find_ollama", return_value=exe), patch.object(
+            bootstrap, "ensure_ready", return_value=bootstrap.DEFAULT_MODEL
+        ) as ensure, patch.object(self.w, "refresh"), patch.object(self.w.services, "probe"):
+            self.w.maybe_bootstrap(force=True)
+            self.until(lambda: self.w.bootstrap_worker is None)
+        self.assertIn(str(exe), self.w.confirm.call_args.args[0])
+        self.assertEqual(ensure.call_args.kwargs["expected_executable"], exe)
+
     def test_cancel_unlocks_draft_and_permits_retry(self):
-        def wait_for_cancel(progress, cancel):
+        def wait_for_cancel(progress, cancel, expected_executable=None):
             cancel.wait(3)
             raise bootstrap.BootstrapCancelled
 

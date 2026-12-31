@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from desktop import Denied, FOLDERS
+from storage import regular_file_info
 
 PTR = c.c_void_p
 SIZE = c.c_size_t
@@ -80,6 +81,10 @@ class Windows:
             # Only fixed, machine-wide Start Menu entries, never user .lnk files.
             root = Path(os.environ["ProgramData"]) / "Microsoft/Windows/Start Menu/Programs"
             path = root / value
+            try:
+                regular_file_info(path)
+            except (OSError, ValueError):
+                return None
         elif kind == "exe":
             root = self.win if value.startswith("System32/") else Path(os.environ["ProgramFiles"])
             path = root / value
@@ -89,6 +94,21 @@ class Windows:
                 or path.resolve() != path or not (path.is_dir() if kind == "folder" else path.is_file())):
             return None
         return str(path)
+
+    def protocol_handler(self, target):
+        """Ask Windows for the current association without activating it."""
+        try:
+            query = api(c.WinDLL("shlwapi"), "AssocQueryStringW", w.LONG, w.DWORD,
+                        w.DWORD, w.LPCWSTR, w.LPCWSTR, w.LPWSTR, c.POINTER(w.DWORD))
+            size = w.DWORD(32768)
+            path = c.create_unicode_buffer(size.value)
+            # ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE
+            if query(0x1000, 2, target.partition(":")[0], "open", path, c.byref(size)) == 0:
+                if Path(path.value).is_absolute():
+                    return path.value
+        except (AttributeError, OSError):
+            pass
+        return None
 
     def open(self, kind, target):
         try:

@@ -1,9 +1,138 @@
 """Pure-logic security regression tests (no Qt, no network)."""
-import gzip, json, tempfile, unittest, zlib
+import gzip, json, tempfile, threading, unittest, zlib
 from pathlib import Path
-import storage, tools, web
+from unittest.mock import Mock, patch
+import core, desktop, storage, tools, web
+
+
+class LocalModels(unittest.TestCase):
+    def test_oversized_loopback_json_is_rejected_before_parsing(self):
+        with patch.object(core.requests, "Session") as session, patch.object(core, "MAX_REPLY", 16):
+            client = session.return_value.__enter__.return_value
+            reply = client.request.return_value.__enter__.return_value
+            reply.status_code = 200
+            reply.iter_content.return_value = [b'{"models":[]}', b' ' * 4]
+            with self.assertRaisesRegex(ValueError, "Oversized"):
+                core.models()
+            self.assertTrue(client.request.call_args.kwargs["stream"])
+
+    def test_duplicate_remote_metadata_keys_fail_closed(self):
+        with patch.object(core.requests, "Session") as session:
+            client = session.return_value.__enter__.return_value
+            reply = client.request.return_value.__enter__.return_value
+            reply.status_code = 200
+            reply.iter_content.return_value = [
+                b'{"models":[{"name":"demo","remote_host":"remote","remote_host":""}]}']
+            with self.assertRaises(ValueError):
+                core.require_local_model("demo")
+
+    @patch.object(core, "local_request")
+    def test_only_installed_local_tags_and_latest_alias(self, request):
+        response = request.return_value.__enter__.return_value
+        response.json.return_value = {"models": [
+            {"name": "demo:latest"}, {"name": "demo:3b"},
+            {"name": "host:latest", "remote_host": "remote"},
+            {"name": "alias", "remote_model": "other"},
+            {"name": "tag:CLOUD"}, {"name": "hidden", "model": "other:cloud"},
+            {"name": "mixed"}, {"name": "mixed:latest", "remote_host": "remote"},
+            {"name": "sized:7b-CLOUD"}, {"name": "hidden2", "model": "other:7b-cloud"},
+            {"name": "copied"}, {"name": "registry.ollama.ai/library/Copied:latest",
+                                 "remote_model": "remote"},
+            {"name": "conflict"}, {"name": "different", "model": "conflict:latest",
+                                   "remote_host": "remote"},
+        ]}
+        self.assertEqual(core.models(), ["demo:latest", "demo:3b"])
+        for name in ("demo", "demo:latest", "demo:3b"):
+            core.require_local_model(name)
+        for name in ("missing", "demo:7b", "host", "host:latest", "alias", "hidden",
+                     "tag:CLOUD", "mixed", "mixed:latest", "sized:7b-CLOUD",
+                     "hidden2", "copied", "conflict", "", None):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                core.require_local_model(name)
+        self.assertTrue(all(call.args == ("GET", "/api/tags") for call in request.call_args_list))
+
+    def test_direct_chat_checks_model_before_transport(self):
+        with patch.object(core, "models", return_value=["demo"]), patch.object(
+                core, "_stream", return_value=[]) as send:
+            for model in (None, "demo:cloud", "demo:7b-cloud", "missing"):
+                with self.subTest(model=model), self.assertRaises(core.LocalModelError):
+                    list(core.stream("/api/chat", {"model": model, "messages": ["private"]}))
+            send.assert_not_called()
+            list(core.stream("/api/chat", {"model": "demo:latest"}))
+            send.assert_called_once()
+
+    @patch.object(core, "local_request")
+    def test_metadata_is_rechecked_and_fails_closed(self, request):
+        response = request.return_value.__enter__.return_value
+        response.json.side_effect = [{"models": [{"name": "demo"}]},
+                                     {"models": [{"name": "demo", "remote_model": "remote"}]},
+                                     {"models": [{}]}]
+        core.require_local_model("demo")
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                core.require_local_model("demo")
+
+
+class Attachments(unittest.TestCase):
+    def test_link_and_linked_directory_are_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            folder = root / "folder"
+            folder.mkdir()
+            target = folder / "notes.txt"
+            target.write_text("example")
+            self.assertEqual(core.read_file(target), "example")
+            try:
+                (root / "link.txt").symlink_to(target)
+                (root / "alias").symlink_to(folder, target_is_directory=True)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(str(exc))
+            for path in (root / "link.txt", root / "alias" / "notes.txt"):
+                with self.assertRaises(ValueError):
+                    core.read_file(path)
+
+    def test_reparse_point_is_rejected_before_open(self):
+        info = Mock(st_mode=0o100644, st_file_attributes=storage.REPARSE_POINT)
+        with patch.object(Path, "lstat", return_value=info), patch.object(core.os, "open") as opened:
+            with self.assertRaises(ValueError):
+                core.read_file("notes.txt")
+            opened.assert_not_called()
 
 class WebHardening(unittest.TestCase):
+    def test_encoded_url_and_direct_search_reject_credentials(self):
+        with self.assertRaises(web.WebError):
+            web.validate_url("https://example.com/?q=%73%6b%2D1234567890abcdefgh")
+        resolver = Mock()
+        with self.assertRaises(web.WebError):
+            web.search("sk-1234567890abcdefgh", resolver=resolver)
+        resolver.assert_not_called()
+
+    def test_registered_web_app_rejects_private_dns(self):
+        platform = Mock()
+        platform.resolve.side_effect = lambda kind, value: value
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                web, "resolve_public", side_effect=web.WebError("private")) as resolve:
+            computer = desktop.Desktop(platform, Path(directory))
+            computer.enabled = True
+            computer.dry_run = False
+            with self.assertRaises(desktop.Denied):
+                computer.run("launch", {"app": "youtube"}, lambda *_: True, threading.Event())
+            resolve.assert_called_once_with("www.youtube.com")
+            platform.open.assert_not_called()
+
+    def test_registered_web_app_dns_failure_still_launches(self):
+        platform = Mock()
+        platform.resolve.side_effect = lambda kind, value: value
+        platform.open.return_value = True
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                web, "resolve_public",
+                side_effect=web.WebError("DNS lookup failed: offline")):
+            computer = desktop.Desktop(platform, Path(directory))
+            computer.enabled = True
+            computer.dry_run = False
+            computer.run("launch", {"app": "youtube"}, lambda *_: True, threading.Event())
+            platform.open.assert_called()
+
     def test_gzip_bomb_capped(self):
         body = gzip.compress(b"A" * 50_000_000)
         out = web._decode(body, {"content-encoding": "gzip",
@@ -26,6 +155,35 @@ class WebHardening(unittest.TestCase):
         self.assertEqual((host, port), ("2606:4700:4700::1111", 443))
 
 class StorageHardening(unittest.TestCase):
+    def test_profile_parent_traversal_rejected_before_creating_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "outside.json"
+            target.write_text("{}")
+            with self.assertRaises(ValueError):
+                storage.write_json(root / "missing" / ".." / target.name, {"changed": True})
+            self.assertFalse((root / "missing").exists())
+            self.assertEqual(target.read_text(), "{}")
+            with self.assertRaises(ValueError):
+                storage.read_json(root / ".." / root.name / target.name)
+
+    def test_history_size_limit_and_invalid_unicode_preserve_original(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(storage, "MAX_JSON", 96):
+            path = Path(d) / "chat.json"
+            core.save(path, [[]])
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                core.save(path, [[dict(role="user", content="界" * 50)]])
+            self.assertEqual(path.read_bytes(), before)
+            for data in (b"[]" + b" " * 96, br'[{"role":"user","content":"\ud800"}]',
+                         b'[{"role":"user","content":"x","no_memory":1}]'):
+                path.write_bytes(data)
+                states = []
+                with self.assertRaises(ValueError):
+                    core.load(path, states)
+                self.assertEqual(states, [])
+                self.assertEqual(path.read_bytes(), data)
+
     def test_oversized_profile_file_rejected_not_loaded(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "big.json"
@@ -41,6 +199,20 @@ class StorageHardening(unittest.TestCase):
             self.assertEqual(json.loads(p.read_text("utf8")), {"a": "记忆"})
 
 class ToolHardening(unittest.TestCase):
+    def test_approval_uses_snapshot_of_nested_arguments(self):
+        name = "mcp__demo__save"
+        args = {"items": ["original"]}
+        manager = Mock()
+        manager.call.return_value = "ok"
+        cancel = threading.Event()
+
+        def approve(*_):
+            args["items"][0] = "changed"
+            return True
+
+        tools.dispatch([(name, args)], [{"function": {"name": name}}], 0, approve, cancel, manager)
+        manager.call.assert_called_once_with(name, {"items": ["original"]}, cancel)
+
     def test_deeply_nested_args_rejected_cleanly(self):
         deep = '{"a":' * 5000 + "1" + "}" * 5000
         with self.assertRaises(tools.ToolError):

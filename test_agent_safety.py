@@ -83,8 +83,11 @@ class SafetyTests(unittest.TestCase):
     def test_cancel_hung_server(self):
         cancel = threading.Event()
         timer = threading.Timer(0.2, cancel.set)
+        script = self.path / "blocked.py"
+        script.write_text("import time\ntime.sleep(20)\n")
         client = mcp.McpClient("blocked", {"command": sys.executable, "args": [
-            "-c", "import time; time.sleep(20)"]}, timeout=10)
+            str(script)]}, timeout=10)
+        client.review()
         timer.start()
         start = time.monotonic()
         with self.assertRaises(mcp.McpError):
@@ -101,7 +104,7 @@ class SafetyTests(unittest.TestCase):
         with patch.object(core, "local_request") as request:
             response = request.return_value.__enter__.return_value
             response.iter_content.return_value = [b'{"done":fa', b'lse}\n', b'{"done":true}']
-            self.assertEqual(len(list(core.stream("/api/chat", {}))), 2)
+            self.assertEqual(len(list(core._stream("/api/chat", {}))), 2)
 
     def test_cancel_stalled_response_headers(self):
         event = threading.Event()
@@ -114,7 +117,7 @@ class SafetyTests(unittest.TestCase):
             start = time.monotonic()
             try:
                 with self.assertRaises(core.StreamCancelled):
-                    list(core.stream("/api/chat", {}, cancel=event))
+                    list(core._stream("/api/chat", {}, cancel=event))
                 self.assertLess(time.monotonic() - start, 1.5)
             finally:
                 release.set()

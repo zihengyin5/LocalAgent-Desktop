@@ -80,11 +80,28 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(request.call_count, 1)
             response.json.side_effect = [
                 {"models": [{"name": "nomic-embed-text:latest"}]},
-                {"embeddings": [[1, 0]]}, {"embeddings": [[0, 1], [1, 0]]}]
+                {"embeddings": [[1, 0]]},
+                {"models": [{"name": "nomic-embed-text:latest"}]},
+                {"embeddings": [[0, 1], [1, 0]]}]
             self.assertIn("railway", store.context("train"))
             self.assertEqual(request.call_args.args, ("POST", "/api/embed"))
             self.assertEqual(request.call_args.kwargs["json"]["input"], ["bus station", "railway"])
             self.assertNotIn("/api/pull", str(request.call_args_list))
+
+    def test_remote_switch_after_query_blocks_document_batch(self):
+        store = memory.MemoryStore(self.root)
+        store.set_semantic(True)
+        with patch.object(core, "local_request") as request:
+            response = request.return_value.__enter__.return_value
+            response.json.side_effect = [
+                {"models": [{"name": embeddings.MODEL}]},
+                {"embeddings": [[1, 0]]},
+                {"models": [{"name": embeddings.MODEL, "remote_host": "remote"}]},
+            ]
+            self.assertIn("station", store.context("bus"))
+            self.assertEqual(store.vectors.mode, "TF-IDF")
+            self.assertEqual([call.kwargs["json"]["input"] for call in request.call_args_list
+                              if call.args[0] == "POST"], [["bus"]])
 
     def test_atomic_write_and_record_caps(self):
         path = self.root / "embeddings.json"
@@ -154,7 +171,7 @@ class LoopbackTest(unittest.TestCase):
 
             def do_GET(self):
                 requests.append((self.path, None))
-                self.respond({"models": [{"name": "nomic-embed-text:latest"}]})
+                self.respond({"models": [{"name": "nomic-embed-text:latest"}, {"name": "local"}]})
 
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -184,7 +201,8 @@ class LoopbackTest(unittest.TestCase):
                     self.assertTrue(result["done"])
                     self.assertIn("railway", store.context("train"))
                     self.assertEqual([path for path, _ in requests],
-                                     ["/api/tags", "/api/embed", "/api/embed", "/api/chat",
+                                     ["/api/tags", "/api/embed", "/api/tags", "/api/embed",
+                                      "/api/tags", "/api/chat",
                                       "/api/tags", "/api/embed"])
             finally:
                 server.shutdown()

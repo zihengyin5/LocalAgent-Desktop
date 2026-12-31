@@ -33,10 +33,10 @@ def valid_cache(rows):
         if not isinstance(row, dict):
             return False
         kind = row.get("kind")
-        if (kind not in LIMITS or not valid_text(row.get("id"), 1200)
+        if (not isinstance(kind, str) or kind not in LIMITS or not valid_text(row.get("id"), 1200)
                 or not valid_text(row.get("text_hash"), 64)
                 or not valid_text(row.get("model"), 128)
-                or row.get("dim") != len(vector(row.get("vector")))
+                or type(row.get("dim")) is not int or row["dim"] != len(vector(row.get("vector")))
                 or (kind, row["id"]) in seen):
             return False
         seen.add((kind, row["id"]))
@@ -46,16 +46,12 @@ def valid_cache(rows):
 
 def local_model(name):
     import core
-    with core.local_request("GET", "/api/tags", timeout=(2, 4)) as response:
-        for row in response.json()["models"]:
-            if (row.get("name") in (name, name + ":latest")
-                    and not row.get("remote_host") and not row.get("remote_model")):
-                return
-    raise ValueError("Local model unavailable")
+    core.require_local_model(name)
 
 
 def ollama_embed(texts):
     import core
+    local_model(MODEL)
     with core.local_request("POST", "/api/embed", json={"model": MODEL, "input": texts},
                             timeout=(2, 15)) as response:
         return response.json()["embeddings"]
@@ -66,10 +62,13 @@ def cosine(x, y):
 
 
 def lexical(wanted, docs):
-    frequency = Counter(t for doc in docs for t in doc & wanted)
-    return [sum((1 + math.log((len(docs)+1)/(1+frequency[t])))
-                * (0.2 if len(t) == 1 else 1) for t in doc & wanted)
-            / math.sqrt(max(1, len(doc))) for doc in docs]
+    # Keep only matching terms instead of retaining every token of 2,000 chunks.
+    matches = [(len(doc), doc & wanted) for doc in docs]
+    frequency = Counter(t for _, terms in matches for t in terms)
+    weights = {t: (1 + math.log((len(matches)+1)/(1+count))) * (0.2 if len(t) == 1 else 1)
+               for t, count in frequency.items()}
+    return [sum(weights[t] for t in terms) / math.sqrt(max(1, size))
+            for size, terms in matches]
 
 
 class VectorIndex:
@@ -92,8 +91,6 @@ class VectorIndex:
         try:
             if self.file.error or len(texts) > LIMITS[kind]:
                 return scores
-            if self.embed is ollama_embed:
-                local_model(MODEL)
             old = {r["id"]: r for r in self.file.data
                    if r["kind"] == kind and r["model"] == MODEL}
             rows, missing = {}, []

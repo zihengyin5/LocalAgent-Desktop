@@ -1,26 +1,107 @@
 """Shared, standard-library-only JSON persistence for the local profile."""
 import json
+import math
 import os
+import stat
 import tempfile
 from pathlib import Path
 
 MAX_JSON = 32 * 1024 * 1024
 PROFILE = Path.home() / ".localagent-desktop"
+REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def regular_file_info(path):
+    """Check each component without resolving symlinks or Windows junctions."""
+    path = Path(path).absolute()
+    for component in (*reversed(path.parents), path):
+        info = component.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & REPARSE_POINT):
+            raise ValueError("Links and reparse points are not allowed")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Regular files only")
+    return info
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return result
+
+
+def _finite_number(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
+
+
+def decode_json(raw):
+    return json.loads(raw.decode("utf8"), object_pairs_hook=_unique_object,
+                      parse_constant=_finite_number, parse_float=_finite_number)
+
+
+def read_json(path):
+    """Bound both the initial size and the actual read if a file changes."""
+    if ".." in Path(path).parts:
+        raise ValueError("Parent traversal in profile path")
+    info = regular_file_info(path)
+    if info.st_size > MAX_JSON:
+        raise ValueError("File too large")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if os.name == "posix":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or not os.path.samestat(info, opened)):
+            raise ValueError("Unsafe or replaced profile file")
+        raw = handle.read(info.st_size + 1)
+    if len(raw) != info.st_size:
+        raise ValueError("Profile changed while reading")
+    return decode_json(raw)
+
+
+class _LimitedWriter:
+    """Enforce the byte limit on the temporary file, including multibyte text."""
+
+    def __init__(self, handle, limit):
+        self.handle = handle
+        self.limit = limit
+        self.remaining = limit
+
+    def write(self, text):
+        data = text.encode("utf8")
+        if len(data) > self.remaining:
+            raise ValueError(f"File too large (limit {self.limit:,} bytes)")
+        self.remaining -= len(data)
+        self.handle.write(data)
 
 
 def write_json(path, data, limit=None):
     """Publish the new file only after the complete document was written."""
+    path = Path(path)
+    if ".." in path.parts:
+        raise ValueError("Parent traversal in profile path")
+    if limit is None:
+        limit = MAX_JSON
+    try:
+        if regular_file_info(path).st_nlink != 1:
+            raise ValueError("Linked profile file")
+    except FileNotFoundError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     handle = tempfile.NamedTemporaryFile(
-        dir=path.parent, mode="w", encoding="utf8", delete=False
+        dir=path.parent, mode="wb", delete=False
     )
     tmp = Path(handle.name)
     try:
         with handle:
-            json.dump(data, handle, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            json.dump(data, _LimitedWriter(handle, limit), ensure_ascii=False,
+                      allow_nan=False, separators=(",", ":"))
             handle.flush()
-            if limit and handle.tell() > limit:
-                raise ValueError("File too large")
             os.fsync(handle.fileno())
         tmp.replace(path)
     finally:
@@ -46,9 +127,7 @@ class JsonFile:
         self.data = default
         self.error = ""
         try:
-            if self.path.stat().st_size > MAX_JSON:
-                raise ValueError("File too large")
-            data = json.loads(self.path.read_text(encoding="utf8"))
+            data = read_json(self.path)
             if not validate(data):
                 raise ValueError("Invalid data")
             self.data = data

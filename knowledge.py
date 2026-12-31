@@ -6,7 +6,7 @@ from pathlib import Path
 
 from embeddings import VectorIndex, LIMITS, digest, lexical
 from memory import tokens
-from storage import JsonFile, PROFILE, valid_text
+from storage import JsonFile, PROFILE, REPARSE_POINT, valid_text
 
 EXTENSIONS = {".txt", ".md", ".py", ".json", ".csv"}
 MAX_FILE = 256 * 1024
@@ -20,17 +20,22 @@ def safe_relative(name):
     if not valid_text(name, 4096) or "\0" in name or (os.name != "nt" and "\\" in name):
         return False
     p = Path(name)
-    return (not p.anchor and p.suffix.lower() in EXTENSIONS
+    return (not p.anchor and str(p) == name and p.suffix.lower() in EXTENSIONS
             and all(not part.startswith(".") and ":" not in part for part in p.parts))
 
 
 def valid_index(data):
     if not (isinstance(data, dict) and valid_text(data.get("root"), 4096)
-            and Path(data["root"]).is_absolute() and type(data.get("limited")) is bool
+            and "\0" not in data["root"] and Path(data["root"]).is_absolute()
+            and not Path(data["root"]).drive.startswith("\\\\")
+            and ".." not in Path(data["root"]).parts and type(data.get("limited")) is bool
             and isinstance(data.get("files"), dict) and len(data["files"]) <= MAX_FILES):
         return False
-    if not isinstance(data.get("mtimes", {}), dict):
-        return False
+    if "mtimes" in data:
+        times = data["mtimes"]
+        if (not isinstance(times, dict) or times.keys() != data["files"].keys()
+                or any(type(t) is not int for t in times.values())):
+            return False
     total = 0
     for name, size in data["files"].items():
         if not safe_relative(name) or type(size) is not int or not 0 <= size <= MAX_FILE:
@@ -41,7 +46,7 @@ def valid_index(data):
 
 def visible(path):
     info = path.lstat()
-    blocked = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_REPARSE_POINT
+    blocked = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2) | REPARSE_POINT
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & blocked:
         return None
     return info
@@ -114,12 +119,23 @@ class KnowledgeIndex:
 
     def _root(self):
         root = Path(self.root)
-        if not self.root or root.resolve(strict=True) != root or not root.is_dir():
+        if (not self.root or not visible(root) or root.resolve(strict=True) != root
+                or not root.is_dir()):
             raise ValueError("Select a folder again")
         return root
 
     def rebuild(self, folder=None, cancelled=lambda: False):
-        root = self._root() if folder is None else Path(folder).resolve(strict=True)
+        if self.file.error:
+            raise ValueError(self.file.error)
+        if folder is None:
+            root = self._root()
+        else:
+            selected = Path(folder)
+            if selected.drive.startswith("\\\\") or not visible(selected):
+                raise ValueError("Select a local folder without links")
+            root = selected.resolve(strict=True)
+            if root.drive.startswith("\\\\") or not visible(root):
+                raise ValueError("Select a local folder without links")
         if not root.is_dir():
             raise NotADirectoryError(str(root))
         files, mtimes = {}, {}
@@ -152,7 +168,7 @@ class KnowledgeIndex:
                             elif stat.S_ISREG(info.st_mode):
                                 name = str(path.relative_to(root))
                                 size = info.st_size
-                                if not safe_relative(name) or size > MAX_FILE:
+                                if info.st_nlink != 1 or not safe_relative(name) or size > MAX_FILE:
                                     continue
                                 if total + size > MAX_BYTES:
                                     limited = True
@@ -178,8 +194,10 @@ class KnowledgeIndex:
                         or r["id"].partition(":")[0] in prefixes]
                 if len(keep) != len(cache.data):
                     cache.commit(keep)
-            self.file.commit(dict(root=str(root), files=files, mtimes=mtimes,
-                                  limited=limited or bool(pending)))
+            updated = dict(root=str(root), files=files, mtimes=mtimes,
+                           limited=limited or bool(pending))
+            if updated != self.file.data and not cancelled():
+                self.file.commit(updated)
 
     def search(self, query, cancelled=lambda: False):
         terms = list(dict.fromkeys(query[:256].lower().split()))[:8]
@@ -214,10 +232,16 @@ class KnowledgeIndex:
                 results.append((len(positions), name, snippet))
         results.sort(key=lambda hit: (-hit[0], hit[1]))
         literal = [(name, snippet) for _, name, snippet in results]
-        if not self.semantic or cancelled():
+        if cancelled():
+            return []
+        if not self.semantic:
             return literal[:30]
-        self.vectors.prune("chunk", texts)
-        scores = lexical(tokens(query[:256]), [tokens(t) for t in texts.values()])
+        try:
+            self.vectors.prune("chunk", texts)
+        except (OSError, ValueError):
+            # A failed cache write must not hide literal matches or send more data.
+            return literal[:30]
+        scores = lexical(tokens(query[:256]), (tokens(t) for t in texts.values()))
         scores = self.vectors.rank("chunk", query[:256], texts, scores, cancelled)
         if cancelled():
             return []

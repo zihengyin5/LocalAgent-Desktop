@@ -29,6 +29,7 @@ from glass_widgets import (
 )
 from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP, SEND_HINT
 from services import Services
+from version import __version__
 from rendering import Conversation, transcript
 
 STORE = pathlib.Path.home() / ".localagent-desktop" / "chat.json"
@@ -84,6 +85,8 @@ class Worker(QThread):
             if self.kind == "chat":
                 if self.prepare:
                     self.prepare(self.cancel_event)
+                if self.cancel_event.is_set():
+                    raise core.StreamCancelled
                 total = 0
                 for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
                     message = x.get("message", {})
@@ -112,6 +115,8 @@ class Worker(QThread):
                 self.result.emit(core.models())
         except core.StreamCancelled:
             self.failed.emit("cancelled")
+        except core.LocalModelError:
+            self.failed.emit("local_model")
         except requests.ConnectionError:
             self.failed.emit("offline")
         except Exception as e:
@@ -167,6 +172,7 @@ class BootstrapWorker(QThread):
         self.approved = False
         self.outcome = (False, "cancelled", "")
         self.models = []
+        self.executable = None
 
     def approve(self, value):
         self.approved = value
@@ -190,6 +196,10 @@ class BootstrapWorker(QThread):
                 )
                 self.outcome = (True, "", model)
                 return
+            if reason == "start" and sys.platform == "win32":
+                self.executable = bootstrap.find_ollama()
+                if self.executable is None:
+                    raise bootstrap.BootstrapError("Ollama path changed. Retry setup.")
             self.needs.emit(reason)
             self.decision.wait()
             if self.cancel_event.is_set():
@@ -203,6 +213,7 @@ class BootstrapWorker(QThread):
                     stage, percent, detail
                 ),
                 cancel=self.cancel_event,
+                expected_executable=self.executable,
             )
             self.outcome = (True, "", model)
         except (bootstrap.BootstrapCancelled, core.StreamCancelled):
@@ -644,7 +655,8 @@ class Window(QMainWindow):
         if not self.started:
             self.started = True
             self.closing = False
-            self.services.start()
+            if "--smoke" not in sys.argv:
+                self.services.start()
             if sys.platform == "win32" and "--smoke" not in sys.argv and not os.environ.get(
                 "LOCALAGENT_NO_BOOTSTRAP"
             ):
@@ -682,7 +694,8 @@ class Window(QMainWindow):
         worker = self.bootstrap_worker
         if worker is None or worker.cancel_event.is_set():
             return
-        approved = self.confirm(self.setup[0])
+        path = "\n" + str(worker.executable) if worker.executable else ""
+        approved = self.confirm(self.setup[0] + path)
         if self.bootstrap_worker is not worker or worker.cancel_event.is_set():
             return
         if not approved:
@@ -712,8 +725,8 @@ class Window(QMainWindow):
         text = self.setup[index]
         if stage == "pull":
             text += " " + bootstrap.DEFAULT_MODEL
-            if detail:
-                text += " · " + detail
+        if detail:
+            text += " · " + detail
         self.setStatus(text, "busy")
         self.transfer.setRange(0, 100 if percent >= 0 else 0)
         if percent >= 0:
@@ -723,7 +736,7 @@ class Window(QMainWindow):
     def save_setup_marker(self, **values):
         try:
             bootstrap.save_marker(self.setup_marker(), **values)
-        except OSError:
+        except (OSError, ValueError, RecursionError):
             self.setStatus(self.t[16] + " · setup.json", "warning")
 
     def bootstrap_finished(self):
@@ -951,6 +964,8 @@ class Window(QMainWindow):
         self.confirmPull(self.lastModel)
 
     def downloaded(self, error, cancelled):
+        if error == "local_model":
+            error = self.words["local_model"]
         self.cancel.setEnabled(True)
         self.cancel.hide()
         self.transfer.hide()
@@ -1127,6 +1142,17 @@ class Window(QMainWindow):
             states = states or [core.conversation()]
             if not self.save(updated, states):
                 return
+            source = self.states[self.index]["id"]
+            try:
+                self.memory.delete_source(source)
+            except (OSError, ValueError, RecursionError) as exc:
+                # The profile uses separate files. Restore history for a retry if possible.
+                restored = self.save()
+                self.setStatus(self.words["failed"] + " · memory.json · " + str(exc)
+                               + ("" if restored else " · " + self.status.text()), "error")
+                if restored:
+                    return
+            self.attachments.discard(source)
             self._retry_text = ""
             self.retryChat.hide()
             self.chats = updated
@@ -1193,6 +1219,8 @@ class Window(QMainWindow):
 
     def fail(self, s):
         self.error = True
+        if s == "local_model":
+            s = self.words["local_model"]
         self.setStatus(
             self.t[15] if s == "offline" else self.extra[14] if s == "cancelled" else s,
             "warning" if s == "cancelled" else "error",
@@ -1234,12 +1262,8 @@ class Window(QMainWindow):
         worker.deleteLater()
         warning = ""
         if worker.kind == "delete" and not self.error:
-            # Ollama treats an omitted tag as :latest.
-            def canonical(name):
-                return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
-
             for i in reversed(range(self.model.count())):
-                if canonical(self.model.itemText(i)) == canonical(worker.data):
+                if core.model_tag(self.model.itemText(i)) == core.model_tag(worker.data):
                     self.model.removeItem(i)
             self.model.setCurrentIndex(0 if self.model.count() else -1)
             if not self.model.count():
@@ -1342,6 +1366,9 @@ class Window(QMainWindow):
         self.confirmPull(self.model.currentText().strip())
 
     def confirmPull(self, m):
+        if core.cloud_model(m):
+            self.setStatus(self.words["local_only"], "warning")
+            return
         if m and self.confirm(self.t[20] + "\n" + m):
             if m != embeddings.MODEL:
                 self.model.setCurrentText(m)
@@ -1406,7 +1433,7 @@ class Window(QMainWindow):
         query = next(m["content"] for m in reversed(self.messages) if m["role"] == "user")
         prefix = self.skills.prefix(self.skill.currentData(), self.planning)
         payload = dict(model=self.model.currentText().strip(), stream=True)
-        mcp_on = tools and self.mcpToggle.isChecked()
+        approved_servers = []
         web_on = self.webToggle.isChecked()
         first = self.tool_rounds == 0
         if first:
@@ -1416,16 +1443,17 @@ class Window(QMainWindow):
                 from win_desktop import Windows
                 self.computer.platform = Windows(int(self.winId()))
                 self.emergency.start(50)
-            if mcp_on and self.mcp_config.enabled_servers():
-                commands = self.mcp_config.review()
-                mcp_on = approval_dialog(self, self.words["start_servers"] + "\n" + commands)
+            if tools and self.mcpToggle.isChecked():
+                reviewed, commands = self.mcp_manager.review()
+                if reviewed and approval_dialog(self, self.words["start_servers"] + "\n" + commands):
+                    approved_servers = reviewed
 
         def prepare(cancel):
             # Only the worker performs network I/O. Controls remain locked until completion.
             if first:
                 self.turn_context = self.memory.context(query, cancel.is_set)
                 if tools:
-                    specs = self.mcp_manager.refresh(cancel) if mcp_on else []
+                    specs = self.mcp_manager.refresh(approved_servers, cancel)
                     self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
             payload["messages"] = toolreg.chat_messages(self.messages, prefix, self.turn_context)
             if tools:
@@ -1453,7 +1481,7 @@ class Window(QMainWindow):
                 self.setStatus(self.words["disabled"], "warning")
                 return
             text, kind = memory.extract(s)[0]
-            if not self.readonly and not self.save():
+            if not self.save():
                 return
             try:
                 self.memory.remember(text, self.states[self.index]["id"], kind, ["explicit"])
@@ -1462,6 +1490,9 @@ class Window(QMainWindow):
                 return
             self.prompt.clear()
             self.setStatus(self.words["remembered"], "success")
+            return
+        if core.cloud_model(self.model.currentText()):
+            self.setStatus(self.words["local_only"], "warning")
             return
         self.planning = self.planToggle.isChecked() or skills.wants_plan(s)
         message = dict(role="user", content=s)
@@ -1481,7 +1512,9 @@ class Window(QMainWindow):
         self.request(self.agent.isChecked() and not self.planning)
 
     def file(self):
-        p, _ = QFileDialog.getOpenFileName(self, self.t[8])
+        p, _ = QFileDialog.getOpenFileName(
+            self, self.t[8], options=QFileDialog.Option.DontResolveSymlinks
+        )
         if p:
             try:
                 self.insert_attachment(
@@ -1523,12 +1556,25 @@ class Window(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setApplicationVersion(__version__)
+    if "--smoke" in sys.argv:
+        import tempfile
+        smoke_profile = tempfile.TemporaryDirectory(prefix="localagent-smoke-")
+        STORE = pathlib.Path(smoke_profile.name) / "chat.json"
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError:
         pass
     lock = QLockFile(str(STORE.parent / "app.lock"))
-    if "--smoke" not in sys.argv and not lock.tryLock(100) and lock.error() == QLockFile.LockFailedError:
+    if "--smoke" not in sys.argv and not lock.tryLock(100):
+        if lock.error() != QLockFile.LockFailedError:
+            QMessageBox.critical(
+                None, "LocalAgent Desktop",
+                "Cannot lock the profile. Check folder permissions.\n"
+                "无法锁定用户数据，请检查文件夹权限。\n"
+                "プロファイルをロックできません。フォルダーの権限を確認してください。"
+            )
+            sys.exit(1)
         QMessageBox.information(
             None,
             "LocalAgent Desktop",

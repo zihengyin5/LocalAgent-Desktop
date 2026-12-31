@@ -111,6 +111,8 @@ class MemoryStore:
             self.vectors.mode = "TF-IDF"
 
     def _save(self, entries):
+        if self.file.error:
+            raise ValueError(self.file.error)
         while len(entries) > LIMIT:
             oldest = min(entries, key=lambda e: (e["kind"] != "summary", e["created"]))
             entries.remove(oldest)
@@ -124,7 +126,8 @@ class MemoryStore:
         text = text.strip()
         if sensitive(text):
             raise ValueError("Possible credential in memory")
-        if not valid_text(text, MAX_TEXT) or not normalize(text):
+        normalized = normalize(text)
+        if not valid_text(text, MAX_TEXT) or not normalized:
             raise ValueError(f"Memory must contain 1–{MAX_TEXT} characters")
         now = datetime.now(timezone.utc).isoformat()
         for i, entry in enumerate(entries):
@@ -133,7 +136,7 @@ class MemoryStore:
                     if "edited" not in entry["tags"] and entry["text"] != text:
                         entries[i] = dict(entry, text=text, updated=now)
                     return
-            elif entry["kind"] != "summary" and normalize(entry["text"]) == normalize(text):
+            elif entry["kind"] != "summary" and normalize(entry["text"]) == normalized:
                 return
         entries.append(dict(id=uuid4().hex, text=text, kind=kind, created=now,
                             updated=now, source=source, tags=list(tags)))
@@ -149,19 +152,29 @@ class MemoryStore:
         """Commit the turn's declarations and optional rolling excerpt together."""
         if not self.enabled or self.file.error:
             return
-        latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
-        if not latest or latest.get("no_memory") or sensitive(latest["content"]):
+        last = next((i for i in range(len(messages) - 1, -1, -1)
+                     if messages[i]["role"] == "user"), None)
+        if last is None:
             return
-        users = [m["content"] for m in messages if m["role"] == "user" and not m.get("no_memory")
-                 and not sensitive(m["content"])]
-        if not users:
+        latest = messages[last]
+        if (latest.get("no_memory") or latest.get("attachment")
+                or sensitive(latest["content"])):
             return
         entries = self.entries.copy()
-        for text, kind in extract(users[-1]):
+        for text, kind in extract(latest["content"]):
             self._put(entries, text, kind, source, ["auto"])
         if len(messages) > SUMMARY_AFTER:
-            title = users[0].partition("\n")[0][:80]
-            excerpts = users[:3] + (users[-1:] if len(users) > 3 else [])
+            # The rolling excerpt only needs the first three eligible turns
+            # and the latest. Avoid rescanning every past turn for secrets.
+            excerpts = []
+            for i, message in enumerate(messages):
+                if i == last or len(excerpts) == 3:
+                    break
+                if (message["role"] == "user" and not message.get("no_memory")
+                        and not message.get("attachment") and not sensitive(message["content"])):
+                    excerpts.append(message["content"])
+            excerpts.append(latest["content"])
+            title = excerpts[0][:80].partition("\n")[0]
             summary = title + "\n" + "\n".join("• " + " ".join(s.split())[:200] for s in excerpts)
             self._put(entries, summary, "summary", source, ["auto"])
         if entries != self.entries:
@@ -181,20 +194,29 @@ class MemoryStore:
     def delete(self, entry_id):
         self._save([e for e in self.entries if e["id"] != entry_id])
 
+    def delete_source(self, source):
+        if self.file.error:
+            raise ValueError(self.file.error)
+        kept = [entry for entry in self.entries if entry["source"] != source]
+        if len(kept) != len(self.entries):
+            self._save(kept)
+
     def clear(self):
         self._save([])
 
     def retrieve(self, query, k=5, cancelled=lambda: False):
         self.vectors.mode = "TF-IDF"
-        if not self.enabled or not self.entries or k < 1:
+        if not self.enabled or not self.entries or k < 1 or cancelled():
             return []
         wanted = tokens(query[:4096])
-        docs = [tokens(e["text"] + " " + " ".join(e["tags"])) for e in self.entries]
+        docs = (tokens(e["text"] + " " + " ".join(e["tags"])) for e in self.entries)
         scores = lexical(wanted, docs)
         if self.semantic:
             scores = self.vectors.rank("memory", query[:4096],
                                        {e["id"]: e["text"] for e in self.entries},
                                        scores, cancelled)
+        if cancelled():
+            return []
         ranked = [(score, entry) for entry, score in zip(self.entries, scores) if score > 0]
         ranked.sort(key=lambda pair: (pair[0], pair[1]["updated"]), reverse=True)
         return [entry for _, entry in ranked[:k]]

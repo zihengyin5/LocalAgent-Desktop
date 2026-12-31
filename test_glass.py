@@ -67,6 +67,11 @@ class GlassTests(unittest.TestCase):
 
 
 class GlassWindowTests(unittest.TestCase):
+    def setUp(self):
+        import main
+        from qt_test_support import isolate_profile
+        isolate_profile(self, main)
+
     @classmethod
     def setUpClass(cls):
         from qt_test_support import require_qt

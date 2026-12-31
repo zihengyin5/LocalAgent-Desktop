@@ -45,12 +45,48 @@ class ComputerTests(unittest.TestCase):
         for text in ("open Notepad", "打开记事本", "メモ帳を開いて"):
             self.assertEqual(desktop.parse_app(text), "notepad")
         self.enable()
+        self.p.protocol_handler.return_value = r"C:\Apps\Handler.exe"
         self.p.open.side_effect = [False, False, False, True]
         self.act("launch", app="B站")
         self.assertEqual([call.args[0] for call in self.p.open.call_args_list],
                          ["protocol", "exe", "shortcut", "url"])
         for ask, opened in zip(self.ask.call_args_list, self.p.open.call_args_list):
             self.assertIn(opened.args[1], ask.args[0])
+        self.assertIn(r"C:\Apps\Handler.exe", self.ask.call_args_list[0].args[0])
+        self.assertIn("unverified", self.ask.call_args_list[2].args[0])
+        self.assertIn("redirects", self.ask.call_args_list[3].args[0])
+
+    def test_changed_protocol_handler_or_folder_cancels_launch(self):
+        self.enable()
+        self.p.protocol_handler.side_effect = ["first.exe", "second.exe"]
+        with self.assertRaises(desktop.Denied):
+            self.act("launch", app="calculator")
+        self.p.resolve.side_effect = ["original", "different"]
+        with self.assertRaises(desktop.Denied):
+            self.act("open_folder", folder="downloads")
+        self.p.open.assert_not_called()
+
+    def test_log_failure_blocks_further_actions_without_reporting_a_retry(self):
+        self.enable()
+        with patch.object(self.pc.log, "commit", side_effect=OSError("full")):
+            result = self.act("clipboard_write", text="note")
+        self.assertIn("executed", result)
+        self.assertIn("Logging failed", result)
+        with self.assertRaises(desktop.Denied):
+            self.act("clipboard_write", text="repeat")
+        self.p.write.assert_called_once_with("note")
+
+    def test_browser_approval_discloses_network_boundary(self):
+        self.enable()
+        self.ask.return_value = False
+        with patch.object(desktop.web, "resolve_public") as resolve, self.assertRaises(desktop.Denied):
+            self.act("open_url", url="https://example.com/")
+        prompt = self.ask.call_args.args[0]
+        self.assertIn("DNS", prompt)
+        self.assertIn("redirects", prompt)
+        self.assertIn("outside", prompt)
+        resolve.assert_not_called()
+        self.p.open.assert_not_called()
 
     def test_privileged_targets_and_spoofing(self):
         self.enable()

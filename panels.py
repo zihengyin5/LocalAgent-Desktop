@@ -13,6 +13,8 @@ from knowledge import KnowledgeIndex
 from memory import normalize
 
 LABELS = {
+    "local_only": ("Cloud models are not supported", "不支持云端模型", "クラウドモデルは使用できません"),
+    "local_model": ("Choose an installed local model", "请选择已安装的本地模型", "インストール済みのローカルモデルを選んでください"),
     "semantic": ("Hybrid recall · memory and files", "混合检索 · 记忆与文件", "ハイブリッド検索 · 記憶とファイル"),
     "pull_embed": ("Pull embedding model", "下载向量模型", "埋め込みモデル取得"),
     "desktop": ("Desktop", "桌面", "デスクトップ"),
@@ -280,7 +282,10 @@ class SearchPanel(Panel):
         self.search.setEnabled(bool(self.index.root and self.query.text().strip()))
 
     def choose_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, self.words["folder"])
+        folder = QFileDialog.getExistingDirectory(
+            self, self.words["folder"],
+            options=QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks
+        )
         if folder:
             self.start(folder)
 
@@ -330,26 +335,21 @@ class SearchPanel(Panel):
 
 
 class McpTestWorker(QThread):
-    def __init__(self, name, cfg):
+    def __init__(self, client):
         super().__init__()
-        self.name = name
-        self.cfg = cfg
+        self.client = client
         self.error = ""
         self.tools = []
         self.cancel = threading.Event()
 
     def run(self):
-        from mcp import McpClient
-        client = None
         try:
-            client = McpClient(self.name, self.cfg, timeout=20)
-            client.start(self.cancel)
-            self.tools = [t["name"] for t in client.tools]
+            self.client.start(self.cancel)
+            self.tools = [t["name"] for t in self.client.tools]
         except (ValueError, OSError, RecursionError) as exc:
             self.error = str(exc)
         finally:
-            if client:
-                client.close()
+            self.client.close()
 
 
 class McpPanel(Panel):
@@ -402,9 +402,14 @@ class McpPanel(Panel):
             self.args.setPlainText("\n".join(cfg["args"]))
 
     def form_cfg(self):
-        existing = self.config.servers.get(self.name.text().strip(), {})
-        return {**existing, "command": self.command.text().strip(),
-                "args": [a for a in self.args.toPlainText().splitlines() if a.strip()],
+        name = self.name.text().strip()
+        existing = self.config.servers.get(name, {})
+        command = self.command.text().strip()
+        args = [a for a in self.args.toPlainText().splitlines() if a.strip()]
+        same = name == self.current() and command == existing.get("command")
+        return {"command": command, "args": args,
+                "cwd": existing.get("cwd", "") if same else "",
+                "env": existing.get("env", {}) if same and args == existing.get("args") else {},
                 "enabled": existing.get("enabled", True)}
 
     def add_server(self):
@@ -428,12 +433,18 @@ class McpPanel(Panel):
         if self.worker:
             return
         name = self.name.text().strip() or "test"
-        from mcp import startup_text
-        if not approval_dialog(self.window, self.words["start_servers"] + "\n" + startup_text(name, self.form_cfg())):
+        from mcp import McpClient
+        try:
+            client = McpClient(name, self.form_cfg(), timeout=20)
+            details = client.review()
+        except (ValueError, OSError) as exc:
+            self.notice.setText(self.words["failed"] + " · " + str(exc))
+            return
+        if not approval_dialog(self.window, self.words["start_servers"] + "\n" + details):
             return
         self.test.setEnabled(False)
         self.notice.setText(self.window.t[14])
-        self.worker = McpTestWorker(name, self.form_cfg())
+        self.worker = McpTestWorker(client)
         self.worker.finished.connect(self.test_done)
         self.worker.start()
 

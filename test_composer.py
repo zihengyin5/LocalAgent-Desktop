@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from qt_test_support import require_qt
+from qt_test_support import isolate_profile, require_qt
 require_qt()
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QInputMethodEvent
@@ -17,6 +17,7 @@ app = main.QApplication.instance() or main.QApplication([])
 
 class ComposerTests(unittest.TestCase):
     def setUp(self):
+        isolate_profile(self, main)
         with patch.object(main.core, "load", return_value=[[]]):
             self.window = main.Window()
         w = self.window

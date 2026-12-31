@@ -119,11 +119,13 @@ def stream(endpoint, payload, cancel=None, deadline=600):
                 try:
                     r.raw.shutdown()
                 except (AttributeError, OSError, RuntimeError, ValueError):
-                    try:
-                        sock = r.raw._connection.sock or r.raw._fp.fp.raw._sock
-                        sock.shutdown(2)
-                    except (AttributeError, OSError):
-                        pass  # Already closed or released by the reader.
+                    pass
+                try:
+                    sock = r.raw._connection.sock or r.raw._fp.fp.raw._sock
+                    sock.shutdown(2)
+                    sock.close()
+                except (AttributeError, OSError):
+                    pass  # Already closed or released by the reader.
                 return
 
         threading.Thread(target=close_on_cancel, daemon=True).start()

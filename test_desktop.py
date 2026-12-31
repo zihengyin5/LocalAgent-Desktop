@@ -1,10 +1,8 @@
 import os
-import os as _os, unittest as _u
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_test_support import require_qt
 require_qt()
-import unittest as _u
 import threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
@@ -72,8 +70,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_detect(self):
         self.w.services.probe()
-        self.until(lambda: self.w.connected is True)
-        self.assertTrue(self.w.install.isHidden())
+        self.until(lambda: self.w.connected is True and self.w.install.isHidden())
 
     def test_invalid_probe_version_is_offline(self):
         self.server.version_body = b'{"version": ["not a string"]}'

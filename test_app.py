@@ -3,6 +3,8 @@ from pathlib import Path
 from unittest.mock import patch, Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from qt_test_support import require_qt
+require_qt()
 import core, main
 
 app = main.QApplication.instance() or main.QApplication([])
@@ -16,6 +18,158 @@ class Tests(unittest.TestCase):
         p = patch.object(main, "STORE", self.path)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_local_commands_and_recall_across_chats_and_toggle(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.model.clear()
+        for language, command in (("English", "Remember I prefer Oolong"),
+                                  ("中文", "记住我叫小白"), ("日本語", "覚えて私は東京在住です")):
+            w.lang.setCurrentText(language)
+            w.prompt.setDraft(command)
+            self.assertTrue(w.sendButton.isEnabled())
+            w.sendButton.click()
+            self.assertIsNone(w.worker)
+            self.assertEqual(w.status.text(), w.words["remembered"])
+        self.assertEqual(len(w.memory.entries), 3)
+        self.assertEqual(w.memory.entries[0]["source"], w.states[0]["id"])
+        w.model.setCurrentText("demo")
+        w.create()
+        w.skill.setCurrentIndex(1)
+        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+            w.prompt.setDraft("I like Oolong")
+            w.send()
+            self.wait(w)
+            messages = api.call_args.args[1]["messages"]
+            self.assertEqual(messages[0]["role"], "system")
+            self.assertTrue(messages[0]["content"].startswith("Summarize"))
+            self.assertIn("I prefer Oolong", messages[0]["content"])
+            self.assertEqual(len(w.memory.entries), 4)
+            self.assertNotIn("<local_memory>", self.path.read_text(encoding="utf8"))
+            w.memory.set_enabled(False)
+            w.prompt.setDraft("I live in Oolong")
+            w.send()
+            self.wait(w)
+            messages = api.call_args.args[1]["messages"]
+            self.assertNotIn("<local_memory>", str(messages))
+            self.assertNotIn("no_memory", str(messages))
+            w.prompt.setDraft("Remember forever")
+            w.send()
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(len(w.memory.entries), 4)
+        reopened = main.Window()
+        self.addCleanup(reopened.close)
+        self.assertFalse(reopened.memory.enabled)
+        self.assertEqual(reopened.states, w.states)
+
+    def test_plan_progress_survives_deletion_and_restart(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.create()
+        w.prompt.setDraft("计划去东京")
+        with patch.object(core, "stream", return_value=[{"message": {"content": "1. Book\n2. Go"}}]) as api:
+            w.send()
+            self.wait(w)
+        self.assertIn("numbered steps", api.call_args.args[1]["messages"][0]["content"])
+        self.assertEqual(w.checklist.count(), 2)
+        w.checklist.item(1).setCheckState(main.Qt.Checked)
+        self.assertIn("1 / 2", w.planProgress.text())
+        w.history.setCurrentRow(0)
+        self.assertEqual(w.checklist.count(), 0)
+        w.confirm = lambda _: True
+        w.clear()
+        reopened = main.Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.states, w.states)
+        self.assertEqual(reopened.checklist.item(1).checkState(), main.Qt.Checked)
+        with patch.object(core, "save", side_effect=OSError("full")):
+            reopened.checklist.item(0).setCheckState(main.Qt.Checked)
+        self.assertEqual(reopened.checklist.item(0).checkState(), main.Qt.Unchecked)
+
+    def test_panel_actions_and_custom_skill(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        w.memory.remember("first", "a")
+        w.memory.remember("other", "a")
+        for language in main.LANG:
+            w.lang.setCurrentText(language)
+            panel = main.MemoryPanel(w)
+            self.assertEqual(panel.windowTitle(), w.memoryButton.text())
+            self.assertEqual(panel.entries.count(), 2)
+        panel.toggle.click()
+        self.assertFalse(w.memory.enabled)
+        panel.query.setText("first")
+        self.assertEqual(panel.entries.count(), 1)
+        panel.editor.setPlainText("edited")
+        panel.save.click()
+        self.assertEqual(w.memory.entries[0]["text"], "edited")
+        panel.query.clear()
+        panel.delete.click()
+        self.assertEqual(len(w.memory.entries), 1)
+        w.confirm = Mock(side_effect=[False, True])
+        panel.clear.click()
+        self.assertEqual(len(w.memory.entries), 1)
+        panel.clear.click()
+        self.assertEqual(w.memory.entries, [])
+        custom = main.SkillPanel(w)
+        custom.name.setText("Concise")
+        custom.prompt.setPlainText("Keep it short.")
+        custom.add()
+        w.lang.setCurrentText("English")
+        self.assertEqual(w.skill.currentData(), "Concise")
+        with patch.object(core, "stream", return_value=[{"message": {"content": "OK"}}]) as api:
+            w.prompt.setDraft("Hi")
+            w.send()
+            self.wait(w)
+            self.assertEqual(api.call_args.args[1]["messages"][0],
+                             {"role": "system", "content": "Keep it short."})
+
+    def test_folder_worker_inserts_only_on_request(self):
+        folder = self.path.parent / "notes"
+        folder.mkdir()
+        (folder / "note.md").write_text("I prefer coffee")
+        w = main.Window()
+        self.addCleanup(w.close)
+        panel = main.SearchPanel(w)
+
+        def finish():
+            self.assertTrue(panel.worker.wait(5000))
+            app.processEvents()
+            self.assertIsNone(panel.worker, panel.notice.text())
+
+        with patch.object(main.QFileDialog, "getExistingDirectory", return_value=str(folder)):
+            panel.choose.click()
+            finish()
+        panel.query.setText("coffee")
+        panel.search.click()
+        finish()
+        self.assertEqual(panel.results.count(), 1)
+        self.assertEqual(w.prompt.toPlainText(), "")
+        panel.insert.click()
+        self.assertEqual(w.prompt.toPlainText(), "[note.md]\nI prefer coffee")
+        self.assertFalse(w.messages)
+
+    def test_malformed_stream_and_blank_response_allow_retry_without_learning(self):
+        w = main.Window()
+        self.addCleanup(w.close)
+        for message in (None, {"tool_calls": "bad"}, {"content": "   "}):
+            with patch.object(core, "stream", return_value=[{"message": message}]):
+                w.prompt.setDraft("I live in Tokyo")
+                w.send()
+                self.wait_idle(w)
+                self.assertTrue(w.error)
+                self.assertEqual(w.prompt.toPlainText(), "I live in Tokyo")
+                self.assertFalse(w.messages)
+                self.assertFalse(w.memory.entries)
+
+    def test_deeply_nested_history_and_mismatched_metadata_are_read_only(self):
+        for data in ("["*2000 + "]"*2000, '{"chats":[[]],"states":[]}'):
+            self.path.write_text(data)
+            w = main.Window()
+            self.assertTrue(w.readonly)
+            self.assertFalse(w.save())
+            self.assertEqual(self.path.read_text(), data)
+            w.close()
 
     def test_math(self):
         self.assertEqual(core.calculate("-(4+5)/3"), -3)

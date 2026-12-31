@@ -28,7 +28,7 @@ QTextBrowser {
     padding:13px 21px;font-size:16px;color:#f1f5ff;
     border-top-color:rgba(240,248,255,175);
     background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 rgba(94,119,166,88),stop:0.12 rgba(33,47,82,80),stop:1 rgba(12,21,47,74)); }
+        stop:0 rgba(46,64,110,134),stop:0.12 rgba(25,38,72,146),stop:1 rgba(12,21,47,141)); }
 QTextBrowser,QPlainTextEdit {selection-color:white;selection-background-color:#5166a1;placeholder-text-color:#c2cfea;}
 QPlainTextEdit {background:rgba(14,24,54,81);border:1px solid rgba(220,239,255,55);
     border-top-color:rgba(233,244,255,100);border-radius:24px;padding:8px 15px;font-size:16px;}

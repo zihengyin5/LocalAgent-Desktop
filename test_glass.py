@@ -66,6 +66,11 @@ class GlassTests(unittest.TestCase):
 
 
 class GlassWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from qt_test_support import require_qt
+        require_qt()
+
     def test_resize_from_desktop_to_narrow_and_reopen_sidebar(self):
         import os
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

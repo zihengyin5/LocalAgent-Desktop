@@ -62,3 +62,9 @@ python build.py
 ```
 
 `dist/LocalAgent.exe` · [MIT](LICENSE)
+
+## Local agent features
+
+- **Long-term memory (local)** — facts/preferences you state (or say "remember …" / 「记住…」/「覚えて…」) are extracted locally to `~/.localagent-desktop/memory.json`, recalled by relevance in later chats, and shown in the Memory panel where you can search, edit, delete, clear, or turn memory off. Long conversations get an extractive summary entry. Nothing leaves your machine except the recalled snippets sent to your chosen model.
+- **File knowledge search** — pick a folder in the Search panel; text-like files are indexed locally (hidden/binary/oversized skipped), searched with snippets, and only inserted into your draft when you choose.
+- **Skills & plans** — built-in summarize/translate/explain-code/draft-email skills plus your own saved prompt skills; start a message with plan/计划/計画 to get a persisted step checklist.

@@ -75,7 +75,9 @@ class Services(QObject):
                 ok = (
                     reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) == 200
                     and isinstance(data, dict)
-                    and bool(data.get("version"))
+                    and reply.error() == reply.NetworkError.NoError
+                    and isinstance(data.get("version"), str)
+                    and bool(data["version"].strip())
                 )
             except (ValueError, TypeError, RecursionError):
                 ok = False

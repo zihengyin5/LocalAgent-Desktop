@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 import bootstrap, core
+import memory, skills
+from panels import labels, MemoryPanel, SearchPanel, SkillPanel
 from glass_widgets import (
     GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
 )
@@ -79,10 +81,16 @@ class Worker(QThread):
             if self.kind == "chat":
                 for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
                     message = x.get("message", {})
+                    if not isinstance(message, dict):
+                        raise ValueError("Invalid message")
+                    calls = message.get("tool_calls")
+                    if calls is not None:
+                        if not isinstance(calls, list) or len(self.calls) + len(calls) > 4:
+                            raise ValueError("Unexpected tool calls")
+                        self.calls.extend(calls)
                     content = message.get("content", "")
                     if not isinstance(content, str):
                         raise ValueError("Invalid message content")
-                    self.calls.extend(message.get("tool_calls") or [])
                     if content:
                         self.chunk.emit(content)
             elif self.kind == "delete":
@@ -243,11 +251,18 @@ class Window(QMainWindow):
         self._bootstrap_busy = False
         self._retry_text = ""
         self.readonly = False
+        self.directory = STORE.parent
+        self.memory = memory.MemoryStore(self.directory)
+        self.skills = skills.Registry(self.directory)
+        self.states = []
+        self.planning = False
         try:
-            self.chats = core.load(STORE)
-        except (ValueError, OSError):
+            self.chats = core.load(STORE, self.states)
+        except (ValueError, OSError, RecursionError):
             self.chats = [[]]
             self.readonly = True
+        if not self.states:
+            self.states = [core.conversation() for _ in self.chats]
         self.drafts = [""] * len(self.chats)
         self.index = 0
         self.messages = self.chats[0]
@@ -267,7 +282,7 @@ class Window(QMainWindow):
         self.sidebar.setMaximumWidth(320)
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(15, 20, 15, 16)
-        side.setSpacing(12)
+        side.setSpacing(8)
         self.splitter.addWidget(self.sidebar)
         self._sidebar_hidden = False
         brand = QLabel("LocalAgent")
@@ -288,6 +303,25 @@ class Window(QMainWindow):
         self.new.setObjectName("newChat")
         side.addWidget(self.new)
         self.new.clicked.connect(self.create)
+        self.memoryButton = QPushButton()
+        self.memoryButton.clicked.connect(lambda: self.panel(MemoryPanel))
+        self.filesButton = QPushButton()
+        self.filesButton.clicked.connect(lambda: self.panel(SearchPanel))
+        side.addWidget(self.memoryButton)
+        side.addWidget(self.filesButton)
+        skill_row = QHBoxLayout()
+        self.skill = GlassComboBox()
+        self.skill.setMinimumWidth(80)
+        self.skill.currentTextChanged.connect(self.skill.setToolTip)
+        self.skill.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.addSkill = QPushButton("+")
+        self.addSkill.setFixedWidth(38)
+        self.addSkill.clicked.connect(lambda: self.panel(SkillPanel))
+        skill_row.addWidget(self.skill, 1)
+        skill_row.addWidget(self.addSkill)
+        side.addLayout(skill_row)
+        self.planToggle = GlassCheckBox()
+        side.addWidget(self.planToggle)
         self.historyLabel = QLabel()
         self.historyLabel.setObjectName("sectionTitle")
         side.addWidget(self.historyLabel)
@@ -401,6 +435,16 @@ class Window(QMainWindow):
         self.chat = Conversation()
         self.chat.setReadOnly(True)
         layout.addWidget(self.chat, 1)
+        self.planProgress = QPushButton()
+        self.planProgress.setCheckable(True)
+        self.planProgress.setChecked(True)
+        self.checklist = QListWidget()
+        self.checklist.setWordWrap(True)
+        self.checklist.setFixedHeight(106)
+        self.checklist.itemChanged.connect(self.check_step)
+        self.planProgress.toggled.connect(self.show_plan)
+        layout.addWidget(self.planProgress)
+        layout.addWidget(self.checklist)
         composer = QFrame()
         composer.setObjectName("composer")
         shadow(composer)
@@ -453,6 +497,54 @@ class Window(QMainWindow):
         layout.addWidget(self.status)
         self.lang.currentTextChanged.connect(self.translate)
         self.translate(self.lang.currentText())
+
+    def panel(self, panel_type):
+        dialog = panel_type(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def fill_skills(self, selected=None):
+        self.skill.clear()
+        self.skill.addItem(self.words["skill"])
+        for key in skills.BUILTINS:
+            self.skill.addItem(self.words[key], key)
+        for name in self.skills.file.data:
+            self.skill.addItem(name, name)
+        if selected:
+            self.skill.setCurrentIndex(self.skill.findData(selected))
+
+
+    def update_progress(self):
+        steps = self.states[self.index]["plan"]
+        total = len(steps)
+        done = sum(step["done"] for step in steps)
+        expanded = self.planProgress.isChecked()
+        arrow = "▾" if expanded else "▸"
+        self.planProgress.setText(f"{arrow}  {self.words['plan']}   {done} / {total}")
+        self.planProgress.setVisible(bool(total))
+        self.checklist.setVisible(bool(total) and expanded)
+
+    def show_plan(self):
+        self.update_progress()
+        steps = self.states[self.index]["plan"]
+        with QSignalBlocker(self.checklist):
+            self.checklist.clear()
+            for step in steps:
+                item = QListWidgetItem(step["text"], self.checklist)
+                item.setCheckState(Qt.Checked if step["done"] else Qt.Unchecked)
+
+    def check_step(self, item):
+        step = self.states[self.index]["plan"][self.checklist.row(item)]
+        old = step["done"]
+        step["done"] = item.checkState() == Qt.Checked
+        if not self.save():
+            step["done"] = old
+        # Keep the list intact during itemChanged and preserve its scroll position.
+        with QSignalBlocker(self.checklist):
+            item.setCheckState(Qt.Checked if step["done"] else Qt.Unchecked)
+        self.update_progress()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -612,7 +704,7 @@ class Window(QMainWindow):
             and self.worker is None
             and self.services.pull is None
             and self.bootstrap_worker is None
-            and bool(self.model.currentText().strip())
+            and (bool(self.model.currentText().strip()) or bool(memory.explicit(text)))
         )
 
     def updateSendState(self):
@@ -787,6 +879,14 @@ class Window(QMainWindow):
         t = self.t
         for b, i in zip(self.buttons, [0, 1, 2, 4, 5, 3]):
             b.setText(LANG[l][i])
+        self.words = labels(l)
+        self.memoryButton.setText(self.words["memory"])
+        self.filesButton.setText(self.words["files"])
+        self.addSkill.setToolTip(self.words["add_skill"])
+        self.addSkill.setAccessibleName(self.words["add_skill"])
+        self.fill_skills(self.skill.currentData())
+        self.planToggle.setText(self.words["plan"])
+        self.show_plan()
         self.new.setText("+  " + t[0])
         self.remove.setText(t[1])
         self.extra = EXTRA[l].split("|")
@@ -820,6 +920,9 @@ class Window(QMainWindow):
             t[19] if self.readonly else "Ollama   ·   127.0.0.1:11434",
             "warning" if self.readonly else "normal",
         )
+        problem = self.memory.file.error or self.memory.settings.error or self.skills.file.error
+        if problem and not self.readonly:
+            self.setStatus(self.words["failed"] + " · " + problem, "warning")
         self.remove.setEnabled(not self.readonly)
         self.resizePrompt()
         self.updateSendState()
@@ -862,23 +965,26 @@ class Window(QMainWindow):
         self.index = i
         self.messages = self.chats[i]
         self.prompt.setDraft(self.drafts[i])
+        self.show_plan()
         self.render()
 
     def create(self):
         self.chats.append([])
+        self.states.append(core.conversation())
         self.drafts.append("")
         self.select(len(self.chats) - 1)
         self.save()
         self.prompt.setFocus()
 
-    def save(self, chats=None):
+    def save(self, chats=None, states=None):
         if self.readonly:
             self.setStatus(self.t[19], "warning")
             return False
         try:
-            core.save(STORE, self.chats if chats is None else chats)
+            core.save(STORE, self.chats if chats is None else chats,
+                      self.states if states is None else states)
             return True
-        except OSError as e:
+        except (OSError, ValueError, RecursionError) as e:
             self.setStatus(self.t[16] + " · " + str(e), "error")
             return False
 
@@ -902,17 +1008,21 @@ class Window(QMainWindow):
             remaining = self.chats[: self.index] + self.chats[self.index + 1 :]
             # Commit the deletion before discarding any in-memory drafts.
             updated = remaining or [[]]
-            if not self.save(updated):
+            states = self.states[:self.index] + self.states[self.index + 1:]
+            states = states or [core.conversation()]
+            if not self.save(updated, states):
                 return
             self._retry_text = ""
             self.retryChat.hide()
             self.chats = updated
+            self.states = states
             self.drafts.pop(self.index)
             if not remaining:
                 self.drafts = [""]
             self.index = min(self.index, len(self.chats) - 1)
             self.messages = self.chats[self.index]
             self.prompt.setDraft(self.drafts[self.index])
+            self.show_plan()
             self.render()
 
     def start(self, k, d):
@@ -942,6 +1052,12 @@ class Window(QMainWindow):
             self.lang,
             self.model,
             self.agent,
+            self.memoryButton,
+            self.filesButton,
+            self.skill,
+            self.addSkill,
+            self.planToggle,
+            self.checklist,
             self.retryChat,
         ]
         for b in self.controls:
@@ -985,6 +1101,8 @@ class Window(QMainWindow):
 
     def done(self):
         worker = self.worker
+        worker.deleteLater()
+        warning = ""
         if worker.kind == "delete" and not self.error:
             # Ollama treats an omitted tag as :latest.
             def canonical(name):
@@ -1031,13 +1149,21 @@ class Window(QMainWindow):
                             raise ValueError(self.status.text())
                         self.request(False)
                         return
-                    if not answer:
+                    if not answer.strip():
                         raise ValueError("Empty response")
                     self.messages.append(dict(role="assistant", content=answer))
+                    if self.planning:
+                        steps = skills.parse_plan(answer)
+                        if steps:
+                            self.states[self.index]["plan"] = steps
+                            self.planProgress.setChecked(True)
+                            self.show_plan()
+                        else:
+                            warning = self.words["no_steps"]
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
             if self.error:
-                if answer:
+                if answer.strip():
                     self.messages.append(
                         dict(
                             role="assistant",
@@ -1070,7 +1196,12 @@ class Window(QMainWindow):
         self.unlock()
         saved = self.save() if worker.kind == "chat" else True
         if not self.error and saved:
-            self.setStatus(self.t[6], "success")
+            if worker.kind == "chat":
+                try:
+                    self.memory.complete(self.messages, self.states[self.index]["id"])
+                except (OSError, ValueError) as exc:
+                    warning = self.words["failed"] + " · " + str(exc)
+            self.setStatus(warning or self.t[6], "warning" if warning else "success")
         if self.closing:
             self.closing = False
             self.close()
@@ -1099,11 +1230,14 @@ class Window(QMainWindow):
             self.start("delete", m)
 
     def request(self, tools):
-        payload = dict(
-            model=self.model.currentText().strip(),
-            messages=self.messages.copy(),
-            stream=True,
-        )
+        # Build a transient prefix on both the initial and calculator requests.
+        # Local metadata and retrieved memories never become chat messages on disk.
+        query = next(m["content"] for m in reversed(self.messages) if m["role"] == "user")
+        prefix = self.skills.prefix(self.skill.currentData(), self.planning,
+                                    self.memory.context(query))
+        messages = [dict(role="system", content=prefix)] if prefix else []
+        messages.extend({k: v for k, v in m.items() if k != "no_memory"} for m in self.messages)
+        payload = dict(model=self.model.currentText().strip(), messages=messages, stream=True)
         if tools:
             payload["tools"] = core.TOOLS
         self.chat.append_stream("\n" + self.t[12] + "\n")
@@ -1115,7 +1249,26 @@ class Window(QMainWindow):
             if s and not self.model.currentText().strip():
                 self.setStatus(self.t[22], "warning")
             return
-        self.messages.append(dict(role="user", content=s))
+        if memory.explicit(s):
+            if not self.memory.enabled:
+                self.setStatus(self.words["disabled"], "warning")
+                return
+            text, kind = memory.extract(s)[0]
+            if not self.readonly and not self.save():
+                return
+            try:
+                self.memory.remember(text, self.states[self.index]["id"], kind, ["explicit"])
+            except (OSError, ValueError) as exc:
+                self.setStatus(self.words["failed"] + " · " + str(exc), "error")
+                return
+            self.prompt.clear()
+            self.setStatus(self.words["remembered"], "success")
+            return
+        self.planning = self.planToggle.isChecked() or skills.wants_plan(s)
+        message = dict(role="user", content=s)
+        if not self.memory.enabled:
+            message["no_memory"] = True
+        self.messages.append(message)
         if not self.save() and not self.readonly:
             self.messages.pop()
             self.render()

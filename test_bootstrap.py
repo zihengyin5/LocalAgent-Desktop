@@ -3,9 +3,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-import bootstrap, core, main
-
-app = main.QApplication.instance() or main.QApplication([])
+import bootstrap, core
+from qt_test_support import require_qt
 
 
 class FindTests(unittest.TestCase):
@@ -305,6 +304,13 @@ class EnsureTests(unittest.TestCase):
 
 
 class WindowSetupTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global main, app
+        require_qt()
+        import main
+        app = main.QApplication.instance() or main.QApplication([])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

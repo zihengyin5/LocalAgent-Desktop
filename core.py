@@ -1,8 +1,10 @@
 from contextlib import contextmanager
-import json, tempfile, math, threading, time
+import json, math, threading, time
 import ast, operator, pathlib, platform, subprocess
 import psutil, requests
 import os, shutil
+from uuid import uuid4
+from storage import write_json
 
 BASE = "http://127.0.0.1:11434"
 
@@ -35,8 +37,9 @@ def hardware(sample_gpu=True):
             stderr=subprocess.DEVNULL,
         )
         gpu, m, available, busy = s.splitlines()[0].rsplit(",", 3)
-        vram = float(m) / 1024
-        free = float(available) / 1024
+        total, unused = float(m) / 1024, float(available) / 1024
+        if math.isfinite(total) and 0 <= unused <= total:
+            vram, free = total, unused
         load = int(busy)
     except (KeyError, OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
@@ -109,7 +112,7 @@ def stream(endpoint, payload, cancel=None, deadline=600):
 
         def close_on_cancel():
             while not finished.wait(0.1):
-                if not cancel.is_set() and time.monotonic() < expires:
+                if (cancel is None or not cancel.is_set()) and time.monotonic() < expires:
                     continue
                 # Interrupt a blocked read without competing with the reader
                 # to close its buffered response. Older urllib3 lacks shutdown.
@@ -123,8 +126,7 @@ def stream(endpoint, payload, cancel=None, deadline=600):
                         pass  # Already closed or released by the reader.
                 return
 
-        if cancel is not None:
-            threading.Thread(target=close_on_cancel, daemon=True).start()
+        threading.Thread(target=close_on_cancel, daemon=True).start()
         try:
             for line in r.iter_lines():
                 if cancel is not None and cancel.is_set():
@@ -244,10 +246,25 @@ def tool_result(call, approve):
         return "Invalid expression"
 
 
-def load(path):
-    if not path.exists():
-        return [[]]
-    data = json.loads(path.read_text(encoding="utf8"))
+def conversation():
+    return {"id": uuid4().hex, "plan": []}
+
+
+def valid_state(state):
+    return (
+        isinstance(state, dict)
+        and isinstance(state.get("id"), str) and bool(state["id"].strip())
+        and isinstance(state.get("plan"), list)
+        and all(isinstance(step, dict) and isinstance(step.get("text"), str)
+                and isinstance(step.get("done"), bool) for step in state["plan"])
+    )
+
+
+def load(path, states=None):
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+    except FileNotFoundError:
+        data = []
     chats = (
         [data]
         if isinstance(data, list)
@@ -265,23 +282,20 @@ def load(path):
                 or not isinstance(m.get("content"), str)
             ):
                 raise ValueError("Invalid message")
+    metadata = data.get("states") if isinstance(data, dict) else None
+    if metadata is None:
+        metadata = [conversation() for _ in chats]
+    if (not isinstance(metadata, list) or len(metadata) != len(chats)
+            or not all(map(valid_state, metadata))
+            or len({c["id"] for c in metadata}) != len(chats)):
+        raise ValueError("Invalid conversation metadata")
+    if states is not None:
+        states.extend(metadata)
     return chats
 
 
-def write_json(path, data):
-    """Replace atomically and remove the temporary file even on flush failure."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle = tempfile.NamedTemporaryFile(
-        dir=path.parent, mode="w", encoding="utf8", delete=False
-    )
-    tmp = pathlib.Path(handle.name)
-    try:
-        with handle:
-            json.dump(data, handle, ensure_ascii=False)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def save(path, chats):
-    write_json(path, {"chats": chats})
+def save(path, chats, states=None):
+    data = {"chats": chats}
+    if states is not None:
+        data["states"] = states
+    write_json(path, data)

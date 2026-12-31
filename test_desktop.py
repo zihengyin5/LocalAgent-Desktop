@@ -1,6 +1,8 @@
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from qt_test_support import require_qt
+require_qt()
 import threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
@@ -16,7 +18,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'{"version":"1.0"}')
+        self.wfile.write(getattr(self.server, "version_body", b'{"version":"1.0"}'))
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
@@ -70,6 +72,19 @@ class NetworkTests(unittest.TestCase):
         self.w.services.probe()
         self.until(lambda: self.w.connected is True)
         self.assertTrue(self.w.install.isHidden())
+
+    def test_invalid_probe_version_is_offline(self):
+        self.server.version_body = b'{"version": ["not a string"]}'
+        self.w.services.probe()
+        self.until(lambda: self.w.connected is False)
+
+    def test_stalled_stream_times_out_even_without_cancel_handle(self):
+        self.server.mode = "wait"
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            list(core.stream("/api/chat", {}, deadline=0.4))
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertFalse(self.server.timed_out)
 
     def test_cancel_retry(self):
         self.server.mode = "wait"
@@ -144,6 +159,13 @@ class DesktopTests(unittest.TestCase):
         h = dict(ram=32, available=2, vram=24, free_vram=1)
         self.assertEqual(core.recommend(h), "qwen2.5:0.5b")
         self.assertEqual(core.recommend(dict(h, free_vram=9)), "qwen2.5:7b")
+
+    def test_invalid_gpu_memory_cannot_poison_recommendation(self):
+        with patch("core.subprocess.check_output", return_value="GPU, nan, inf, 40"), \
+                patch("core.shutil.which", return_value="/usr/bin/nvidia-smi"):
+            h = core.hardware()
+        self.assertEqual(h["vram"], 0)
+        self.assertIsNone(h["free_vram"])
 
     def test_gpu(self):
         with patch(

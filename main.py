@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QInputDialog,
     QLineEdit,
+    QMenu,
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
@@ -522,7 +523,9 @@ class Window(QMainWindow):
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.history.setTextElideMode(Qt.ElideRight)
         side.addWidget(self.history, 1)
-        self.history.currentRowChanged.connect(self.select)
+        self.history.currentRowChanged.connect(self.select_row)
+        self.history.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self.history_menu)
         self.remove = QPushButton()
         self.remove.setProperty("danger", True)
         side.addWidget(self.remove)
@@ -1575,20 +1578,34 @@ class Window(QMainWindow):
         with QSignalBlocker(self.history):
             # Only the active chat's title can change during a response.
             rebuild = refresh_history or self.history.count() != len(self.chats)
+            # Display order: pinned first, stable otherwise. Rows carry
+            # the real chat index in UserRole; chats/states never move.
+            order = sorted(range(len(self.chats)),
+                           key=lambda i: (not (i < len(self.states)
+                                               and self.states[i].get("pinned")), i))
             if rebuild:
                 self.history.clear()
-            rows = range(len(self.chats)) if rebuild else (self.index,)
+            rows = order if rebuild else (self.index,)
             for i in rows:
                 chat = self.chats[i]
-                first = chat[0]["content"].partition("\n")[0] if chat else ""
-                title = first.strip()[:256] or self.t[0]
+                state = self.states[i] if i < len(self.states) else {}
+                title = core.chat_title(chat, state, self.t[0])
+                marks = ("📌 " if state.get("pinned") else "") + \
+                        ("★ " if state.get("favorite") else "")
+                title = marks + title
                 if rebuild:
                     item = QListWidgetItem(self.history_icon, title, self.history)
+                    item.setData(Qt.UserRole, i)
                 else:
-                    item = self.history.item(i)
+                    item = next((self.history.item(r)
+                                 for r in range(self.history.count())
+                                 if self.history.item(r).data(Qt.UserRole) == i), None)
+                    if item is None:
+                        continue
                     item.setText(title)
                 item.setToolTip("<qt>" + escape(title) + "</qt>")
-            self.history.setCurrentRow(self.index)
+            self.history.setCurrentRow(order.index(self.index)
+                                       if self.index in order else -1)
         self.filter_history(self.historyFilter.text())
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
         self.chat.sync(self.messages, roles)
@@ -1600,10 +1617,65 @@ class Window(QMainWindow):
             bar.setValue(bar.maximum())
 
     def filter_history(self, text):
-        needle = text.strip().casefold()
         for row in range(self.history.count()):
             item = self.history.item(row)
-            item.setHidden(bool(needle) and needle not in item.text().casefold())
+            i = item.data(Qt.UserRole)
+            state = self.states[i] if i is not None and i < len(self.states) else {}
+            item.setHidden(i is None or not core.chat_matches(self.chats[i], state, text))
+
+    def select_row(self, row):
+        item = self.history.item(row) if row >= 0 else None
+        if item is not None and item.data(Qt.UserRole) is not None:
+            self.select(item.data(Qt.UserRole))
+
+    def history_menu(self, pos):
+        item = self.history.itemAt(pos)
+        if item is None:
+            return
+        row = item.data(Qt.UserRole)
+        state = self.states[row]
+        menu = QMenu(self)
+        actions = {}
+        if not self.readonly:
+            for key, flag in (("chat_pin", "pinned"), ("chat_favorite", "favorite"),
+                              ("chat_archive", "archived")):
+                label = self.words["chat_un" + key[5:]] if state.get(flag) \
+                    else self.words[key]
+                actions[menu.addAction(label)] = flag
+            menu.addSeparator()
+        export = menu.addAction(self.words["chat_export"])
+        chosen = menu.exec(self.history.mapToGlobal(pos))
+        if chosen in actions:
+            flag = actions[chosen]
+            state[flag] = not state.get(flag)
+            if self.save(sync=True):
+                self.render(refresh_history=True)
+            else:
+                state[flag] = not state[flag]
+        elif chosen is export:
+            self.export_chat(row)
+
+    def export_chat(self, row):
+        title = core.chat_title(self.chats[row], self.states[row], self.t[0])
+        path, selected = QFileDialog.getSaveFileName(
+            self, self.words["chat_export"], core.export_filename(title, "md"),
+            "Markdown (*.md);;Text (*.txt);;JSON (*.json)")
+        if not path:
+            return
+        fmt = ("json" if path.lower().endswith(".json")
+               else "txt" if path.lower().endswith(".txt")
+               else "md" if path.lower().endswith(".md")
+               else "json" if "JSON" in selected
+               else "txt" if "Text" in selected else "md")
+        if not path.lower().endswith("." + fmt):
+            path += "." + fmt
+        try:
+            pathlib.Path(path).write_text(
+                core.export_chat(self.chats[row], fmt, title),
+                encoding="utf-8", newline="\n")
+            self.setStatus(path, "normal")
+        except OSError as error:
+            self.setStatus(self.words["failed"] + " · " + str(error), "warning")
 
     def select(self, i):
         if i < 0:
@@ -1702,37 +1774,21 @@ class Window(QMainWindow):
                 error = str(e)
             with self._save_condition:
                 self._save_writing = False
-                # Record the outcome before anyone is told about it:
-                # the finished slot and flush_save waiters must see
-                # this result, and a newer queued write overwrites it
-                # with its own.
+                # Record before notifying: flush_save waiters and the
+                # deferred-close handler must see this outcome, and a
+                # newer queued write overwrites it with its own.
                 self._save_error = error
-            # Emit before notifying flush_save waiters.  The signals
-            # are queued to the UI thread, so a waiter that returns
-            # and then pumps events must find them already posted;
-            # notifying first let flush_save return in the gap before
-            # the emit, and the completion slot (memory commit,
-            # deferred close) then landed at an arbitrary later
-            # event-loop turn -- in tests, after the profile temp
-            # directory had already been cleaned up.
+                self._save_condition.notify_all()
             if error:
                 self.save_failed.emit(error)
             self.save_finished.emit()
-            with self._save_condition:
-                self._save_condition.notify_all()
 
     def _save_busy(self):
         with self._save_condition:
             return self._save_pending is not None or self._save_writing
 
     def flush_save(self, timeout=None):
-        """Wait for queued history writes; True only if they landed.
-
-        When this returns because the writer went idle, the
-        save_finished signal is already queued to the UI thread, so
-        pumping events next deterministically delivers the completion
-        handling (status, memory commit, deferred close).
-        """
+        """Wait for queued history writes; True only if they landed."""
         with self._save_condition:
             idle = self._save_condition.wait_for(
                 lambda: self._save_pending is None and not self._save_writing,

@@ -688,7 +688,8 @@ def tool_result(call, approve):
 
 
 def conversation():
-    return {"id": uuid4().hex, "plan": []}
+    return {"id": uuid4().hex, "plan": [], "pinned": False,
+            "archived": False, "favorite": False}
 
 
 def valid_state(state):
@@ -698,7 +699,65 @@ def valid_state(state):
         and isinstance(state.get("plan"), list) and len(state["plan"]) <= 50
         and all(isinstance(step, dict) and valid_text(step.get("text"), 500)
                 and isinstance(step.get("done"), bool) for step in state["plan"])
+        # Library flags (v1.0); absent in pre-v1 histories = False.
+        and all(type(state.get(key, False)) is bool
+                for key in ("pinned", "archived", "favorite"))
+        and ("title" not in state or valid_text(state["title"], 256))
     )
+
+
+def chat_title(chat, state=None, fallback="New chat"):
+    if state and isinstance(state.get("title"), str) and state["title"].strip():
+        return state["title"].strip()[:256]
+    first = chat[0]["content"].partition("\n")[0] if chat else ""
+    return first.strip()[:256] or fallback
+
+
+def chat_matches(chat, state, needle):
+    """Full-text history search: title + every message body.
+
+    Case-insensitive substring (works for CJK without tokenisation).
+    Empty needle matches everything not archived; archived chats only
+    surface when the user actually searches, so the sidebar stays clean
+    without hiding data."""
+    needle = (needle or "").strip().casefold()
+    if not needle:
+        return not (state and state.get("archived"))
+    if needle in chat_title(chat, state, "").casefold():
+        return True
+    return any(needle in str(m.get("content", "")).casefold() for m in chat)
+
+
+def export_chat(chat, fmt="md", title="LocalAgent chat"):
+    """Serialise one conversation for user-chosen export.
+
+    Only role + content leave the profile: tool_calls metadata and
+    internal flags (attachment/no_memory) are never exported."""
+    messages = [{"role": m["role"], "content": m["content"]}
+                for m in chat
+                if isinstance(m, dict) and m.get("role") in ("user", "assistant", "tool")
+                and isinstance(m.get("content"), str)]
+    if fmt == "json":
+        return json.dumps({"title": title, "messages": messages},
+                          ensure_ascii=False, indent=2) + "\n"
+    if fmt == "txt":
+        lines = [title, ""]
+        lines += [f"{m['role']}: {m['content']}" for m in messages]
+        return "\n\n".join(lines) + "\n"
+    if fmt == "md":
+        lines = ["# " + " ".join(str(title).split()), ""]
+        for m in messages:
+            lines += [f"## {m['role']}", "", m["content"], ""]
+        return "\n".join(lines)
+    raise ValueError("Unsupported export format")
+
+
+def export_filename(title, fmt="md"):
+    """Safe default export name: no path separators or Windows-illegal
+    characters, no trailing dots/spaces, bounded length."""
+    name = "".join("-" if c in '<>:"/\\|?*' or ord(c) < 32 else c
+                   for c in str(title)).strip(" .")[:80].strip(" .")
+    return (name or "localagent-chat") + "." + fmt
 
 
 def load(path, states=None):

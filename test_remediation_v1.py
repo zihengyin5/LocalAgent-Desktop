@@ -213,16 +213,20 @@ class TaskEngineRemediationTests(unittest.TestCase):
 
 
 class I18nConsistencyTests(unittest.TestCase):
-    def test_label_tables_have_equal_segment_counts(self):
-        # Positional label tuples: one missing segment in any
-        # language silently shifts every later label. Lock counts.
-        import ui
-        for table in (ui.WORDS, ui.EXTRA, ui.SETUP):
-            counts = {lang: len(text.split("|"))
-                      for lang, text in table.items()}
-            self.assertEqual(len(set(counts.values())), 1, counts)
-            for text in table.values():
-                self.assertNotIn("||", text)
+    def test_label_tables_have_identical_named_keys(self):
+        # Named keys replaced pipe-joined positional tables, where
+        # one missing segment silently shifted every later label.
+        # Lock identical, non-empty key sets across languages.
+        import i18n
+        for table in (i18n.BUTTONS, i18n.WORDS, i18n.EXTRA, i18n.SETUP):
+            self.assertEqual(set(table), set(i18n.LANGUAGES))
+            key_sets = {lang: set(strings) for lang, strings in table.items()}
+            self.assertEqual(len({frozenset(v) for v in key_sets.values()}), 1,
+                             key_sets)
+            for strings in table.values():
+                self.assertTrue(all(isinstance(v, str) and v.strip()
+                                    for v in strings.values()))
+        self.assertEqual(set(i18n.SEND_HINT), set(i18n.LANGUAGES))
 
 
 class MirrorFallbackTests(unittest.TestCase):

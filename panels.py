@@ -1,14 +1,12 @@
 """Local agent controls. All folder work starts with an explicit dialog action."""
-import threading
 import sys
 import time
 import core
 import embeddings
 import model_center
-import model_client
 import privacy
 from PySide6.QtGui import QPixmap
-from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker, Signal
+from PySide6.QtCore import QEasingCurve, Qt, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidgetItem, QPlainTextEdit, QSlider, QVBoxLayout,
@@ -21,6 +19,7 @@ from design import GLASS_OPACITY, MOTION, PANEL_SIZE, SPACE, clamp_glass_opacity
 from PySide6.QtCore import QPropertyAnimation
 from knowledge import DEFAULT_LIBRARY_NAME, KnowledgeIndex, format_citation
 from memory import expired, normalize, parse_time, pinned
+from workers import CompareWorker, IndexWorker, McpTestWorker
 
 LABELS = {
     "tools_short": ("Tools", "工具", "ツール"),
@@ -635,39 +634,6 @@ class SkillPanel(Panel):
             self.accept()
 
 
-class IndexWorker(QThread):
-    progress = Signal(int, int)
-
-    def __init__(self, index, folder=None, query=None, scope="current"):
-        super().__init__()
-        self.index = index
-        self.folder = folder
-        self.query = query
-        self.scope = scope
-        self.results = []
-        self.error = ""
-        self.cancelled = False
-        self.skipped = 0
-
-    def run(self):
-        try:
-            if self.query is None:
-                result = self.index.rebuild(
-                    self.folder, self.isInterruptionRequested,
-                    progress=lambda done, total: self.progress.emit(done, total))
-                self.cancelled = result is None
-            else:
-                self.results = self.index.search(
-                    self.query, self.isInterruptionRequested, self.scope)
-                self.skipped = getattr(self.index, "last_search_skipped", 0)
-                self.cancelled = self.isInterruptionRequested()
-        except Exception as exc:
-            # Any failure must surface as an error, never as
-            # "no results" (the old narrow except let other types
-            # kill the thread silently).
-            self.error = str(exc) or type(exc).__name__
-
-
 class SearchPanel(Panel):
     def __init__(self, window):
         super().__init__(window, "files")
@@ -843,7 +809,7 @@ class SearchPanel(Panel):
                 self.words["kb_indexing"].format(done=done, total=total)))
         self.worker.finished.connect(self.finished_work)
         self.refresh()
-        self.notice.setText(self.window.t[14])
+        self.notice.setText(self.window.t["working"])
         self.worker.start()
 
     def finished_work(self):
@@ -878,29 +844,9 @@ class SearchPanel(Panel):
         if self.worker:
             self.closing = True
             self.worker.requestInterruption()
-            self.notice.setText(self.window.extra[23])
+            self.notice.setText(self.window.extra["cancelling"])
         else:
             super().reject()
-
-class McpTestWorker(QThread):
-    def __init__(self, client):
-        super().__init__()
-        self.client = client
-        self.error = ""
-        self.tools = []
-        self.cancel = threading.Event()
-
-    def run(self):
-        try:
-            self.client.start(self.cancel)
-            self.tools = [t["name"] for t in self.client.tools]
-        except Exception as exc:
-            # Never report "OK · 0 tools" for a crashed test: any
-            # exception type becomes a visible failure.
-            self.error = str(exc) or type(exc).__name__
-            self.tools = []
-        finally:
-            self.client.close()
 
 
 class McpPanel(Panel):
@@ -1001,7 +947,7 @@ class McpPanel(Panel):
         for field in (self.name, self.command, self.args, self.entries, self.add,
                       self.delete, self.toggle, self.test):
             field.setEnabled(False)
-        self.notice.setText(self.window.t[14])
+        self.notice.setText(self.window.t["working"])
         self.worker = McpTestWorker(client)
         self.worker.finished.connect(self.test_done)
         self.worker.start()
@@ -1023,7 +969,7 @@ class McpPanel(Panel):
     def reject(self):
         if self.worker:
             self.worker.cancel.set()
-            self.notice.setText(self.window.t[14])
+            self.notice.setText(self.window.t["working"])
         else:
             super().reject()
 
@@ -1049,7 +995,7 @@ def approval_dialog(window, text, preview=None, title=None):
     details.setReadOnly(True)
     details.setPlainText(text)
     layout.addWidget(details)
-    yes, no = QPushButton(window.t[17]), QPushButton(window.t[18])
+    yes, no = QPushButton(window.t["confirm"]), QPushButton(window.t["cancel"])
     yes.setAutoDefault(False)
     no.setDefault(True)
     no.setFocus()
@@ -1367,59 +1313,6 @@ class SettingsPanel(Panel):
     def reset_opacity(self):
         self.slider.setValue(GLASS_OPACITY["default"])
         self.save_opacity()
-
-
-class CompareWorker(QThread):
-    """Sequential same-prompt runs on two installed local models.
-
-    chat_once has no mid-request cancel, so cancellation is checked
-    between models and a result that lands after cancel is reported
-    as cancelled, never shown as a fresh answer. The manually
-    selected chat model is untouched: models run by name only.
-    """
-
-    progress = Signal(str)
-    done = Signal(list)
-
-    def __init__(self, models, prompt):
-        super().__init__()
-        self.models = models
-        self.prompt = prompt
-        self.cancel_event = threading.Event()
-
-    def cancel(self):
-        self.cancel_event.set()
-
-    def run(self):
-        results = []
-        for model in self.models:
-            if self.cancel_event.is_set():
-                results.append({"model": model, "status": "cancelled"})
-                continue
-            self.progress.emit(model)
-            started = time.monotonic()
-            try:
-                text = model_client.select_client().chat_once(
-                    model, [{"role": "user", "content": self.prompt}],
-                    timeout=(2, 120))
-            except Exception as exc:
-                status = "cancelled" if self.cancel_event.is_set() else "error"
-                results.append({"model": model, "status": status,
-                                "error": str(exc)[:400],
-                                "elapsed": time.monotonic() - started})
-                continue
-            if self.cancel_event.is_set():
-                results.append({"model": model, "status": "cancelled",
-                                "elapsed": time.monotonic() - started})
-            else:
-                results.append({"model": model, "status": "ok", "text": text,
-                                "elapsed": time.monotonic() - started})
-        try:
-            rows = model_center.compare_rows(results)
-        except Exception:
-            rows = [{"model": r["model"], "status": "error",
-                     "error": "result formatting failed"} for r in results]
-        self.done.emit(rows)
 
 
 class ComparePanel(Panel):

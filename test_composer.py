@@ -127,7 +127,7 @@ class ComposerTests(unittest.TestCase):
     def test_localized_hints(self):
         w = self.window
         w.connection(True)
-        for language in main.LANG:
+        for language in main.LANGUAGES:
             w.lang.setCurrentText(language)
             for hint in (w.prompt.placeholderText(), w.prompt.toolTip(),
                          w.sendButton.toolTip(), w.chat.placeholderText()):

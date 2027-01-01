@@ -112,7 +112,7 @@ class NetworkTests(unittest.TestCase):
         self.server.mode = "ok"
         self.w.retry.click()
         self.until(lambda: self.w.services.pull is None)
-        self.assertEqual(self.w.status.text(), self.w.extra[8])
+        self.assertEqual(self.w.status.text(), self.w.extra["download_complete"])
         self.assertTrue(self.w.model.isEnabled())
 
     def test_pull_success_requires_local_metadata_before_selection(self):
@@ -157,7 +157,7 @@ class NetworkTests(unittest.TestCase):
         self.until(lambda: self.w.worker is None)
         self.assertFalse(self.server.timed_out)
         self.assertEqual(self.w.prompt.toPlainText(), "question")
-        self.assertEqual(self.w.status.text(), self.w.extra[14])
+        self.assertEqual(self.w.status.text(), self.w.extra["generation_stopped"])
 
 
 class DesktopTests(unittest.TestCase):

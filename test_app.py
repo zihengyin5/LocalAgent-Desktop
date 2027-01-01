@@ -109,7 +109,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(w.close)
         w.memory.remember("first", "a")
         w.memory.remember("other", "a")
-        for language in main.LANG:
+        for language in main.LANGUAGES:
             w.lang.setCurrentText(language)
             panel = main.MemoryPanel(w)
             self.assertEqual(panel.windowTitle(), w.memoryButton.text())
@@ -246,9 +246,9 @@ class Tests(unittest.TestCase):
 
     def test_ui(self):
         w = main.Window()
-        for lang in main.LANG:
+        for lang in main.LANGUAGES:
             w.lang.setCurrentText(lang)
-            self.assertEqual(w.buttons[-1].text(), main.LANG[lang][3])
+            self.assertEqual(w.buttons[-1].text(), main.BUTTONS[lang]["send"])
         w.prompt.setPlainText("draft")
         w.create()
         w.history.setCurrentRow(0)
@@ -494,7 +494,7 @@ class Tests(unittest.TestCase):
             self.wait_idle(w)
         self.assertEqual(w.messages[0]["content"], "question")
         self.assertIn("partial", w.messages[1]["content"])
-        self.assertIn(w.extra[15], w.messages[1]["content"])
+        self.assertIn(w.extra["generation_interrupted"], w.messages[1]["content"])
 
     def test_partial_answer_matching_a_previous_turn_is_preserved(self):
         w = main.Window()
@@ -513,7 +513,7 @@ class Tests(unittest.TestCase):
             w.prompt.setPlainText("again")
             w.send()
             self.wait_idle(w)
-        self.assertEqual(w.messages[-1]["content"], "same\n\n" + w.extra[15])
+        self.assertEqual(w.messages[-1]["content"], "same\n\n" + w.extra["generation_interrupted"])
         self.assertEqual(core.load(self.path), w.chats)
 
     def test_failed_stream_restores_question(self):

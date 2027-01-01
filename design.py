@@ -40,11 +40,11 @@ _DARK = {
 }
 _LIGHT = {
     "window": "#e8eef5", "surface": "#f4f8fc", "chat": "#eef3f9",
-    "text": "#16283c", "muted": "#47617c", "accent": "#0b7a63",
+    "text": "#16283c", "muted": "#425a74", "accent": "#0b7a63",
     "accent_hover": "#0a6b57", "accent_pressed": "#085c4b", "ink": "#ffffff",
-    "border": "#a9bfd4", "border_strong": "#7d99b5",
+    "border": "#a9bfd4", "border_strong": "#64809e",
     "hover": "#d7e4f0", "pressed": "#c3d5e8", "selected": "#bfd9ea",
-    "disabled_bg": "#dde6ef", "disabled_text": "#6d8299",
+    "disabled_bg": "#dde6ef", "disabled_text": "#54687e",
     "warning": "#8a5a00", "error": "#b3263a", "success": "#0b7a63",
     "busy": "#1d5fa8", "code_bg": "#e3ebf4", "code_text": "#1c2b3a",
     "user": "#0b7a63", "assistant": "#1d5fa8", "tool": "#8a5a00",
@@ -62,6 +62,27 @@ _LIGHT = {
     "selection": "#2f6ea8", "selection_text": "white",
 }
 THEMES = {"dark": _DARK, "light": _LIGHT}
+
+
+def _luminance(hex_color):
+    """WCAG 2.x relative luminance of an opaque ``#rrggbb`` color."""
+    value = hex_color.lstrip("#")
+    channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+              for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast_ratio(foreground, background):
+    """WCAG contrast ratio (1..21) between two opaque ``#rrggbb`` colors.
+
+    Translucent glass surfaces composite over unknown backdrops, so
+    the locked pairs in the tests use the opaque window/surface/chat
+    bases the glass tints are derived from.
+    """
+    first, second = _luminance(foreground), _luminance(background)
+    lighter, darker = max(first, second), min(first, second)
+    return (lighter + 0.05) / (darker + 0.05)
 
 
 def _saved_theme():

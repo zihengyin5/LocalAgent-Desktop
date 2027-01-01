@@ -1,5 +1,5 @@
-import copy, importlib, os, sys, pathlib, requests, threading, math, time
-from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker, QLocale
+import copy, importlib, os, sys, pathlib, threading, math, time
+from PySide6.QtCore import Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker, QLocale
 from PySide6.QtGui import QColor, QDesktopServices, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,309 +28,14 @@ from glass_widgets import (
     GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, SmoothListWidget, line_icon, shadow,
 )
 from design import COLLAPSE, COMPACT, METRICS, MOTION, SIDEBAR, SHORT, SPACE, THEME, motion_enabled
-from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP, SEND_HINT
+from ui import COMPACT_STYLE, STYLE
+from i18n import BUTTONS, EXTRA, LANGUAGES, SEND_HINT, SETUP, WORDS
 from services import Services
 from version import __version__
 from rendering import Conversation, transcript
+from workers import BootstrapWorker, ToolWorker, UpdateWorker, Worker
 
 STORE = pathlib.Path.home() / ".localagent-desktop" / "chat.json"
-LANG = {
-    "中文": [
-        "刷新模型",
-        "下载模型",
-        "删除模型",
-        "发送",
-        "读取文件",
-        "计算",
-        "清空聊天",
-    ],
-    "English": [
-        "Refresh",
-        "Pull model",
-        "Delete model",
-        "Send",
-        "Read file",
-        "Calculate",
-        "Clear chat",
-    ],
-    "日本語": [
-        "更新",
-        "モデル取得",
-        "モデル削除",
-        "送信",
-        "ファイル読込",
-        "計算",
-        "履歴消去",
-    ],
-}
-
-
-class Worker(QThread):
-    chunk = Signal()
-    failed = Signal(str)
-    result = Signal(list)
-    plan_ready = Signal()
-
-    def __init__(self, kind, data, prepare=None):
-        super().__init__()
-        self.prepare = prepare
-        self.kind = kind
-        self.data = data
-        self.calls = []
-        self.pending = []
-        self.pending_thinking = []
-        self.thinking = []
-        self.buffer_lock = threading.Lock()
-        self.cancel_event = threading.Event()
-        self.metrics = generation.GenerationMetrics(time.monotonic())
-
-    def cancel(self):
-        self.cancel_event.set()
-
-    def take_chunks(self):
-        with self.buffer_lock:
-            pending, self.pending = self.pending, []
-        return "".join(pending)
-
-    def take_thinking(self):
-        with self.buffer_lock:
-            pending, self.pending_thinking = self.pending_thinking, []
-        return "".join(pending)
-
-    def run(self):
-        try:
-            if self.kind == "chat":
-                # Measured from request start (prepare included): the
-                # first-token time is what the user actually waited.
-                self.metrics = generation.GenerationMetrics(time.monotonic())
-                if self.prepare:
-                    self.prepare(self.cancel_event)
-                if self.cancel_event.is_set():
-                    raise core.StreamCancelled
-                total = 0
-                for x in model_client.select_client().stream_chat(
-                        self.data, cancel=self.cancel_event):
-                    self.metrics.note_event(x)
-                    message = x.get("message", {})
-                    if not isinstance(message, dict):
-                        raise ValueError("Invalid message")
-                    calls = message.get("tool_calls")
-                    if calls is not None:
-                        if not isinstance(calls, list) or len(self.calls) + len(calls) > 4:
-                            raise ValueError("Unexpected tool calls")
-                        self.calls.extend(calls)
-                    content = message.get("content", "")
-                    thinking = message.get("thinking", "")
-                    if not isinstance(content, str) or not isinstance(thinking, str):
-                        raise ValueError("Invalid message content")
-                    if thinking:
-                        self.metrics.note_text(thinking, time.monotonic())
-                        # Reasoning models (gpt-oss, qwen3, deepseek-r1)
-                        # may think for a long time before any answer
-                        # token.  Thinking is counted for metrics and
-                        # shown only as a "thinking" status, never as
-                        # chat text: gpt-oss reasoning leaked into the
-                        # transcript as an assistant message before a
-                        # tool call.  Only final content is displayed
-                        # or saved.
-                        thinking.encode("utf8")
-                        total += len(thinking)
-                        if total > 1024 * 1024:
-                            raise ValueError("Oversized reply")
-                        self.thinking.append(thinking)
-                        with self.buffer_lock:
-                            wake = not self.pending and not self.pending_thinking
-                            self.pending_thinking.append(thinking)
-                        if wake:
-                            self.chunk.emit()
-                    total += len(content)
-                    if total > 1024 * 1024:
-                        raise ValueError("Oversized reply")
-                    if content:
-                        self.metrics.note_text(content, time.monotonic())
-                        content.encode("utf8")
-                        # At most one outstanding wake-up while the UI batches tokens.
-                        with self.buffer_lock:
-                            wake = not self.pending
-                            self.pending.append(content)
-                        if wake:
-                            self.chunk.emit()
-            elif self.kind == "delete":
-                model_client.select_client().delete_model(self.data)
-            elif self.kind == "refresh":
-                names = model_client.select_client().list_models()
-                # Probe capabilities here, off the UI thread, so the
-                # result handler can tell a custom embedding model
-                # (unknown name, embedding-only) from a chat model.
-                core.chat_models(names)
-                self.result.emit(names)
-        except core.StreamCancelled:
-            self.failed.emit("cancelled")
-        except core.LocalModelError:
-            self.failed.emit("local_model")
-        except requests.ConnectionError:
-            self.failed.emit("offline")
-        except Exception as e:
-            self.failed.emit("cancelled" if self.cancel_event.is_set() else str(e)[:400])
-        finally:
-            self.metrics.finish(time.monotonic())
-
-
-class ToolWorker(QThread):
-    """Executes user-approved tool calls off the UI thread."""
-
-    needs = Signal(str, object)
-    progress = Signal(str, str)  # tool name, begin/ok/fail
-
-    def __init__(self, calls, offered, rounds, manager, computer, engine=None):
-        super().__init__()
-        self.calls = calls
-        self.offered = offered
-        self.rounds = rounds
-        self.manager = manager
-        self.computer = computer
-        self.engine = engine or task_engine.TaskEngine()
-        self.cancel_event = threading.Event()
-        self.decision = threading.Event()
-        self.approved = False
-        self.results = []
-        self.error = ""
-
-    def cancel(self):
-        self.cancel_event.set()
-        self.decision.set()
-
-    def ask(self, text, preview):
-        self.decision.clear()
-        self.approved = False
-        if self.cancel_event.is_set():
-            return False
-        try:
-            self.engine.transition("WAITING_APPROVAL")
-        except task_engine.TaskError:
-            pass
-        self.needs.emit(text, preview)
-        # Approval waiting counts against the task deadline: an
-        # approval that arrives after it must not execute the tool.
-        self.decision.wait(timeout=max(0.0, self.engine.remaining()))
-        if self.engine.expired():
-            self.approved = False
-        try:
-            if self.engine.state == "WAITING_APPROVAL":
-                self.engine.transition("RUNNING")
-        except task_engine.TaskError:
-            pass
-        if self.approved and self.engine.state == "PAUSED":
-            # Paused during the approval dialog: do not execute
-            # until resumed (or cancelled).
-            if not self.engine.wait_if_paused(self.cancel_event):
-                return False
-        return self.approved and not self.cancel_event.is_set()
-
-    def run(self):
-        try:
-            if self.engine.state == "QUEUED":
-                self.engine.transition("RUNNING")
-            self.results = toolreg.dispatch(
-                self.calls, self.offered, self.rounds, self.ask,
-                self.cancel_event, self.manager, self.computer,
-                engine=self.engine,
-                on_event=lambda name, phase: self.progress.emit(name, phase))
-        except toolreg.ToolError:
-            self.cancel_event.set()
-        except Exception as exc:
-            # An unexpected dispatch failure is a task failure, not
-            # a user cancellation; tools_done reports it as such.
-            self.error = str(exc)[:400] or type(exc).__name__
-
-
-class UpdateWorker(QThread):
-    """GitHub Release check / verified download, off the UI thread."""
-
-    done = Signal(object, str)
-
-    def __init__(self, release=None):
-        super().__init__()
-        self.release = release  # None = check only
-        self.cancel_event = threading.Event()
-
-    def cancel(self):
-        self.cancel_event.set()
-
-    def run(self):
-        try:
-            if self.release is None:
-                self.done.emit(updater.fetch_latest(), "")
-            else:
-                path = updater.download(self.release, cancel=self.cancel_event)
-                self.done.emit(path, "")
-        except Exception as exc:
-            self.done.emit(None, str(exc)[:300])
-
-
-class BootstrapWorker(QThread):
-    """First-run setup: check, wait for the user's confirmation, then
-    provision Ollama + the default model (see bootstrap.py)."""
-
-    progress = Signal(str, int, str)
-    needs = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.cancel_event = threading.Event()
-        self.decision = threading.Event()
-        self.approved = False
-        self.outcome = (False, "cancelled", "")
-        self.models = []
-        self.executable = None
-
-    def approve(self, value):
-        self.approved = value
-        self.decision.set()
-
-    def cancel(self):
-        self.cancel_event.set()
-        self.decision.set()
-
-    def run(self):
-        try:
-            reason = bootstrap.needs_setup(self.models)
-            if self.cancel_event.is_set():
-                return
-            if not reason:
-                models = self.models
-                chat = [n for n in models if not core.known_non_chat(n)]
-                model = (
-                    bootstrap.DEFAULT_MODEL
-                    if bootstrap.DEFAULT_MODEL in chat
-                    else chat[0]
-                )
-                self.outcome = (True, "", model)
-                return
-            if reason == "start" and sys.platform == "win32":
-                self.executable = bootstrap.find_ollama()
-                if self.executable is None:
-                    raise bootstrap.BootstrapError("Ollama path changed. Retry setup.")
-            self.needs.emit(reason)
-            self.decision.wait()
-            if self.cancel_event.is_set():
-                self.outcome = (False, "cancelled", "")
-                return
-            if not self.approved:
-                self.outcome = (False, "declined", "")
-                return
-            model = bootstrap.ensure_ready(
-                progress=lambda stage, percent, detail="": self.progress.emit(
-                    stage, percent, detail
-                ),
-                cancel=self.cancel_event,
-                expected_executable=self.executable,
-            )
-            self.outcome = (True, "", model)
-        except (bootstrap.BootstrapCancelled, core.StreamCancelled):
-            self.outcome = (False, "cancelled", "")
-        except Exception as e:
-            self.outcome = (False, str(e), "")
 
 
 class Composer(QPlainTextEdit):
@@ -531,9 +236,9 @@ class Window(QMainWindow):
         side.addLayout(branding)
         side.addSpacing(5)
         self.lang = GlassComboBox()
-        self.lang.addItems(LANG)
+        self.lang.addItems(LANGUAGES)
         saved_language = self.memory.language
-        if saved_language not in LANG:
+        if saved_language not in LANGUAGES:
             locale = QLocale.system().name().lower()
             saved_language = ("中文" if locale.startswith("zh")
                               else "日本語" if locale.startswith("ja") else "English")
@@ -921,6 +626,7 @@ class Window(QMainWindow):
     def update_copy(self, selected=False):
         if hasattr(self, "words"):
             self.copyButton.setText(self.words["copy_selection" if selected else "copy_reply"])
+            self.copyButton.setAccessibleName(self.copyButton.text())
             self.copyButton.setVisible(selected or bool(self.last_reply()))
 
     def last_reply(self):
@@ -1093,6 +799,8 @@ class Window(QMainWindow):
         expanded = self.planProgress.isChecked()
         arrow = "▾" if expanded else "▸"
         self.planProgress.setText(f"{arrow}  {self.words['plan']}   {done} / {total}")
+        self.planProgress.setAccessibleName(
+            f"{self.words['plan']} {done} / {total}")
         self.planProgress.setVisible(bool(total))
         self.planBar.setVisible(bool(total))
         self.planBar.setRange(0, max(1, total))
@@ -1198,13 +906,13 @@ class Window(QMainWindow):
         if worker is None or worker.cancel_event.is_set():
             return
         path = "\n" + str(worker.executable) if worker.executable else ""
-        approved = self.confirm(self.setup[0] + path)
+        approved = self.confirm(self.setup["prompt"] + path)
         if self.bootstrap_worker is not worker or worker.cancel_event.is_set():
             return
         if not approved:
             worker.approve(False)
             return
-        self.cancel.setText(self.t[18])
+        self.cancel.setText(self.t["cancel"])
         self._bootstrap_locked = True
         self.lock()
         self.install.setEnabled(False)
@@ -1216,16 +924,16 @@ class Window(QMainWindow):
         worker.approve(True)
 
     def bootstrap_progress(self, stage, percent, detail):
-        index = {
-            "check": 1,
-            "download_installer": 2,
-            "verify": 3,
-            "install": 4,
-            "start": 5,
-            "pull": 6,
-            "done": 7,
-        }.get(stage, 1)
-        text = self.setup[index]
+        key = {
+            "check": "checking",
+            "download_installer": "downloading_installer",
+            "verify": "verifying_signature",
+            "install": "installing",
+            "start": "starting_engine",
+            "pull": "downloading_model",
+            "done": "done",
+        }.get(stage, "checking")
+        text = self.setup[key]
         if stage == "pull":
             text += " " + bootstrap.DEFAULT_MODEL
         if detail:
@@ -1240,7 +948,7 @@ class Window(QMainWindow):
         try:
             bootstrap.save_marker(self.setup_marker(), **values)
         except (OSError, ValueError, RecursionError):
-            self.setStatus(self.t[16] + " · setup.json", "warning")
+            self.setStatus(self.t["save_failed"] + " · setup.json", "warning")
 
     def bootstrap_finished(self):
         ok, error, model = self.bootstrap_worker.outcome
@@ -1253,7 +961,7 @@ class Window(QMainWindow):
         self._bootstrap_busy = False
         locked = self._bootstrap_locked
         if locked:
-            self.cancel.setText(self.extra[5])
+            self.cancel.setText(self.extra["cancel_download"])
             self._bootstrap_locked = False
             self.cancel.setEnabled(True)
             self.cancel.hide()
@@ -1283,7 +991,7 @@ class Window(QMainWindow):
                     self.model.addItem(model)
                 self.model.setCurrentText(model)
             if locked:
-                self.setStatus(self.setup[7], "success")
+                self.setStatus(self.setup["done"], "success")
                 self.services.probe()
                 self.refresh()
         elif error in ("declined", "cancelled"):
@@ -1292,12 +1000,12 @@ class Window(QMainWindow):
             self.save_setup_marker(setup_done=False,
                                    setup_declined=error == "declined")
             if error == "cancelled":
-                self.setStatus(self.setup[9], "warning")
+                self.setStatus(self.setup["cancelled"], "warning")
         else:
             # A failure is not a user decline: keep the guide
             # eligible next launch instead of suppressing it forever.
             self.save_setup_marker(setup_done=False, setup_declined=False)
-            self.setStatus(self.setup[8] + " · " + error, "error")
+            self.setStatus(self.setup["failed"] + " · " + error, "error")
             self.services.probe()
         self.updateSetupButton()
 
@@ -1401,20 +1109,20 @@ class Window(QMainWindow):
             # Connected but model list not verified yet reads as
             # checking, never as ready to chat.
             text = (self.words["guide_checking_models"]
-                    if self.connected else self.extra[19])
+                    if self.connected else self.extra["connecting"])
         elif state == "offline":
-            text = self.extra[20]
+            text = self.extra["not_connected"]
         elif state == "no_model":
-            text = self.extra[21]
+            text = self.extra["no_model"]
         else:
-            text = self.extra[22] + "\n" + self.words["guide_first_chat"]
-        self.chat.empty_title = self.t[0] if state == "ready" else "Ollama"
+            text = self.extra["start_new_chat"] + "\n" + self.words["guide_first_chat"]
+        self.chat.empty_title = self.t["new_chat"] if state == "ready" else "Ollama"
         self.chat.setPlaceholderText(text + "\n" + SEND_HINT[self.lang.currentText()])
         self.chat.setAccessibleDescription(text if not self.messages else "")
 
     def cancelDownload(self):
         self.cancel.setEnabled(False)
-        self.setStatus(self.extra[23], "warning")
+        self.setStatus(self.extra["cancelling"], "warning")
         if self._bootstrap_locked:
             self.bootstrap_worker.cancel()
         else:
@@ -1534,7 +1242,7 @@ class Window(QMainWindow):
                 # land any queued history write before restarting.
                 if not self.flush_save():
                     self.setStatus(
-                        self.t[16] + " · " + self._save_error, "error")
+                        self.t["save_failed"] + " · " + self._save_error, "error")
                     return
                 try:
                     updater.install_and_restart(
@@ -1562,7 +1270,7 @@ class Window(QMainWindow):
             self.open_catalog()
         elif sys.platform == "win32":
             self.maybe_bootstrap(force=True)
-        elif self.confirm(self.extra[9]):
+        elif self.confirm(self.extra["install_prompt"]):
             QDesktopServices.openUrl(QUrl("https://ollama.com/download"))
 
     def updateSetupButton(self):
@@ -1571,7 +1279,7 @@ class Window(QMainWindow):
         self.install.setVisible(state in ("offline", "no_model"))
         if hasattr(self, "words"):
             label = (self.words["guide_get_model"]
-                     if state == "no_model" else self.extra[3])
+                     if state == "no_model" else self.extra["install_ollama"])
             self.install.setText(label)
             self.install.setToolTip(label)
             self.install.setAccessibleName(label)
@@ -1579,7 +1287,8 @@ class Window(QMainWindow):
     def connection(self, online):
         self.connected = online
         self.connectionLabel.setText(
-            "●  Ollama  ·  " + self.extra[0 if online is None else 1 if online else 2]
+            "●  Ollama  ·  " + self.extra["checking" if online is None
+                                   else "connected" if online else "offline"]
         )
         self.connectionLabel.setObjectName("connected" if online else "offline")
         style = self.connectionLabel.style()
@@ -1596,17 +1305,17 @@ class Window(QMainWindow):
                 state = model_center.onboarding_state(
                     self.connected, self.hasLocalModels)
                 if state == "offline":
-                    self.setStatus(self.extra[20], "warning")
+                    self.setStatus(self.extra["not_connected"], "warning")
                 elif state == "no_model":
-                    self.setStatus(self.extra[21], "warning")
+                    self.setStatus(self.extra["no_model"], "warning")
 
     def metrics(self, h):
         self.stats = h
         self.suggest = core.recommend(h)
         low = h["available"] < 2 and (h["free_vram"] or 0) < 2
         self.info.setText(
-            self.extra[12].replace(". ", ".\n").replace("，", "，\n")
-            if low else self.t[2] + "\n" + self.suggest + "  ↗"
+            self.extra["low_memory"].replace(". ", ".\n").replace("，", "，\n")
+            if low else self.t["suggested_model"] + "\n" + self.suggest + "  ↗"
         )
         self.info.setEnabled(
             not low and not self.worker and not self.tool_worker and not self._bootstrap_locked
@@ -1640,7 +1349,7 @@ class Window(QMainWindow):
         self.setStatus(f"{getattr(self, 'lastModel', '')} · {status}", "busy")
         self.transfer.setRange(0, 100 if percent >= 0 else 0)
         if percent >= 0:
-            self.transfer.setFormat(self.extra[10] + "  %p%")
+            self.transfer.setFormat(self.extra["current_layer"] + "  %p%")
             self.transfer.setValue(percent)
 
     def retryDownload(self):
@@ -1654,7 +1363,7 @@ class Window(QMainWindow):
         self.transfer.hide()
         self.retry.setVisible(bool(error or cancelled))
         self.setStatus(
-            error or self.extra[7 if cancelled else 8],
+            error or self.extra["download_cancelled" if cancelled else "download_complete"],
             "error" if error else "warning" if cancelled else "success",
         )
         self.unlock()
@@ -1689,9 +1398,11 @@ class Window(QMainWindow):
             self.memory.set_language(l)
         except (OSError, ValueError):
             pass
-        self.t = WORDS[l].split("|")
+        self.t = dict(WORDS[l])
         t = self.t
-        self.button_labels = [LANG[l][i] for i in [0, 1, 2, 4, 5, 3]]
+        self.button_labels = [BUTTONS[l][key] for key in
+                              ("refresh", "pull_model", "delete_model",
+                               "read_file", "calculate", "send")]
         for b, label in zip(self.buttons, self.button_labels):
             b.setText(label)
             b.setToolTip(label)
@@ -1718,7 +1429,7 @@ class Window(QMainWindow):
                            and self.task_engine.state == "PAUSED"
                            else self.words["task_pause"])
         for toggle, short, description in (
-            (self.agent, self.words["tools_short"], t[4]),
+            (self.agent, self.words["tools_short"], t["allow_tools"]),
             (self.webToggle, self.words["web_short"], self.words["web"]),
             (self.mcpToggle, "MCP", self.words["mcp_on"]),
         ):
@@ -1733,23 +1444,23 @@ class Window(QMainWindow):
         self.fill_skills(self.skill.currentData())
         self.planToggle.setText(self.words["plan"])
         self.show_plan()
-        self.new.setText("+  " + t[0])
-        self.remove.setText(t[1])
-        self.extra = EXTRA[l].split("|")
-        self.setup = SETUP[l].split("|")
-        self.install.setText(self.extra[3])
-        self.install.setToolTip(self.extra[3])
-        self.install.setAccessibleName(self.extra[3])
-        self.check.setText(self.extra[4])
-        self.check.setToolTip(self.extra[4])
-        self.check.setAccessibleName(self.extra[4])
+        self.new.setText("+  " + t["new_chat"])
+        self.remove.setText(t["delete_chat"])
+        self.extra = dict(EXTRA[l])
+        self.setup = dict(SETUP[l])
+        self.install.setText(self.extra["install_ollama"])
+        self.install.setToolTip(self.extra["install_ollama"])
+        self.install.setAccessibleName(self.extra["install_ollama"])
+        self.check.setText(self.extra["check_again"])
+        self.check.setToolTip(self.extra["check_again"])
+        self.check.setAccessibleName(self.extra["check_again"])
         if self.update_worker is None:
             self._update_button_idle()
         self.settingsButton.setAccessibleName(self.words["settings"])
-        self.cancel.setText(self.extra[5])
-        self.stop.setText(self.extra[13])
+        self.cancel.setText(self.extra["cancel_download"])
+        self.stop.setText(self.extra["stop"])
         self.stop.setShortcut("Escape")
-        self.retryChat.setText(self.extra[16])
+        self.retryChat.setText(self.extra["retry"])
         self.editButton.setText(self.words["edit_message"])
         self.editButton.setToolTip(self.words["edit_message_hint"])
         self.editButton.setAccessibleName(self.words["edit_message_hint"])
@@ -1761,9 +1472,9 @@ class Window(QMainWindow):
         self.branchNext.setToolTip(self.words["branch_next"])
         self.branchNext.setAccessibleName(self.words["branch_next"])
         self.update_branch_controls()
-        self.toggleSidebar.setToolTip(self.extra[17])
-        self.toggleSidebar.setAccessibleName(self.extra[17])
-        self.historyLabel.setText(t[25])
+        self.toggleSidebar.setToolTip(self.extra["toggle_sidebar"])
+        self.toggleSidebar.setAccessibleName(self.extra["toggle_sidebar"])
+        self.historyLabel.setText(t["history"])
         with QSignalBlocker(self.historyView):
             self.historyView.clear()
             for view in core.CHAT_VIEWS:
@@ -1773,24 +1484,45 @@ class Window(QMainWindow):
         self.historyView.setAccessibleName(self.words["view_" + self.history_view])
         self.historyFilter.setPlaceholderText(self.words["history_filter"])
         self.historyFilter.setAccessibleName(self.words["history_filter"])
-        self.history.setAccessibleName(t[25])
-        self.prompt.setAccessibleName(t[3])
-        self.model.setAccessibleName(self.extra[18])
+        self.history.setAccessibleName(t["history"])
+        self.prompt.setAccessibleName(t["message_hint"])
+        self.model.setAccessibleName(self.extra["models"])
         self.lang.setAccessibleName("Language")
-        self.chat.setAccessibleName(t[25])
-        self.status.setAccessibleName(t[6])
-        self.transfer.setAccessibleName(self.extra[10])
+        self.chat.setAccessibleName(t["history"])
+        self.status.setAccessibleName(t["ready"])
+        self.transfer.setAccessibleName(self.extra["current_layer"])
         self.sendButton.setToolTip(SEND_HINT[l])
         self.prompt.setToolTip(SEND_HINT[l])
-        self.retry.setText(self.extra[6])
-        self.info.setToolTip(self.extra[11])
+        self.retry.setText(self.extra["retry_download"])
+        self.info.setToolTip(self.extra["use_suggestion"])
+        # Accessible names for controls whose visible text carries
+        # decoration ("+ ", "● ", dynamic counts) or is only a short
+        # form; screen readers should hear the plain action.
+        for widget, name in (
+            (self.new, t["new_chat"]),
+            (self.remove, t["delete_chat"]),
+            (self.memoryButton, self.words["memory"]),
+            (self.filesButton, self.words["files"]),
+            (self.catalogButton, self.words["catalog"]),
+            (self.mcpButton, self.words["mcp"]),
+            (self.desktopButton, self.words["desktop"]),
+            (self.planToggle, self.words["plan"]),
+            (self.cancel, self.extra["cancel_download"]),
+            (self.retry, self.extra["retry_download"]),
+            (self.retryChat, self.extra["retry"]),
+            (self.stop, self.extra["stop"]),
+            (self.pause, self.pause.text()),
+            (self.info, self.extra["use_suggestion"]),
+            (self.model.lineEdit(), self.extra["models"]),
+        ):
+            widget.setAccessibleName(name)
         self.metrics(self.stats)
         self.connection(self.connected)
-        self.model.lineEdit().setPlaceholderText(t[22])
-        self.prompt.setHint(t[3])
+        self.model.lineEdit().setPlaceholderText(t["choose_model"])
+        self.prompt.setHint(t["message_hint"])
         self.updatePlaceholder()
         self.setStatus(
-            t[19] if self.readonly else "Ollama   ·   127.0.0.1:11434",
+            t["history_unavailable"] if self.readonly else "Ollama   ·   127.0.0.1:11434",
             "warning" if self.readonly else "normal",
         )
         problem = (self.memory.file.error or self.memory.settings.error
@@ -1823,7 +1555,7 @@ class Window(QMainWindow):
             for i in rows:
                 chat = self.chats[i]
                 state = self.states[i] if i < len(self.states) else {}
-                title = core.chat_title(chat, state, self.t[0])
+                title = core.chat_title(chat, state, self.t["new_chat"])
                 marks = ("📌 " if state.get("pinned") else "") + \
                         ("★ " if state.get("favorite") else "")
                 title = marks + title
@@ -1841,7 +1573,8 @@ class Window(QMainWindow):
             self.history.setCurrentRow(order.index(self.index)
                                        if self.index in order else -1)
         self.filter_history(self.historyFilter.text())
-        roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
+        roles = {role: self.t["role_" + role]
+                 for role in ("user", "assistant", "tool")}
         self.chat.sync(self.messages, roles)
         self.update_branch_controls()
         self.chat.setAccessibleDescription("" if self.messages else self.chat.placeholderText())
@@ -1902,7 +1635,7 @@ class Window(QMainWindow):
             self.restore_export()
 
     def export_chat(self, row):
-        title = core.chat_title(self.chats[row], self.states[row], self.t[0])
+        title = core.chat_title(self.chats[row], self.states[row], self.t["new_chat"])
         path, selected = QFileDialog.getSaveFileName(
             self, self.words["chat_export"], core.export_filename(title, "md"),
             "Markdown (*.md);;Text (*.txt);;JSON (*.json)")
@@ -2069,7 +1802,7 @@ class Window(QMainWindow):
                 or self.bootstrap_worker is not None:
             return True
         if not self.model.currentText().strip():
-            self.setStatus(self.t[22], "warning")
+            self.setStatus(self.t["choose_model"], "warning")
             return True
         if core.cloud_model(self.model.currentText()):
             self.setStatus(self.words["local_only"], "warning")
@@ -2200,7 +1933,7 @@ class Window(QMainWindow):
         self.drafts.append("")
         self.select(len(self.chats) - 1)
         if not self.save() and not self.readonly:
-            self.setStatus(self.t[16], "error")
+            self.setStatus(self.t["save_failed"], "error")
         self.prompt.setFocus()
 
     def _history_chars(self, chats, states):
@@ -2236,7 +1969,7 @@ class Window(QMainWindow):
         """
         self._last_save_queued = False
         if self.readonly:
-            self.setStatus(self.t[19], "warning")
+            self.setStatus(self.t["history_unavailable"], "warning")
             return False
         chats = self.chats if chats is None else chats
         states = self.states if states is None else states
@@ -2259,7 +1992,7 @@ class Window(QMainWindow):
                             core.save(snapshot[0], snapshot[1], snapshot[2])
                         except Exception as e:
                             self._save_error = str(e)
-                            self.setStatus(self.t[16] + " · " + str(e), "error")
+                            self.setStatus(self.t["save_failed"] + " · " + str(e), "error")
                             return False
                         self._save_error = ""
                         self._land_pending_memory()
@@ -2279,7 +2012,7 @@ class Window(QMainWindow):
         except Exception as e:
             with self._save_condition:
                 self._save_error = str(e)
-            self.setStatus(self.t[16] + " · " + str(e), "error")
+            self.setStatus(self.t["save_failed"] + " · " + str(e), "error")
             return False
         with self._save_condition:
             self._save_error = ""
@@ -2338,7 +2071,7 @@ class Window(QMainWindow):
                 and not self._save_busy())
 
     def _save_failed(self, error):
-        self.setStatus(self.t[16] + " · " + error, "error")
+        self.setStatus(self.t["save_failed"] + " · " + error, "error")
 
     def _land_pending_memory(self):
         pending, self._pending_memory = self._pending_memory, []
@@ -2352,7 +2085,7 @@ class Window(QMainWindow):
             except (OSError, ValueError) as exc:
                 warnings.append(self.words["failed"] + " · " + str(exc))
         if self.worker is None and not self.closing:
-            status = " · ".join(warnings) or self.t[6]
+            status = " · ".join(warnings) or self.t["ready"]
             if self._last_metrics:
                 status += " · " + self._last_metrics
             self.setStatus(status, "warning" if warnings else "success")
@@ -2426,8 +2159,8 @@ class Window(QMainWindow):
         box.setMinimumSize(380, 160)
         box.setTextFormat(Qt.PlainText)
         box.setText(text)
-        yes = box.addButton(self.t[17], QMessageBox.AcceptRole)
-        no = box.addButton(self.t[18], QMessageBox.RejectRole)
+        yes = box.addButton(self.t["confirm"], QMessageBox.AcceptRole)
+        no = box.addButton(self.t["cancel"], QMessageBox.RejectRole)
         box.setDefaultButton(no)
         try:
             box.exec()
@@ -2438,7 +2171,7 @@ class Window(QMainWindow):
     def clear(self):
         item = self.history.currentItem()
         title = item.text() if item else ""
-        if self.confirm(self.t[10] + ("\n" + title if title else "")):
+        if self.confirm(self.t["delete_chat_confirm"] + ("\n" + title if title else "")):
             remaining = self.chats[: self.index] + self.chats[self.index + 1 :]
             # Commit the deletion before discarding any in-memory drafts.
             updated = remaining or [[]]
@@ -2523,7 +2256,7 @@ class Window(QMainWindow):
         ]
         for b in self.controls:
             b.setEnabled(False)
-        self.setStatus(self.t[14], "busy")
+        self.setStatus(self.t["working"], "busy")
 
     def unlock(self):
         self._controls_locked = False
@@ -2540,7 +2273,7 @@ class Window(QMainWindow):
         if s == "local_model":
             s = self.words["local_model"]
         self.setStatus(
-            self.t[15] if s == "offline" else self.extra[14] if s == "cancelled" else s,
+            self.t["start_ollama_retry"] if s == "offline" else self.extra["generation_stopped"] if s == "cancelled" else s,
             "warning" if s == "cancelled" else "error",
         )
 
@@ -2611,7 +2344,7 @@ class Window(QMainWindow):
         self.updateSetupButton()
         self.updatePlaceholder()
         if not chat:
-            self.setStatus(self.extra[21], "warning")
+            self.setStatus(self.extra["no_model"], "warning")
         selected = self.model.currentText().strip()
         self.model.clear()
         self.model.addItems(names)
@@ -2656,7 +2389,7 @@ class Window(QMainWindow):
             # Live, measured-only metrics beside the busy status.
             stage = (self.words["thinking"]
                      if getattr(self, "_thinking_seen", False)
-                     and not self.answer_chunks else self.t[14])
+                     and not self.answer_chunks else self.t["working"])
             metrics = self._metrics_text(self.worker)
             if metrics:
                 self.setStatus(stage + " · " + metrics, "busy")
@@ -2730,7 +2463,7 @@ class Window(QMainWindow):
                         self.tool_worker.needs.connect(self.approve_tool)
                         self.tool_worker.progress.connect(self._tool_progress)
                         self.tool_worker.finished.connect(self.tools_done)
-                        self.setStatus(f"{self.t[13]} · {self.tool_rounds + 1}/4", "busy")
+                        self.setStatus(f"{self.t["role_tool"]} · {self.tool_rounds + 1}/4", "busy")
                         self.pause.setText(self.words["task_pause"])
                         self.pause.show()
                         self.stop.show()
@@ -2766,7 +2499,7 @@ class Window(QMainWindow):
                     self.messages.append(
                         dict(
                             role="assistant",
-                            content=answer.rstrip() + "\n\n" + self.extra[15],
+                            content=answer.rstrip() + "\n\n" + self.extra["generation_interrupted"],
                         )
                     )
                 elif (
@@ -2774,7 +2507,7 @@ class Window(QMainWindow):
                     and self.messages[-1].get("role") == "tool"
                 ):
                     self.messages.append(
-                        dict(role="assistant", content=self.extra[15])
+                        dict(role="assistant", content=self.extra["generation_interrupted"])
                     )
                 elif (
                     not self.closing
@@ -2816,20 +2549,20 @@ class Window(QMainWindow):
             self._pending_memory.append((
                 copy.deepcopy(self.messages),
                 self.states[self.index]["id"], warnings))
-            self.setStatus(self.t[14], "busy")
+            self.setStatus(self.t["working"], "busy")
         elif not self.error and saved:
             if worker.kind == "chat":
                 try:
                     self.memory.complete(self.messages, self.states[self.index]["id"])
                 except (OSError, ValueError) as exc:
                     warnings.append(self.words["failed"] + " · " + str(exc))
-            status = " · ".join(warnings) or self.t[6]
+            status = " · ".join(warnings) or self.t["ready"]
             if worker.kind == "chat" and self._last_metrics:
                 status += " · " + self._last_metrics
             if worker.kind in ("refresh", "delete") \
                     and self.hasLocalModels is False and not warnings:
                 # Verified: connected, but nothing to chat with yet.
-                status = self.extra[21]
+                status = self.extra["no_model"]
                 warnings.append(status)
             self.setStatus(status, "warning" if warnings else "success")
         if self.closing:
@@ -2860,12 +2593,12 @@ class Window(QMainWindow):
         if core.cloud_model(m):
             self.setStatus(self.words["local_only"], "warning")
             return
-        if m and self.confirm(self.t[20] + "\n" + m):
+        if m and self.confirm(self.t["download_model_confirm"] + "\n" + m):
             if not core.known_non_chat(m):
                 self.model.setCurrentText(m)
             self.lastModel = m
             self.lock()
-            self.setStatus(f"{m} · {self.t[14]}", "busy")
+            self.setStatus(f"{m} · {self.t["working"]}", "busy")
             self.cancel.setEnabled(True)
             self.cancel.show()
             self.transfer.setRange(0, 0)
@@ -2874,7 +2607,7 @@ class Window(QMainWindow):
 
     def delete(self):
         m = self.model.currentText().strip()
-        if m and self.confirm(self.t[21] + "\n" + m):
+        if m and self.confirm(self.t["delete_model_confirm"] + "\n" + m):
             self.start("delete", m)
 
     def finish_turn(self):
@@ -2904,7 +2637,7 @@ class Window(QMainWindow):
                     prompt, title=self.words["approve_tool"])
         finally:
             if not worker.cancel_event.is_set():
-                self.setStatus(f"{self.t[13]}  ·  {self.tool_rounds + 1}/4  ·  {self.t[14]}", "busy")
+                self.setStatus(f"{self.t["role_tool"]}  ·  {self.tool_rounds + 1}/4  ·  {self.t["working"]}", "busy")
             worker.decision.set()
 
     def _tool_progress(self, name, phase):
@@ -2950,11 +2683,11 @@ class Window(QMainWindow):
             self.messages.extend(worker.results)
             if stopped:
                 self.messages.append(
-                    dict(role="assistant", content=self.extra[15]))
+                    dict(role="assistant", content=self.extra["generation_interrupted"]))
         elif stopped and self.pending_answer.strip():
             self.messages.append(dict(
                 role="assistant",
-                content=self.pending_answer.rstrip() + "\n\n" + self.extra[15]))
+                content=self.pending_answer.rstrip() + "\n\n" + self.extra["generation_interrupted"]))
         if not stopped:
             self.tool_rounds += 1
         self.pending_answer, self.pending_calls = "", []
@@ -3054,10 +2787,10 @@ class Window(QMainWindow):
             self.fail("cancelled")
             return
         if not self.closing:
-            self.chat.append_stream(self.t[12] + "\n")
+            self.chat.append_stream(self.t["role_assistant"] + "\n")
             self.start("chat", payload, prepare)
-            stage = self.words["plan"] if self.planning else self.t[12]
-            self.setStatus(stage + "  ·  " + self.t[14], "busy")
+            stage = self.words["plan"] if self.planning else self.t["role_assistant"]
+            self.setStatus(stage + "  ·  " + self.t["working"], "busy")
 
     def _make_agent_plan(self, model, query, cancel, untrusted=False):
         """Best-effort structured plan before any tool execution.
@@ -3105,14 +2838,14 @@ class Window(QMainWindow):
     def insert_attachment(self, text, truncated=False):
         self.prompt.appendPlainText(text)
         self.attachments.add(self.states[self.index]["id"])
-        self.setStatus(self.words["attachment_truncated"] if truncated else self.t[24],
+        self.setStatus(self.words["attachment_truncated"] if truncated else self.t["file_draft_notice"],
                        "warning")
 
     def send(self):
         s = self.prompt.toPlainText().strip()
         if not self.canSend(s):
             if s and not self.model.currentText().strip():
-                self.setStatus(self.t[22], "warning")
+                self.setStatus(self.t["choose_model"], "warning")
             return
         source = self.states[self.index]["id"]
         attached = source in self.attachments
@@ -3168,7 +2901,7 @@ class Window(QMainWindow):
 
     def file(self):
         p, _ = QFileDialog.getOpenFileName(
-            self, self.t[8], options=QFileDialog.Option.DontResolveSymlinks
+            self, self.t["choose_text_file"], options=QFileDialog.Option.DontResolveSymlinks
         )
         if p:
             try:
@@ -3179,7 +2912,7 @@ class Window(QMainWindow):
                 self.fail(str(e))
 
     def calc(self):
-        s, ok = QInputDialog.getText(self, self.buttons[4].text(), self.t[9])
+        s, ok = QInputDialog.getText(self, self.buttons[4].text(), self.t["expression"])
         if ok:
             try:
                 self.prompt.appendPlainText(f"{s} = {core.calculate(s)}")
@@ -3229,10 +2962,10 @@ class Window(QMainWindow):
         self.services.stop()
         if self.bootstrap_worker is not None:
             self.bootstrap_worker.cancel()
-            self.setStatus(self.extra[23], "warning")
+            self.setStatus(self.extra["cancelling"], "warning")
         if self.worker is not None:
             self.worker.cancel()
-            self.setStatus(self.t[7], "warning")
+            self.setStatus(self.t["wait_operation"], "warning")
         if self.tool_worker is not None:
             self.tool_worker.cancel()
         if self.update_worker is not None:

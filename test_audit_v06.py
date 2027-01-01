@@ -110,7 +110,7 @@ class ToolCancelTests(WindowCase):
         self.assertEqual(roles, ["user", "assistant", "tool", "assistant"])
         self.assertEqual(len(self.w.messages[1]["tool_calls"]), 1)
         self.assertEqual(self.w.messages[2]["content"], "5")
-        self.assertIn(self.w.extra[15], self.w.messages[3]["content"])
+        self.assertIn(self.w.extra["generation_interrupted"], self.w.messages[3]["content"])
         # And it is persisted, not just in memory.
         self.assertEqual(core.load(self.path), self.w.chats)
 
@@ -461,14 +461,14 @@ class AsyncSaveTests(WindowCase):
             app.processEvents()
             # Save still in flight: no memory commit, no success claim.
             self.assertEqual(self.w.memory.entries, [])
-            self.assertNotEqual(self.w.status.text(), self.w.t[6])
+            self.assertNotEqual(self.w.status.text(), self.w.t["ready"])
             release.set()
             self.assertTrue(self.w.flush_save(5))
             app.processEvents()
         self.assertTrue(any("oolong" in e["text"]
                             for e in self.w.memory.entries))
         # Success status keeps this turn's measured metrics after it.
-        self.assertTrue(self.w.status.text().startswith(self.w.t[6] + " · "))
+        self.assertTrue(self.w.status.text().startswith(self.w.t["ready"] + " · "))
         self.assertIn("2", self.w.status.text())
 
     def test_turn_memory_dropped_when_async_save_fails(self):  # residual 2

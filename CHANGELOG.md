@@ -7,6 +7,16 @@ v1.0 is being developed in this tree and is **not released**; no
 until final acceptance, and the latest public release is still
 v0.5.1. Landed so far, all unreleased:
 
+- Architecture/accessibility remediation: background workers extracted
+  to `workers.py`; UI strings moved to named keys in `i18n.py` (no more
+  pipe-joined positional tables); main-window controls carry accessible
+  names in all three languages and theme text pairs are locked to WCAG
+  AA contrast by tests; coverage ratchet raised to 80; `benchmark.py`
+  gained saved-baseline regression comparison (`--json-out`/`--baseline`).
+- Windows MCP job limits: HANDLE ctypes prototypes declared (64-bit
+  handle truncation could make the fail-closed job-limit path refuse
+  every MCP server on machines with large handle values).
+
 - Chat library: pin/favorite/archive, full-text search with debounce,
   conversation branches (edit/regenerate with switchable versions),
   export to Markdown/TXT/JSON with preview, backup and restore.

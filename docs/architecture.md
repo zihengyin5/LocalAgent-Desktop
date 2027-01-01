@@ -65,7 +65,7 @@ authentication. [SECURITY.md](../SECURITY.md) is the authoritative version.
 
 | Area | Modules and responsibilities |
 | --- | --- |
-| Presentation | `design.py` holds tokens and timing. `ui.py` holds Qt styles and translations. `glass.py` requests Windows materials. `glass_widgets.py` draws the cached software backdrop, metrics and controls. `panels.py` provides localized dialogs and background search and MCP tests. |
+| Presentation | `design.py` holds tokens and timing. `ui.py` holds Qt styles; `i18n.py` holds the named-key trilingual strings. `glass.py` requests Windows materials. `glass_widgets.py` draws the cached software backdrop, metrics and controls. `panels.py` provides localized dialogs. `workers.py` holds every background QThread (chat, tools, update, bootstrap, index, MCP test, model compare), re-exported by `main`/`panels`. |
 | Service | `services.py` owns Qt replies for discovery and downloads. `bootstrap.py` handles optional setup, signature checks and launch. Chat, vision and embeddings use `core.local_request` with redirects and inherited proxies disabled. |
 | Persistence | `storage.py` validates profile paths and limits each JSON file to 32 MiB. It syncs a temporary file before replacement. Separate files have separate commits. `core.py` owns conversation format and migration. |
 | Recall | `memory.py` caches small token sets until the next successful edit. `knowledge.py` stores a folder manifest and rereads files on search. `embeddings.py` loads the shared derived cache on first access, checks hashes and dimensions and falls back to lexical results. |

@@ -1,4 +1,5 @@
 from design import FONTS, RADIUS, SPACE, THEME, TYPE
+from i18n import EXTRA, SEND_HINT, SETUP, WORDS  # noqa: F401  (re-export)
 
 STYLE = """
 QWidget {color:%(text)s; font-family:%(fonts)s; font-size:%(body)dpx;}
@@ -106,29 +107,3 @@ QPushButton#suggest {padding:0 6px;font-size:%(small)dpx;}
 QLabel#metric {font-size:%(label)dpx;}
 QCheckBox {spacing:3px;padding:1px;}
 """ % TYPE
-
-SEND_HINT = {
-    "中文": "Enter 发送，Shift+Enter 换行",
-    "English": "Enter to send, Shift+Enter for a new line",
-    "日本語": "Enter で送信、Shift+Enter で改行",
-}
-
-WORDS = {
-    "中文": f"新建会话|删除会话|建议模型|输入消息 · {SEND_HINT['中文']}|允许模型请求工具|允许本次计算并向模型返回结果？|就绪|请等待当前操作完成|选择文本文件|算式|删除此会话及源自此会话的记忆？|你|助手|工具|正在处理…|请启动 Ollama 后重试|无法保存记录|确认|取消|无法读取历史记录，请检查文件、权限和 32 MiB 上限。已暂停保存|下载模型？|删除模型？|选择或输入模型|暂无消息|仅将文件内容加入草稿，发送前请检查。|历史记录",
-    "English": f"New chat|Delete chat|Suggested model|Message · {SEND_HINT['English']}|Allow tool requests|Calculate once and return the result to the model?|Ready|Wait for the current operation|Choose a text file|Expression|Delete this conversation and the memories saved from it?|You|Assistant|Tool|Working…|Start Ollama and retry|Could not save history|Confirm|Cancel|History unavailable. Check the file, permissions and 32 MiB limit. Saving disabled|Download model?|Delete model?|Choose or enter a model|No messages yet|File text goes into the draft. Review before sending.|History",
-    "日本語": f"新しい会話|会話を削除|推奨モデル|メッセージを入力 · {SEND_HINT['日本語']}|ツールリクエストを許可|今回だけ計算して結果をモデルに返しますか？|準備完了|処理が終わるまでお待ちください|テキストファイルを選択|数式|この会話と、この会話から保存したメモリを削除しますか？|あなた|アシスタント|ツール|処理中…|Ollama を起動して再試行してください|履歴を保存できません|確認|キャンセル|履歴を読み込めません。ファイル、権限、32 MiB 制限を確認してください。保存を停止しました|モデルを取得しますか？|モデルを削除しますか？|モデルを選択または入力|まだメッセージがありません|ファイルは下書きに追加されます。送信前に確認してください。|履歴",
-}
-
-EXTRA = {
-    "中文": f"检测中|已连接|未连接|安装 Ollama|检查连接|取消下载|重试下载|已取消下载|下载完成|请从官网安装并启动 Ollama，或运行 ollama serve。返回后点击「检查连接」。打开官方下载页？|当前分层进度|使用推荐模型|可用内存很低，请先释放内存。|停止生成|已停止生成|[生成中断]|重试|显示/隐藏侧栏|模型管理|正在连接本地 Ollama 服务…|尚未连接 Ollama，请启动服务并点击「检查连接」|尚未安装模型，请选择推荐模型并点击「下载模型」|开始新对话 · {SEND_HINT['中文']}|正在取消…",
-    "English": f"Checking|Connected|Offline|Install Ollama|Check again|Cancel download|Retry download|Download cancelled|Download complete|Install and launch Ollama or run ollama serve. Then click Check again. Open the official download page?|Current layer|Use suggestion|Very little available memory. Free memory first.|Stop|Generation stopped|[Generation interrupted]|Retry|Toggle sidebar|Models|Connecting to local Ollama…|Ollama is not connected. Start it, then click Check again|No model installed yet. Pick the suggested model and click Pull model|Start a new chat · {SEND_HINT['English']}|Cancelling…",
-    "日本語": f"確認中|接続済み|未接続|Ollama を導入|再確認|取得を中止|再試行|取得を中止しました|取得完了|Ollama をインストールして起動するか ollama serve を実行し、再確認を押してください。公式サイトを開きますか？|現在のレイヤー|推奨モデルを使う|空きメモリが不足しています。|生成を停止|生成を停止しました|[生成が中断されました]|再試行|サイドバー表示切替|モデル管理|ローカル Ollama に接続中…|Ollama 未接続です。起動して「再確認」を押してください|モデル未取得です。推奨モデルを選んで「モデル取得」を押してください|新しい会話を始めましょう。{SEND_HINT['日本語']}|中止しています…",
-}
-# First-run integrated setup (bootstrap.py).  Order: prompt, checking,
-# downloading installer, verifying signature, installing, starting engine,
-# downloading model, done, failed, cancelled.
-SETUP = {
-    "中文": "首次设置：LocalAgent 需要本地引擎 Ollama 才能运行模型。确认后将自动检测，未安装则从官网下载安装（约 2 GB），并在没有本地聊天模型时下载 qwen2.5:7b（约 4.7 GB）。可以请求取消，已完成的更改会保留。开始设置？|正在检测 Ollama…|正在下载 Ollama 安装包…|正在验证 Ollama 签名…|正在安装 Ollama…|正在启动 Ollama…|正在下载模型|设置完成，可以开始聊天了|自动设置失败，可点「安装 Ollama」重试或手动安装|已取消自动设置",
-    "English": "First-time setup: LocalAgent needs the local Ollama engine to run models. On confirm it checks for Ollama, downloads and installs it from the official site if missing (about 2 GB), and downloads qwen2.5:7b (about 4.7 GB) if no local chat model is installed. You can request cancellation. Completed changes remain. Start setup?|Checking for Ollama…|Downloading the Ollama installer…|Verifying the Ollama signature…|Installing Ollama…|Starting Ollama…|Downloading model|Setup complete — ready to chat|Automatic setup failed. Retry with the Install Ollama button or install manually|Automatic setup cancelled",
-    "日本語": "初回セットアップ：LocalAgent にはローカルエンジン Ollama が必要です。確認すると自動で検出し、未導入なら公式サイトからダウンロードしてインストールし（約2GB）、ローカルチャットモデルがなければ qwen2.5:7b（約4.7GB）を取得します。中止を要求できます。完了した変更は残ります。開始しますか？|Ollama を確認中…|Ollama インストーラーをダウンロード中…|署名を検証中…|Ollama をインストール中…|Ollama を起動中…|モデルをダウンロード中|セットアップ完了。チャットできます|自動セットアップに失敗しました。「Ollama を導入」から再試行するか手動で導入してください|自動セットアップを中止しました",
-}

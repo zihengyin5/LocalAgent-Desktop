@@ -40,7 +40,7 @@ python -m pip_audit -r requirements.txt
 ```
 
 The coverage job enforces the `fail_under` gate in `.coveragerc` (currently
-78) as a ratchet: raise it as coverage improves, never lower it to make a run
+80) as a ratchet: raise it as coverage improves, never lower it to make a run
 pass, and note any deliberate drop in the PR with the recorded baseline. Do not
 chase 100%: Windows-only and interactive paths are verified on a real PC, not
 by mocking them into coverage. `pip-audit` findings are fixed by reviewing and

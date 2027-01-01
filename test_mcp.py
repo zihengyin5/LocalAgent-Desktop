@@ -154,7 +154,10 @@ class McpTests(unittest.TestCase):
         # handing that to AssignProcessToJobObject fails Win32 6
         # (invalid handle) and the fail-closed start refuses. Mock
         # the job layer instead and assert its lifecycle; the real
-        # assignment is covered by the live-server tests below.
+        # assignment is covered by the live-server tests below. The
+        # CREATE_SUSPENDED resume layer needs the same treatment:
+        # proc.pid is a Mock, so no real thread ever matches it and
+        # the fail-closed resume refuses the start on Windows.
         job_handle = 0x1234 if mcp.os.name == "nt" else None
         kernel = Mock()
         with patch.object(mcp.subprocess, "Popen") as launch, patch.object(
@@ -162,15 +165,22 @@ class McpTests(unittest.TestCase):
         ), patch.object(client, "_notify"), patch.object(client, "_list_tools", return_value=[]), \
                 patch.object(mcp, "_apply_job_limits",
                              return_value=job_handle) as apply_job, \
+                patch.object(mcp, "_resume_suspended",
+                             return_value=True) as resume, \
                 patch.object(mcp, "_configure_job_api",
                              return_value=kernel), \
                 patch.object(mcp, "_kill_tree") as kill:
             client.start()
             apply_job.assert_called_once_with(launch.return_value)
+            if mcp.os.name == "nt":
+                resume.assert_called_once_with(launch.return_value)
+            else:
+                resume.assert_not_called()
             options = launch.call_args.kwargs
             self.assertEqual(client._request.call_args.args[1]["clientInfo"]["version"], __version__)
             if mcp.os.name == "nt":
                 self.assertTrue(options["creationflags"] & mcp.subprocess.CREATE_NEW_PROCESS_GROUP)
+                self.assertTrue(options["creationflags"] & mcp.CREATE_SUSPENDED)
             else:
                 self.assertTrue(options["start_new_session"])
             reaper = client.close()

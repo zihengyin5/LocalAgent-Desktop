@@ -1,18 +1,52 @@
+# NOTE: edited locally in the v0.6.0 development tree. The GitHub App used to
+# push this repository lacks workflow permission, so changes to this file
+# take effect upstream only when pushed through a route that has it (the
+# maintainer replacing this file in the GitHub web editor works). Until
+# then, upstream still runs the old definition, including its one-off
+# commit-message-triggered publish-v051 job.
+#
+# Release mechanism (generic, replaces that one-off job):
+#   * A branch push, pull request, manual dispatch or scheduled run NEVER
+#     publishes anything; those runs only test/audit/build an artifact.
+#   * Pushing a strict version tag (vMAJOR.MINOR.PATCH, e.g. v0.6.0) is the
+#     maintainer's deliberate release act. It runs the full test/audit/
+#     coverage gate, then the publish job verifies the Windows artifact
+#     (PE32+ x86-64, size, SHA-256), that the tag matches version.py, and
+#     that RELEASE-<tag>.md exists (e.g. RELEASE-v0.6.0.md — copy the
+#     reviewed RELEASE-NOTES.md draft to that name before tagging).
+#   * The publish job creates a DRAFT release only. Nothing becomes public
+#     until the maintainer inspects the draft assets and clicks Publish.
+#   * If a release (draft or published) already exists for the tag, the
+#     job fails instead of overwriting it; delete the draft to retry.
 name: Desktop
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ["**"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly so pip-audit surfaces newly disclosed vulnerabilities in
+    # unchanged pins. Test/coverage jobs skip scheduled runs (see `if:`).
+    - cron: "17 3 * * 1"
 permissions:
   contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - name: Install Qt runtime libraries
@@ -20,49 +54,156 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
+      - run: python -m pip install -r requirements.txt
+      - if: runner.os == 'Windows'
+        run: python -m pip install "pyinstaller==6.20.0"
       - run: python -m pip check
-      - run: python -m unittest -v
+      - name: Unit tests
+        run: python -m unittest discover -s . -p 'test_*.py'
       - run: python main.py --smoke
       - if: runner.os == 'Windows'
         run: python build.py
       - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: LocalAgent-Windows-x64
           path: |
             dist/LocalAgent.exe
             LICENSE
+            THIRD_PARTY_NOTICES.md
           if-no-files-found: error
 
-  publish-v051:
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'zihengyin5/LocalAgent-Desktop' && github.event.head_commit.message == 'Publish LocalAgent Desktop v0.5.1'
+  audit:
+    # Dependency vulnerability scan of the pinned requirements. A finding
+    # fails this job; fixing it means a reviewed pin bump, never an
+    # auto-upgrade or a silent ignore flag (see CONTRIBUTING.md).
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pip-audit==2.10.1"
+      - name: Audit pinned runtime dependencies
+        run: python -m pip_audit -r requirements.txt
+  coverage:
+    # Report-only until the first baseline is recorded in CHANGELOG.md;
+    # then it becomes a ratchet (see CONTRIBUTING.md). Linux only: the
+    # Windows-only paths are verified on a real PC, not by coverage.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt "coverage==7.18.1"
+      - run: python -m pip check
+      - name: Unit tests under coverage
+        run: >-
+          python -m coverage run
+          --source=.
+          --omit="test_*.py,shot.py,shot2.py,benchmark.py,build.py,qt_test_support.py"
+          -m unittest discover -s . -p 'test_*.py'
+      - name: Coverage report
+        if: always()
+        run: |
+          python -m coverage report -m
+          python -m coverage xml -o coverage.xml
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: warn
+
+  publish:
+    # Draft-release creation, gated on a maintainer-pushed version tag.
+    # workflow_dispatch on a tag ref deliberately does NOT publish: only a
+    # tag push event does, so re-running or manually dispatching this
+    # workflow can never create a release. Coverage is in `needs` even
+    # though it is report-only for branch pushes: a release must pass the
+    # strictest gate this workflow has. The only job with write access.
+    needs: [test, audit, coverage]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      github.repository == 'zihengyin5/LocalAgent-Desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v7
-        with:
-          name: LocalAgent-Windows-x64
-          path: verified
-      - name: Verify Windows build and publish v0.5.1
+      - name: Download Windows artifact from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name LocalAgent-Windows-x64 --dir verified
+      - name: Verify artifact and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # Defense in depth: the trigger filter already restricts tags to
+          # vMAJOR.MINOR.PATCH, but never trust a single layer with a
+          # release. Prerelease/build suffixes are rejected on purpose.
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$tag' is not vMAJOR.MINOR.PATCH; refusing to release."
+            exit 1
+          fi
+          version=$(sed -n 's/^__version__ = "\([0-9][0-9.]*\)"$/\1/p' version.py)
+          if [ -z "$version" ] || [ "v$version" != "$tag" ]; then
+            echo "::error::Tag '$tag' does not match version.py ('$version')."
+            exit 1
+          fi
+          notes="RELEASE-$tag.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::$notes is missing or empty. Copy the reviewed release notes to that name before tagging."
+            exit 1
+          fi
+          if grep -qi 'unpublished release draft' "$notes"; then
+            echo "::error::$notes still says 'unpublished release draft'; finalize the notes before tagging."
+            exit 1
+          fi
+          # The artifact must carry the same license/notices as the tag.
           sed 's/\r$//' verified/LICENSE | cmp LICENSE -
+          sed 's/\r$//' verified/THIRD_PARTY_NOTICES.md | cmp THIRD_PARTY_NOTICES.md -
           cp verified/dist/LocalAgent.exe LocalAgent.exe
           file LocalAgent.exe | grep -E 'PE32\+.*x86-64'
+          size=$(stat -c%s LocalAgent.exe)
+          if [ "$size" -lt 1000000 ]; then
+            echo "::error::LocalAgent.exe is only $size bytes; refusing to release a stub or truncated build."
+            exit 1
+          fi
           sha256sum LocalAgent.exe | tee SHA256SUMS.txt
-          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.5.1" --jq '.[] | select(.ref=="refs/tags/v0.5.1") | .ref')
-          test -z "$refs"
-          gh release create v0.5.1 LocalAgent.exe SHA256SUMS.txt LICENSE --target "$GITHUB_SHA" --title "LocalAgent Desktop v0.5.1" --notes-file RELEASE-v0.5.1.md
+          sha256sum --check SHA256SUMS.txt
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::A release for $tag already exists; refusing to overwrite it. Delete the draft first if this is a retry."
+            exit 1
+          fi
+          gh release create "$tag" \
+            LocalAgent.exe SHA256SUMS.txt LICENSE THIRD_PARTY_NOTICES.md \
+            --verify-tag \
+            --draft \
+            --title "LocalAgent Desktop $tag" \
+            --notes-file "$notes"
+          echo "Draft release created for $tag. It stays unpublished until the maintainer reviews the assets and clicks Publish."

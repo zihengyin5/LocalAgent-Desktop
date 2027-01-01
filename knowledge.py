@@ -974,10 +974,17 @@ class KnowledgeIndex:
     def _root(self, lib=None):
         lib = lib or self._active()
         root = Path(lib["root"])
-        if (not lib["root"] or not visible(root)
-                or root.resolve(strict=True) != root or not root.is_dir()):
+        if not lib["root"] or not visible(root):
             raise ValueError("Select a folder again")
-        return root
+        # Legacy indexes may store a non-canonical spelling (Windows
+        # 8.3 short names, case differences); resolve it instead of
+        # demanding byte equality, while still refusing a root that
+        # is itself a link/reparse point (visible() above) and
+        # requiring the resolved target to be a visible directory.
+        resolved = root.resolve(strict=True)
+        if not visible(resolved) or not resolved.is_dir():
+            raise ValueError("Select a folder again")
+        return resolved
 
     def rebuild(self, folder=None, cancelled=lambda: False, progress=None):
         """Incrementally (re)index the active library.
@@ -1003,7 +1010,13 @@ class KnowledgeIndex:
                 raise ValueError("Select a local folder without links")
         if not root.is_dir():
             raise NotADirectoryError(str(root))
-        previous = active if str(root) == active["root"] else _empty_library()
+        same_root = str(root) == active["root"]
+        if not same_root and active["root"]:
+            try:
+                same_root = Path(active["root"]).resolve(strict=True) == root
+            except (OSError, RuntimeError):
+                same_root = False
+        previous = active if same_root else _empty_library()
         candidates, errors = [], {}
         total = visited = 0
         limited = False

@@ -168,3 +168,16 @@ class TaskEngineRemediationTests(unittest.TestCase):
         self.assertEqual(e.finish(cancelled=True), "CANCELLED")
         e.note_result("calculate", "ok")
         self.assertEqual(e.successes, 0)
+
+
+class I18nConsistencyTests(unittest.TestCase):
+    def test_label_tables_have_equal_segment_counts(self):
+        # Positional label tuples: one missing segment in any
+        # language silently shifts every later label. Lock counts.
+        import ui
+        for table in (ui.WORDS, ui.EXTRA, ui.SETUP):
+            counts = {lang: len(text.split("|"))
+                      for lang, text in table.items()}
+            self.assertEqual(len(set(counts.values())), 1, counts)
+            for text in table.values():
+                self.assertNotIn("||", text)

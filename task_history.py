@@ -20,7 +20,8 @@ MAX_RECORDS = 100
 _KINDS = frozenset({"created", "state", "call", "duplicate", "budget",
                     "deadline", "approval", "retry", "plan",
                     "plan_invalid", "plan_step", "result_ok", "result_denied",
-                    "result_failed", "result_withheld"})
+                    "result_failed", "result_withheld", "result_blocked",
+                    "result_timeout"})
 # Event detail is a tool name or a state; anything else is dropped so a
 # hand-edited or corrupted record cannot smuggle chat content into the
 # timeline (or back out through an export of the profile).
@@ -82,15 +83,21 @@ def clean_record(record, started=None, ended=None):
     if counts is not None:
         # Optional for records written before counts existed; when
         # present it must be exact, consistent with calls, and
-        # carry nothing beyond the four tallies.
-        if not isinstance(counts, dict) \
-                or set(counts) != {"admitted", "ok", "failed", "denied"} \
+        # carry nothing beyond the tallies.  The original four-key
+        # form stays readable; the six-key form adds blocked
+        # (pre-admission rejections, may exceed admitted) and
+        # timeout (admitted approval waits that expired).
+        keys = set(counts) if isinstance(counts, dict) else set()
+        if keys not in ({"admitted", "ok", "failed", "denied"},
+                        {"admitted", "ok", "failed", "denied",
+                         "blocked", "timeout"}) \
                 or any(not isinstance(v, int) or isinstance(v, bool)
-                       or not 0 <= v <= MAX_CALLS
-                       for v in counts.values()) \
+                       or not 0 <= v <= (10000 if k == "blocked"
+                                         else MAX_CALLS)
+                       for k, v in counts.items()) \
                 or counts["admitted"] != calls \
                 or counts["ok"] + counts["failed"] + counts["denied"] \
-                > counts["admitted"]:
+                + counts.get("timeout", 0) > counts["admitted"]:
             return None
         result["counts"] = dict(counts)
     return result
@@ -110,10 +117,15 @@ class TaskHistory:
     def __init__(self, directory):
         self.file = storage.JsonFile(
             Path(directory) / "tasks.json", [], valid_history)
+        # Last append failure (invalid record / write error).  The
+        # caller swallows the exception so the turn outcome stands,
+        # but the loss must stay visible in the Tasks panel instead
+        # of the record silently never appearing.
+        self.append_error = ""
 
     @property
     def error(self):
-        return self.file.error
+        return self.file.error or self.append_error
 
     @property
     def records(self):
@@ -125,8 +137,14 @@ class TaskHistory:
             time.time() if started is None else started,
             time.time() if ended is None else ended)
         if cleaned is None:
+            self.append_error = "tasks.json: invalid task record dropped"
             raise ValueError("Invalid task record")
-        self.file.commit([cleaned, *self.file.data][:MAX_RECORDS])
+        try:
+            self.file.commit([cleaned, *self.file.data][:MAX_RECORDS])
+        except (OSError, ValueError) as exc:
+            self.append_error = f"tasks.json: {exc}"
+            raise
+        self.append_error = ""
         return cleaned
 
     def clear(self):

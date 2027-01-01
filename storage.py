@@ -13,6 +13,7 @@ import os
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 MAX_JSON = 32 * 1024 * 1024
@@ -137,8 +138,9 @@ def read_json(path):
 def _read_json(path):
     """Bound both the initial size and the actual read if a file changes.
 
-    Returns (value, was_envelope): whether the on-disk form was a
-    DPAPI envelope, so callers can migrate legacy plaintext.
+    Returns (value, envelope_version): 0 for legacy plaintext,
+    1/2 for the DPAPI envelope versions, so callers can migrate
+    anything that is not the current purpose-bound v2 form.
     """
     if ".." in Path(path).parts:
         raise ValueError("Parent traversal in profile path")
@@ -160,8 +162,12 @@ def _read_json(path):
     if not (isinstance(value, dict) and set(value) in ({_ENVELOPE}, {_ENVELOPE_V2})) \
             and len(raw) > MAX_JSON:
         raise JsonTooLarge("File too large")
-    envelope = isinstance(value, dict) and set(value) in (
-        {_ENVELOPE}, {_ENVELOPE_V2})
+    envelope = 0
+    if isinstance(value, dict):
+        if set(value) == {_ENVELOPE_V2}:
+            envelope = 2
+        elif set(value) == {_ENVELOPE}:
+            envelope = 1
     return _maybe_unwrap(value, Path(path).name), envelope
 
 
@@ -266,6 +272,42 @@ def valid_text(value, limit):
     return True
 
 
+def quarantine(path):
+    """Move a corrupt profile file aside, keeping its bytes.
+
+    Returns the backup Path (``<name>.corrupt-<timestamp>-<pid>``,
+    never overwriting an earlier backup), or None when the file is
+    missing, not a plain regular file, or cannot be moved.  The
+    caller then starts fresh instead of dead-ending on a file it
+    can neither read nor overwrite; nothing is deleted."""
+    path = Path(path)
+    try:
+        if regular_file_info(path).st_nlink != 1:
+            return None
+    except (OSError, ValueError):
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for suffix in range(100):
+        backup = path.with_name(
+            f"{path.name}.corrupt-{stamp}-{os.getpid()}"
+            + (f"-{suffix}" if suffix else ""))
+        try:
+            # link+unlink refuses to overwrite an existing backup;
+            # os.replace would silently clobber one.
+            os.link(path, backup)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        try:
+            path.unlink()
+        except OSError:
+            backup.unlink(missing_ok=True)
+            return None
+        return backup
+    return None
+
+
 class JsonFile:
     """Unreadable or malformed files stay untouched until repaired and reopened."""
 
@@ -290,11 +332,15 @@ class JsonFile:
         except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.error = f"{self.path.name}: {exc}"
         else:
-            if not was_envelope:
-                self._migrate_plaintext()
+            if was_envelope < 2:
+                self._migrate_plaintext(was_envelope)
 
-    def _migrate_plaintext(self):
+    def _migrate_plaintext(self, envelope=0):
         """Encrypt a legacy plaintext profile file at startup.
+
+        A v1 envelope (no purpose binding) migrates the same way:
+        it decrypts, then is rewritten as v2, so a transplanted
+        old file cannot keep passing as another profile slot.
 
         Previously migration only happened on the next commit, so a
         file that is read but never rewritten (e.g. memory.json
@@ -309,7 +355,7 @@ class JsonFile:
         try:
             if _WINDOWS:
                 self.commit(self.data)
-            elif os.name == "posix":
+            elif os.name == "posix" and not envelope:
                 os.chmod(self.path, 0o600)
         except Exception as exc:  # surfaced, never silent
             self.migration_error = (
@@ -329,3 +375,4 @@ class JsonFile:
                 raise ValueError("Invalid data")
             write_json(self.path, snapshot, MAX_JSON, encrypt=True)
             self.data = snapshot
+            self.migration_error = ""

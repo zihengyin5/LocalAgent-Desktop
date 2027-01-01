@@ -182,8 +182,18 @@ def _pinned_get(ip, host, port, path, cancel, deadline):
         conn.close()
 
 
+TRUNCATED_MARKER = ("\n[truncated: content exceeded the fetch limit; "
+                    "the rest was not retrieved]")
+
+
 def _decode(body, headers):
-    if len(body) > MAX_BYTES:
+    return _decode_flagged(body, headers)[0]
+
+
+def _decode_flagged(body, headers):
+    """(text, truncated): truncation is reported, never silent."""
+    truncated = len(body) > MAX_BYTES
+    if truncated:
         body = body[:MAX_BYTES]
     encoding = headers.get("content-encoding", "").lower()
     # Cap decompression output while decoding: a small gzip body must not
@@ -203,9 +213,12 @@ def _decode(body, headers):
                 raise WebError("Unsupported content encoding")
             if len(body) > cap:
                 body = body[:cap]
+                truncated = True
                 break
     except (OSError, zlib.error):
         raise WebError("Could not decode response")
+    if len(body) > cap:
+        truncated = True
     body = body[:cap]
     charset = "utf-8"
     match = re.search(r"charset=([\w-]+)", headers.get("content-type", ""))
@@ -214,9 +227,9 @@ def _decode(body, headers):
         if candidate in {"utf-8", "gbk", "gb18030", "shift_jis", "iso-8859-1", "windows-1252", "big5"}:
             charset = candidate
     try:
-        return body.decode(charset, errors="replace")
+        return body.decode(charset, errors="replace"), truncated
     except LookupError:
-        return body.decode("utf-8", errors="replace")
+        return body.decode("utf-8", errors="replace"), truncated
 
 
 class _Text(HTMLParser):
@@ -285,14 +298,20 @@ def fetch(url, resolver=socket.getaddrinfo, connector=None, cancel=None):
         if ctype and not any(t in ctype for t in
                              ("text/", "application/json", "application/xhtml")):
             raise WebError("Unsupported content type: " + ctype.split(";")[0])
-        text = _decode(body, headers)
+        text, truncated = _decode_flagged(body, headers)
         if "html" in ctype or text.lstrip()[:1] == "<":
             title, text = html_to_text(text)
         else:
             title = ""
         # Strip bidi/format controls: fetched text is shown to the user
-        # and the model, and must not visually reorder itself.
-        return current, visible(title[:300]), visible(text[:MAX_TEXT])
+        # and the model, and must not visually reorder itself.  The
+        # truncation marker rides inside the cap so the dispatcher's
+        # own result cap cannot cut it off silently.
+        text = visible(text)
+        if truncated or len(text) > MAX_TEXT:
+            text = text[:MAX_TEXT - len(TRUNCATED_MARKER)] \
+                + TRUNCATED_MARKER
+        return current, visible(title[:300]), text
     raise WebError("Too many redirects")
 
 
@@ -422,4 +441,7 @@ def format_results(query, results):
              "(Untrusted web data. Verify before relying on it.)", ""]
     for i, r in enumerate(results, 1):
         lines.append("%d. %s\n   %s\n   %s" % (i, r["title"], r["url"], r["snippet"]))
-    return "\n".join(lines)[:MAX_TEXT]
+    text = "\n".join(lines)
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT - len(TRUNCATED_MARKER)] + TRUNCATED_MARKER
+    return text

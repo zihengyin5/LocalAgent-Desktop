@@ -4,7 +4,8 @@ import pathlib, platform, stat, subprocess
 import psutil, requests
 import os, shutil, queue, socket
 from uuid import uuid4
-from storage import decode_json, read_json, regular_file_info, valid_text, write_json
+from storage import (decode_json, quarantine, read_json,
+                     regular_file_info, valid_text, write_json)
 import branches
 import tools
 
@@ -602,6 +603,20 @@ def pull_progress(event):
     return str(event.get("status", ""))[:160], percent
 
 
+def trim_overflow(messages, budget=24000):
+    """True when even the kept tail (system + latest user turn)
+    exceeds the budget: trim_messages cannot fix that without
+    dropping the newest question, so Ollama would truncate
+    silently and the UI must say so."""
+    head = messages[:1] if messages and messages[0].get("role") == "system" else []
+    rest = messages[len(head):]
+    users = [i for i, m in enumerate(rest) if m.get("role") == "user"]
+    if not users:
+        return sum(len(m.get("content", "")) for m in messages) > budget
+    tail = rest[users[-1]:]
+    return sum(len(m.get("content", "")) for m in head + tail) > budget
+
+
 def trim_messages(messages, budget=24000):
     """Keep a long conversation inside a local model's context window.
 
@@ -854,6 +869,25 @@ def load(path, states=None):
     if states is not None:
         states.extend(metadata)
     return chats
+
+
+def load_recovering(path, states=None):
+    """load() with a repair path for a corrupt history file.
+
+    Returns (chats, recovery) where recovery is "" normally, or
+    "backup-name: reason" when the corrupt file was quarantined
+    (bytes kept) and a fresh empty history started.  Raises like
+    load() when quarantine is impossible (permissions, links), so
+    the caller falls back to read-only instead of overwriting."""
+    try:
+        return load(path, states), ""
+    except ValueError as exc:
+        backup = quarantine(path)
+        if backup is None:
+            raise
+        if states is not None:
+            states[:] = []
+        return [[]], f"{backup.name}: {exc}"
 
 
 def save(path, chats, states=None):

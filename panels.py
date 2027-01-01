@@ -70,6 +70,18 @@ LABELS = {
                    "読み取れない索引済みファイル {n} 件をスキップしました"),
     "saving_history": ("Saving history…", "正在保存记录…",
                        "履歴を保存しています…"),
+    "history_recovered": ("Corrupt history was backed up and a fresh one started",
+                          "损坏的历史记录已备份并新建",
+                          "破損した履歴をバックアップし、新規作成しました"),
+    "history_unsaved": ("UNSAVED — read-only, new messages will not be kept",
+                        "未保存——只读模式，新消息不会保留",
+                        "未保存——読み取り専用のため新しいメッセージは保持されません"),
+    "setup_recovered": ("Corrupt setup marker was backed up and reset",
+                        "损坏的设置标记已备份并重置",
+                        "破損したセットアップ記録をバックアップし、リセットしました"),
+    "trim_overflow": ("This message alone exceeds the context budget; the model may truncate it",
+                      "这条消息本身已超过上下文预算，模型可能会截断它",
+                      "このメッセージだけでコンテキスト上限を超えています。モデルが切り捨てる場合があります"),
     "attachment_truncated": ("File is larger than 64 KiB; only the first 64 KiB was added to the draft",
                              "文件超过 64 KiB，仅将前 64 KiB 加入草稿",
                              "ファイルが 64 KiB を超えるため、先頭 64 KiB のみ下書きに追加しました"),
@@ -131,7 +143,7 @@ LABELS = {
     "update_failed": ("Update check failed", "检查更新失败", "更新の確認に失敗しました"),
     "catalog_hint": ("Pick a model to download. Sizes are approximate; fit is judged against total RAM + VRAM (models can split across both).",
                      "选择要下载的模型。大小为约数，适配按本机内存+显存总量判断（可分摊运行，关掉占内存的软件更稳）。",
-                     "ダウンロードするモデルを選んでください。サイズは概算、適合はこのPCの空きメモリで判定します。"),
+                     "ダウンロードするモデルを選んでください。サイズは概算、適合は RAM + VRAM の合計で判定します（両方に分散して実行できます）。"),
     "catalog_filter": ("Filter by name, e.g. qwen / vision / code", "按名称筛选，如 qwen / vision / code", "名前で絞り込む（例 qwen / vision / code）"),
     "catalog_download": ("Download selected", "下载所选模型", "選択モデルを取得"),
     "catalog_installed": ("installed", "已安装", "インストール済み"),
@@ -176,9 +188,9 @@ LABELS = {
     "task_resume": ("Resume", "继续", "再開"),
     "privacy": ("Permissions & privacy", "权限与隐私", "権限とプライバシー"),
     "privacy_short": ("Privacy", "隐私", "プライバシー"),
-    "privacy_hint": ("Counts, sizes and switch states only — never chat or memory text. Files stay on this device; profile files are DPAPI-encrypted on Windows.",
-                     "只显示计数、大小与开关状态，不显示聊天或记忆正文。文件只在本机，Windows 上经 DPAPI 加密落盘。",
-                     "件数・サイズ・スイッチ状態のみ表示し、会話や記憶の本文は表示しません。ファイルはこの端末内のみで、Windows では DPAPI で暗号化されます。"),
+    "privacy_hint": ("Counts, sizes and switch states only — never chat or memory text. Files stay on this device; profile files are DPAPI-encrypted on Windows, and plain JSON with owner-only permissions elsewhere.",
+                     "只显示计数、大小与开关状态，不显示聊天或记忆正文。文件只在本机，Windows 上经 DPAPI 加密落盘，其他系统为仅本人可读的明文 JSON。",
+                     "件数・サイズ・スイッチ状態のみ表示し、会話や記憶の本文は表示しません。ファイルはこの端末内のみで、Windows では DPAPI で暗号化され、それ以外では所有者のみ読める平文 JSON です。"),
     "privacy_files": ("Local storage", "本地存储", "ローカル保存"),
     "privacy_total": ("Total", "合计", "合計"),
     "privacy_missing": ("not created yet", "尚未创建", "未作成"),
@@ -974,7 +986,8 @@ class McpPanel(Panel):
             super().reject()
 
 
-def approval_dialog(window, text, preview=None, title=None, timeout_ms=None):
+def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
+                    paused=None):
     """Scrollable plain text preserves the complete target. Escape always rejects.
 
     With timeout_ms the dialog auto-rejects at the task deadline so
@@ -1014,9 +1027,24 @@ def approval_dialog(window, text, preview=None, title=None, timeout_ms=None):
     timer = None
     if timeout_ms is not None:
         timer = QTimer(box)
-        timer.setSingleShot(True)
-        timer.timeout.connect(box.reject)
-        timer.start(max(0, int(timeout_ms)))
+        if paused is None:
+            timer.setSingleShot(True)
+            timer.timeout.connect(box.reject)
+            timer.start(max(0, int(timeout_ms)))
+        else:
+            # Pausing freezes the task deadline, so the dialog's
+            # auto-reject clock freezes too: only unpaused time
+            # counts toward the timeout.
+            remaining = [max(0, int(timeout_ms))]
+
+            def tick():
+                if not paused():
+                    remaining[0] -= 100
+                    if remaining[0] <= 0:
+                        timer.stop()
+                        box.reject()
+            timer.timeout.connect(tick)
+            timer.start(100)
     try:
         return box.exec() == QDialog.Accepted
     finally:
@@ -1099,9 +1127,13 @@ class TaskPanel(Panel):
         lines = []
         counts = records[row].get("counts")
         if counts:
-            lines.append(
-                f"admitted {counts['admitted']} · ok {counts['ok']} · "
-                f"failed {counts['failed']} · denied {counts['denied']}")
+            line = (f"admitted {counts['admitted']} · ok {counts['ok']} · "
+                    f"failed {counts['failed']} · denied {counts['denied']}")
+            if counts.get("blocked"):
+                line += f" · blocked {counts['blocked']}"
+            if counts.get("timeout"):
+                line += f" · timeout {counts['timeout']}"
+            lines.append(line)
         for event in records[row]["events"]:
             detail = (" · " + event["detail"]) if event["detail"] else ""
             lines.append(f"+{event['t']:.1f}s  {event['kind']}{detail}")
@@ -1372,6 +1404,8 @@ class ComparePanel(Panel):
             label.setObjectName("sectionTitle")
             output = QPlainTextEdit()
             output.setReadOnly(True)
+            output.setAccessibleName(
+                f"{self.words['compare']} {_index + 1}")
             column.addWidget(label)
             column.addWidget(output, 1)
             self.output_labels.append(label)
@@ -1406,6 +1440,7 @@ class ComparePanel(Panel):
         for label, output, model in zip(
                 self.output_labels, self.outputs, pair):
             label.setText(model)
+            output.setAccessibleName(model)
             output.clear()
         self.worker = CompareWorker(pair, prompt)
         self.worker.progress.connect(

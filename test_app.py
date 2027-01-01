@@ -189,13 +189,16 @@ class Tests(unittest.TestCase):
                 self.assertFalse(w.messages)
                 self.assertFalse(w.memory.entries)
 
-    def test_deeply_nested_history_and_mismatched_metadata_are_read_only(self):
+    def test_deeply_nested_history_and_mismatched_metadata_quarantined(self):
         for data in ("["*2000 + "]"*2000, '{"chats":[[]],"states":[]}'):
             self.path.write_text(data)
             w = main.Window()
-            self.assertTrue(w.readonly)
-            self.assertFalse(w.save())
-            self.assertEqual(self.path.read_text(), data)
+            self.assertFalse(w.readonly)
+            self.assertIn("chat.json.corrupt-", w.history_recovery)
+            backups = [b for b in self.path.parent.glob("chat.json.corrupt-*")
+                       if b.read_text() == data]
+            self.assertEqual(len(backups), 1)
+            self.assertTrue(w.save())
             w.close()
 
     def test_math(self):
@@ -238,10 +241,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_corruption(self):
+        # Corrupt history is quarantined (bytes kept in the backup),
+        # a fresh history starts, and the recovery is visible --
+        # not a read-only dead end with no repair path.
         self.path.write_text("{")
         w = main.Window()
+        self.assertFalse(w.readonly)
+        self.assertIn("chat.json.corrupt-", w.history_recovery)
+        backups = list(self.path.parent.glob("chat.json.corrupt-*"))
+        self.assertEqual([b.read_text() for b in backups], ["{"])
         w.create()
-        self.assertEqual(self.path.read_text(), "{")
+        self.assertEqual(core.load(self.path), [[], []])
         w.close()
 
     def test_ui(self):

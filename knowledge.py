@@ -1025,6 +1025,7 @@ class KnowledgeIndex:
                 same_root = False
         previous = active if same_root else _empty_library()
         candidates, errors = [], {}
+        scan_errors = 0  # unreadable subdirectories/items (no file key)
         total = visited = 0
         limited = False
         pending = [root]
@@ -1066,10 +1067,14 @@ class KnowledgeIndex:
                                 candidates.append((name, size, info.st_mtime_ns))
                                 total += size
                         except (OSError, RuntimeError):
+                            scan_errors += 1
                             continue
             except (OSError, RuntimeError):
                 if directory == root:
                     raise
+                # A permission-denied subdirectory must not look
+                # like an empty one: count it in stats errors.
+                scan_errors += 1
         files, mtimes, hashes = {}, {}, {}
         stats = dict(scanned=len(candidates), added=0, updated=0,
                      unchanged=0, removed=0, skipped=0, errors=0)
@@ -1120,7 +1125,8 @@ class KnowledgeIndex:
             except Exception:
                 pass
         stats["removed"] = len(set(previous["files"]) - set(files))
-        stats["errors"] = len(errors)
+        stats["errors"] = len(errors) + scan_errors
+        stats["skipped"] += scan_errors
         updated = dict(active, root=str(root), files=files, mtimes=mtimes,
                        hashes=hashes, errors=errors,
                        limited=limited or bool(pending))
@@ -1159,6 +1165,7 @@ class KnowledgeIndex:
             term.strip(".,;:!?()[]{}\"'`，。；：！？、") for term in query[:256].lower().split()
         ))[:8]
         terms = [term for term in terms if term]
+        self.last_search_skipped = 0
         if not terms:
             return []
         if scope == "all":
@@ -1176,7 +1183,11 @@ class KnowledgeIndex:
             except (OSError, ValueError, RuntimeError):
                 if scope == "current":
                     raise ValueError("Select a folder again") from None
-                continue  # a broken library must not hide the others
+                # A broken library must not hide the others, but it
+                # must not vanish silently either: count every file
+                # it would have contributed as skipped.
+                self.last_search_skipped += max(1, len(lib["files"]))
+                continue
             for name, size in lib["files"].items():
                 if cancelled():
                     return []

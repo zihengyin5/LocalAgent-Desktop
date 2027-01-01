@@ -198,8 +198,10 @@ class Window(QMainWindow):
         self.skills = skills.Registry(self.directory)
         self.states = []
         self.planning = False
+        self.history_recovery = ""
         try:
-            self.chats = core.load(STORE, self.states)
+            self.chats, self.history_recovery = core.load_recovering(
+                STORE, self.states)
         except (ValueError, OSError, RecursionError):
             self.chats = [[]]
             self.readonly = True
@@ -885,7 +887,11 @@ class Window(QMainWindow):
             if QApplication.activeModalWidget() is not None:
                 self.setup_timer.start(800)
                 return
-            marker = bootstrap.load_marker(self.setup_marker())
+            recovery = []
+            marker = bootstrap.load_marker(self.setup_marker(), recovery)
+            if recovery:
+                self.setStatus(self.words["setup_recovered"] + " · "
+                               + recovery[0], "warning")
             if marker.get("setup_done"):
                 self.refresh()
                 return
@@ -934,8 +940,8 @@ class Window(QMainWindow):
             "done": "done",
         }.get(stage, "checking")
         text = self.setup[key]
-        if stage == "pull":
-            text += " " + bootstrap.DEFAULT_MODEL
+        if stage == "pull" and not detail:
+            text += " " + bootstrap.default_model()
         if detail:
             text += " · " + detail
         self.setStatus(text, "busy")
@@ -1019,6 +1025,7 @@ class Window(QMainWindow):
         else:
             self.pulse.stop()
             self.activity.hide()
+        self.status.setAccessibleName(text)
         if self.status.property("level") == level:
             self.status.setText(text)
             return
@@ -1410,7 +1417,9 @@ class Window(QMainWindow):
         self.words = labels(l)
         self.memoryButton.setText(self.words["memory"] + (
             " · " + self.memory.vectors.mode if self.memory.semantic else ""))
+        self.memoryButton.setToolTip(self.words["memory"])
         self.filesButton.setText(self.words["files"])
+        self.filesButton.setToolTip(self.words["files"])
         self.settingsButton.setText(self.words["settings"])
         self.settingsButton.setToolTip(self.words["settings"])
         self.catalogButton.setText(self.words["catalog"])
@@ -1418,6 +1427,7 @@ class Window(QMainWindow):
         self.mcpButton.setText("MCP")
         self.mcpButton.setToolTip(self.words["mcp"])
         self.desktopButton.setText(("● " if self.computer.enabled else "") + self.words["desktop"])
+        self.desktopButton.setToolTip(self.words["desktop"])
         self.tasksButton.setText(self.words["tasks"])
         self.tasksButton.setToolTip(self.words["task_history"])
         self.tasksButton.setAccessibleName(self.words["task_history"])
@@ -1445,7 +1455,9 @@ class Window(QMainWindow):
         self.planToggle.setText(self.words["plan"])
         self.show_plan()
         self.new.setText("+  " + t["new_chat"])
+        self.new.setToolTip(t["new_chat"])
         self.remove.setText(t["delete_chat"])
+        self.remove.setToolTip(t["delete_chat"])
         self.extra = dict(EXTRA[l])
         self.setup = dict(SETUP[l])
         self.install.setText(self.extra["install_ollama"])
@@ -1522,8 +1534,13 @@ class Window(QMainWindow):
         self.prompt.setHint(t["message_hint"])
         self.updatePlaceholder()
         self.setStatus(
-            t["history_unavailable"] if self.readonly else "Ollama   ·   127.0.0.1:11434",
-            "warning" if self.readonly else "normal",
+            (t["history_unavailable"] + " · "
+             + self.words["history_unsaved"]) if self.readonly
+            else (self.words["history_recovered"] + " · "
+                  + self.history_recovery) if self.history_recovery
+            else "Ollama   ·   127.0.0.1:11434",
+            "warning" if self.readonly or self.history_recovery
+            else "normal",
         )
         problem = (self.memory.file.error or self.memory.settings.error
                    or self.skills.file.error
@@ -2151,7 +2168,7 @@ class Window(QMainWindow):
                 return
             self.request(True)
 
-    def confirm(self, text, title=None, timeout_ms=None):
+    def confirm(self, text, title=None, timeout_ms=None, paused=None):
         box = QMessageBox(self)
         # Without a title Qt falls back to the executable name
         # ("python" from source) and the box shrinks to its text.
@@ -2166,10 +2183,24 @@ class Window(QMainWindow):
         if timeout_ms is not None:
             # Approval dialogs auto-reject at the task deadline; an
             # abandoned box must not answer a later approval.
+            # Pausing freezes the deadline, so only unpaused time
+            # counts toward the timeout.
             timer = QTimer(box)
-            timer.setSingleShot(True)
-            timer.timeout.connect(box.reject)
-            timer.start(max(0, int(timeout_ms)))
+            if paused is None:
+                timer.setSingleShot(True)
+                timer.timeout.connect(box.reject)
+                timer.start(max(0, int(timeout_ms)))
+            else:
+                remaining = [max(0, int(timeout_ms))]
+
+                def tick():
+                    if not paused():
+                        remaining[0] -= 100
+                        if remaining[0] <= 0:
+                            timer.stop()
+                            box.reject()
+                timer.timeout.connect(tick)
+                timer.start(100)
         try:
             box.exec()
             return box.clickedButton() == yes
@@ -2330,7 +2361,10 @@ class Window(QMainWindow):
                 engine.record(),
                 started=self.task_started_at, ended=time.time())
         except (OSError, ValueError):
-            pass
+            # Kept on task_history.append_error for the Tasks panel;
+            # also surface now so the loss is not silent.
+            self.setStatus(self.words["failed"] + " · "
+                           + self.task_history.error, "warning")
         self.task_engine = None
         self.task_started_at = None
         self.pause.hide()
@@ -2545,6 +2579,10 @@ class Window(QMainWindow):
                 cancelled=worker.cancel_event.is_set())
             if self.mcp_manager.errors:
                 warnings.append("MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"])
+            if getattr(self.mcp_manager, "warnings", None):
+                warnings.append("MCP · " + "; ".join(
+                    f"{name}: {text}" for name, text
+                    in self.mcp_manager.warnings.items()))
         self.retryChat.setVisible(bool(self._retry_text))
         self.worker = None
         self.pause.hide()
@@ -2648,13 +2686,15 @@ class Window(QMainWindow):
             self.setStatus(f"{self.words['approve_tool']}  ·  {self.tool_rounds + 1}/4{plan}", "busy")
             prompt = self.words["approve_tool"] + "\n" + text
             timeout_ms = max(0, int(worker.engine.remaining() * 1000))
+            paused = lambda: worker.engine.state == "PAUSED"
             if preview or len(prompt) > 480:
                 result = approval_dialog(self, prompt, preview,
-                                         timeout_ms=timeout_ms)
+                                         timeout_ms=timeout_ms,
+                                         paused=paused)
             else:
                 result = self.confirm(
                     prompt, title=self.words["approve_tool"],
-                    timeout_ms=timeout_ms)
+                    timeout_ms=timeout_ms, paused=paused)
             if worker._pending_seq == seq:
                 worker.approved = result
         finally:
@@ -2690,10 +2730,17 @@ class Window(QMainWindow):
         self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
-        if worker.error and not worker.cancel_event.is_set():
+        failed = bool(worker.error) and not worker.cancel_event.is_set()
+        if failed:
             stopped = True
         if stopped:
-            self._finish_task(partial=bool(worker.results), cancelled=True)
+            if failed and not self.closing:
+                # A dispatch crash is a failure, not a user cancel:
+                # history must say FAILED/PARTIAL, not CANCELLED.
+                self._finish_task(ok=False, partial=bool(worker.results))
+            else:
+                self._finish_task(partial=bool(worker.results),
+                                  cancelled=True)
         if worker.results:
             # Preserve what actually executed, even when cancelled
             # part-way: side effects already happened, so erasing the
@@ -2813,6 +2860,8 @@ class Window(QMainWindow):
             self.chat.append_stream(self.t["role_assistant"] + "\n")
             self.start("chat", payload, prepare)
             stage = self.words["plan"] if self.planning else self.t["role_assistant"]
+            if core.trim_overflow(self.messages):
+                stage += "  ·  " + self.words["trim_overflow"]
             self.setStatus(stage + "  ·  " + self.t["working"], "busy")
 
     def _make_agent_plan(self, model, query, cancel, untrusted=False):

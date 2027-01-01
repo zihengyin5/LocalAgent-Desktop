@@ -32,9 +32,55 @@ import urllib.parse
 import requests
 
 import core
-from storage import JsonFile, regular_file_info
+from storage import JsonFile, quarantine, regular_file_info
 
 DEFAULT_MODEL = "qwen2.5:7b"
+
+
+def default_model(stats=None):
+    """First-run model sized to this machine, not always 7b.
+
+    A 4 GiB laptop pulling qwen2.5:7b gets a model it cannot run;
+    a 32 GiB machine can do better.  core.recommend already maps
+    the RAM+VRAM budget to a qwen2.5 tag with tool support."""
+    try:
+        return core.recommend(
+            core.hardware(False) if stats is None else stats)
+    except Exception:
+        return DEFAULT_MODEL
+
+
+def model_download_bytes(model):
+    """Approximate on-disk size from the catalog; 0 when unknown."""
+    for tag, size_gib, *_rest in core.MODEL_CATALOG:
+        if tag == model:
+            return int(size_gib * 1024**3)
+    return 0
+
+
+def check_disk_space(model, path=None, free_bytes=None):
+    """Refuse a multi-GB pull the disk cannot hold, up front.
+
+    Needs the download plus headroom for Ollama's blob store
+    bookkeeping; unknown-size models skip the check rather than
+    blocking on a guess.  Returns the free bytes observed."""
+    needed = model_download_bytes(model)
+    if not needed:
+        return None
+    needed = int(needed * 1.2) + 512 * 1024**2
+    if free_bytes is None:
+        target = pathlib.Path(
+            path or os.environ.get("OLLAMA_MODELS")
+            or pathlib.Path.home() / ".ollama" / "models")
+        while not target.exists() and target.parent != target:
+            target = target.parent
+        free_bytes = shutil.disk_usage(target).free
+    if free_bytes < needed:
+        raise BootstrapError(
+            f"Not enough disk space for {model}: needs about "
+            f"{needed / 1024**3:.1f} GiB free, "
+            f"{free_bytes / 1024**3:.1f} GiB available")
+    return free_bytes
 INSTALLER_URL = "https://ollama.com/download/OllamaSetup.exe"
 # ollama.com redirects the installer to Ollama's GitHub release assets.
 ALLOWED_INSTALLER_HOSTS = {
@@ -342,10 +388,12 @@ def install_windows(installer, cancel=None, popen=None, on_verified=None):
         raise BootstrapError(f"Ollama installer failed (exit {proc.returncode})")
 
 
-def pull_model(model=DEFAULT_MODEL, progress=None, cancel=None):
+def pull_model(model=None, progress=None, cancel=None):
     """Pull via the local API, reusing core.stream's cancellation."""
+    model = model or default_model()
     if core.cloud_model(model):
         raise BootstrapError("Cloud models are not supported")
+    check_disk_space(model)
     for event in core.stream(
         "/api/pull",
         {"model": model, "stream": True},
@@ -357,9 +405,11 @@ def pull_model(model=DEFAULT_MODEL, progress=None, cancel=None):
             progress("pull", percent, status)
 
 
-def ensure_ready(progress=None, cancel=None, model=DEFAULT_MODEL, expected_executable=None):
+def ensure_ready(progress=None, cancel=None, model=None, expected_executable=None):
     """Provision engine + default model.  Returns the model name ready to
     use (an already-installed model is kept as-is)."""
+
+    model = model or default_model()
 
     def report(stage, percent=-1, detail=""):
         _check_cancel(cancel)
@@ -429,11 +479,31 @@ def _marker(path):
                             for key in ("setup_done", "setup_declined")))
 
 
-def load_marker(path):
-    return _marker(path).data
+def load_marker(path, recovery=None):
+    """Marker data; a corrupt marker is quarantined and reset.
+
+    Previously a corrupt setup.json read as {} (setup prompt every
+    launch) while save_marker kept failing on the same file, so
+    the prompt could never be dismissed.  The corrupt bytes stay
+    in the backup; ``recovery`` (a list) receives "backup: reason"
+    so the UI can show what happened."""
+    marker = _marker(path)
+    if marker.error:
+        backup = quarantine(path)
+        if backup is not None:
+            if recovery is not None:
+                recovery.append(f"{backup.name}: {marker.error}")
+            marker = _marker(path)
+            try:
+                marker.commit({})
+            except (OSError, ValueError):
+                pass
+    return marker.data
 
 
 def save_marker(path, **values):
     marker = _marker(path)
+    if marker.error and quarantine(path) is not None:
+        marker = _marker(path)
     marker.commit({**marker.data, **values})
     return marker.data

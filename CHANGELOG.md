@@ -7,6 +7,21 @@ v1.0 is being developed in this tree and is **not released**; no
 until final acceptance, and the latest public release is still
 v0.5.1. Landed so far, all unreleased:
 
+- Final polish, second batch: task-history counts can no longer be
+  invalidated by pre-admission rejections (blocked/timeout counted
+  separately, old records still readable, append failures visible);
+  updater asset/page URLs are bound to the exact release tag; task
+  finish is fully locked, VERIFYING can interrupt, and worker errors
+  record FAILED not CANCELLED; approval waits freeze while paused
+  and time out distinctly from a refusal; DPAPI v1 envelopes migrate
+  to v2 at startup; privacy inventory covers setup.json/app.lock and
+  states the non-Windows plaintext-JSON form; web/knowledge/MCP
+  truncation and dropped tools are flagged instead of silent; MCP
+  servers start CREATE_SUSPENDED until job limits are assigned;
+  corrupt chat/setup files are quarantined to a kept backup with a
+  fresh start; first-run model is sized by hardware with a disk-space
+  precheck before pulling.
+
 - Final polish: approval dialogs auto-reject at the task deadline and a
   stale dialog answer can no longer approve or wake a later tool call;
   coverage ratchet raised to 85 (87.3% measured, 578 tests) with

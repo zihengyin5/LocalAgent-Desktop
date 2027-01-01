@@ -156,6 +156,9 @@ class ToolWorker(QThread):
         # answer must never leak into the next ask().
         self._ask_seq = 0
         self._pending_seq = None
+        # True when the last ask() ended by deadline, not by the
+        # user answering no; dispatch records it as a timeout.
+        self.approval_timed_out = False
 
     def cancel(self):
         self.cancel_event.set()
@@ -164,6 +167,7 @@ class ToolWorker(QThread):
     def ask(self, text, preview):
         self.decision.clear()
         self.approved = False
+        self.approval_timed_out = False
         if self.cancel_event.is_set():
             return False
         try:
@@ -175,9 +179,23 @@ class ToolWorker(QThread):
         self.needs.emit(text, preview)
         # Approval waiting counts against the task deadline: an
         # approval that arrives after it must not execute the tool.
-        self.decision.wait(timeout=max(0.0, self.engine.remaining()))
+        # Pausing freezes that deadline, so the wait must freeze
+        # too -- a wall-clock wait auto-denied approvals that were
+        # merely paused.  The hard cap still applies while paused
+        # (engine.expired()).
+        while not self.decision.is_set() and not self.cancel_event.is_set():
+            if self.engine.expired():
+                self.approval_timed_out = True
+                break
+            if not self.engine.pause_event.is_set():
+                self.decision.wait(0.05)
+                continue
+            self.decision.wait(min(0.05, max(0.0,
+                                              self.engine.remaining())))
         self._pending_seq = None  # consumed; late dialog answers are stale
         if self.engine.expired():
+            if not self.decision.is_set():
+                self.approval_timed_out = True
             self.approved = False
         try:
             if self.engine.state == "WAITING_APPROVAL":
@@ -262,11 +280,8 @@ class BootstrapWorker(QThread):
             if not reason:
                 models = self.models
                 chat = [n for n in models if not core.known_non_chat(n)]
-                model = (
-                    bootstrap.DEFAULT_MODEL
-                    if bootstrap.DEFAULT_MODEL in chat
-                    else chat[0]
-                )
+                preferred = bootstrap.default_model()
+                model = preferred if preferred in chat else chat[0]
                 self.outcome = (True, "", model)
                 return
             if reason == "start" and sys.platform == "win32":

@@ -81,7 +81,7 @@ def visible(text):
 PROFILE_FILES = (
     "chat.json", "memory.json", "settings.json", "embeddings.json",
     "knowledge.json", "skills.json", "mcp.json", "desktop-log.json",
-    "tasks.json", "update.json",
+    "tasks.json", "update.json", "setup.json", "app.lock",
 )
 
 

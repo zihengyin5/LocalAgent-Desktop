@@ -272,7 +272,9 @@ class EnsureTests(unittest.TestCase):
             pull.assert_not_called()
 
     def test_online_without_model_pulls_default(self):
-        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+        with patch.object(bootstrap, "default_model",
+                          return_value="qwen2.5:7b"), patch.object(
+            bootstrap, "is_online", return_value=True), patch.object(
             bootstrap, "installed_models", side_effect=[[], ["qwen2.5:7b"]]
         ), patch.object(bootstrap, "pull_model") as pull:
             self.assertEqual(bootstrap.ensure_ready(), "qwen2.5:7b")
@@ -377,7 +379,8 @@ class EnsureTests(unittest.TestCase):
             bootstrap, "pull_model", side_effect=lambda *a, **k: order.append("pull")
         ), patch.object(
             bootstrap.sys, "platform", "win32"
-        ):
+        ), patch.object(bootstrap, "default_model",
+                        return_value="qwen2.5:7b"):
             self.assertEqual(bootstrap.ensure_ready(), "qwen2.5:7b")
         self.assertEqual(order, ["download", "verify", "install", "verify", "start", "pull"])
 
@@ -399,21 +402,27 @@ class EnsureTests(unittest.TestCase):
             {"status": "success"},
         ]
         seen = []
-        with patch.object(core, "stream", return_value=iter(events)):
+        with patch.object(core, "stream", return_value=iter(events)), \
+                patch.object(bootstrap, "check_disk_space"):
             bootstrap.pull_model(
                 progress=lambda stage, percent, detail: seen.append((stage, percent))
             )
         self.assertEqual(seen[0], ("pull", 25))
 
-    def test_corrupt_or_oversized_marker_cannot_enable_setup_or_be_replaced(self):
+    def test_corrupt_or_oversized_marker_quarantined_not_trusted(self):
+        # A corrupt marker never enables setup, its bytes are kept
+        # in a quarantine backup (never overwritten in place), and
+        # a fresh marker can then be saved -- no repeat-prompt loop.
         with tempfile.TemporaryDirectory() as tmp, patch("storage.MAX_JSON", 64):
             path = Path(tmp) / "setup.json"
             for data in (b'{"setup_done":"yes"}', b'{"setup_done":true}' + b' ' * 64, b'{'):
                 path.write_bytes(data)
                 self.assertEqual(bootstrap.load_marker(path), {})
-                with self.assertRaises(ValueError):
-                    bootstrap.save_marker(path, setup_done=True)
-                self.assertEqual(path.read_bytes(), data)
+                backups = [p for p in Path(tmp).glob("setup.json.corrupt-*")
+                           if p.read_bytes() == data]
+                self.assertEqual(len(backups), 1)
+                bootstrap.save_marker(path, setup_done=True)
+                self.assertTrue(bootstrap.load_marker(path)["setup_done"])
 
     def test_marker_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -484,7 +493,9 @@ class WindowSetupTests(unittest.TestCase):
 
     def test_ready_lists_all_models_in_one_probe(self):
         names = ["llama3:8b", bootstrap.DEFAULT_MODEL]
-        with patch.object(bootstrap, "is_online", return_value=True), patch.object(
+        with patch.object(bootstrap, "default_model",
+                          return_value=bootstrap.DEFAULT_MODEL), patch.object(
+            bootstrap, "is_online", return_value=True), patch.object(
             core, "models", return_value=names
         ) as models:
             self.w.maybe_bootstrap()

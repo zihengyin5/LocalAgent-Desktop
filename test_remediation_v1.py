@@ -288,7 +288,7 @@ class TaskCountsTests(unittest.TestCase):
         record = e.record()
         self.assertEqual(record["counts"],
                          {"admitted": 3, "ok": 1, "failed": 1,
-                          "denied": 1})
+                          "denied": 1, "blocked": 0, "timeout": 0})
         cleaned = task_history.clean_record(record, started=1, ended=2)
         self.assertEqual(cleaned["counts"], record["counts"])
         self.assertTrue(task_history.valid_history([cleaned]))

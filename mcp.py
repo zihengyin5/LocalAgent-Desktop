@@ -410,6 +410,72 @@ def _apply_job_limits(proc):
         return None
 
 
+CREATE_SUSPENDED = 0x00000004
+
+
+def _resume_suspended(proc):
+    """Resume a CREATE_SUSPENDED primary thread (Windows only).
+
+    Popen does not expose the primary thread handle, so find the
+    process's thread via a Toolhelp snapshot and ResumeThread it.
+    Returns True on success; the caller kills the process on
+    failure so a suspended server never lingers half-started."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class ThreadEntry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD),
+                        ("cntUsage", wintypes.DWORD),
+                        ("th32ThreadID", wintypes.DWORD),
+                        ("th32OwnerProcessID", wintypes.DWORD),
+                        ("tpBasePri", ctypes.c_long),
+                        ("tpDeltaPri", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD)]
+        k.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k.Thread32First.argtypes = (wintypes.HANDLE,
+                                    ctypes.POINTER(ThreadEntry))
+        k.Thread32First.restype = wintypes.BOOL
+        k.Thread32Next.argtypes = k.Thread32First.argtypes
+        k.Thread32Next.restype = wintypes.BOOL
+        k.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL,
+                                 wintypes.DWORD)
+        k.OpenThread.restype = wintypes.HANDLE
+        k.ResumeThread.argtypes = (wintypes.HANDLE,)
+        k.ResumeThread.restype = wintypes.DWORD
+        k.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k.CloseHandle.restype = wintypes.BOOL
+        snapshot = k.CreateToolhelp32Snapshot(0x00000004, 0)  # SNAPTHREAD
+        if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            entry = ThreadEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            found = k.Thread32First(snapshot, ctypes.byref(entry))
+            while found:
+                if entry.th32OwnerProcessID == proc.pid:
+                    # THREAD_SUSPEND_RESUME
+                    thread = k.OpenThread(0x0002, False,
+                                          entry.th32ThreadID)
+                    if not thread:
+                        return False
+                    try:
+                        return k.ResumeThread(thread) != 0xFFFFFFFF
+                    finally:
+                        k.CloseHandle(thread)
+                entry.dwSize = ctypes.sizeof(entry)
+                found = k.Thread32Next(snapshot, ctypes.byref(entry))
+            return False
+        finally:
+            k.CloseHandle(snapshot)
+    except Exception:
+        return False
+
+
 def _minimal_env(extra):
     env = {}
     for key in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "HOME",
@@ -430,6 +496,7 @@ class McpClient:
         self._id = 0
         self._lock = threading.Lock()
         self.tools = []
+        self.tools_truncated = False
         self._job = None
         self.server_info = {}
 
@@ -455,8 +522,12 @@ class McpClient:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, cwd=launch.cwd, env=_minimal_env(dict(launch.env)),
                 start_new_session=os.name == "posix",
+                # CREATE_SUSPENDED on Windows: the server must not
+                # run (or spawn children) before the job limits are
+                # assigned; resumed below, killed on any failure.
                 creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                               | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)),
+                               | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                               | (CREATE_SUSPENDED if os.name == "nt" else 0)),
             )
         except OSError as exc:
             raise McpError("Could not start server: " + str(exc))
@@ -469,6 +540,9 @@ class McpClient:
             self.close()
             raise McpError("Could not apply Windows job limits; server not started"
                            + (f" ({detail})" if detail else ""))
+        if os.name == "nt" and not _resume_suspended(self.proc):
+            self.close()
+            raise McpError("Could not resume MCP server; server not started")
         try:
             result = self._request("initialize", {
                 "protocolVersion": PROTOCOL,
@@ -547,6 +621,7 @@ class McpClient:
 
     def _list_tools(self):
         tools, cursor = [], None
+        self.tools_truncated = False
         for _ in range(10):
             params = {"cursor": cursor} if cursor else {}
             result = self._request("tools/list", params)
@@ -557,6 +632,9 @@ class McpClient:
                         and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", tool["name"])):
                     tools.append(tool)
                     if len(tools) == 128:
+                        # More may exist (this page or a nextCursor);
+                        # flag it so refresh() can warn visibly.
+                        self.tools_truncated = True
                         return tools
             cursor = result.get("nextCursor")
             if not cursor:
@@ -701,6 +779,10 @@ class McpManager:
         self.config = config
         self.clients = {}
         self.errors = {}
+        # Tools hidden by name-cleaning collisions or the 128 cap:
+        # counted per server and surfaced, never silently dropped.
+        self.warnings = {}
+        self.dropped_tools = 0
         self._map = {}
 
     def review(self):
@@ -718,6 +800,8 @@ class McpManager:
 
     def refresh(self, reviewed, cancel=None):
         self.close()
+        self.warnings = {}
+        self.dropped_tools = 0
         specs = []
         for client in reviewed:
             if cancel and cancel.is_set():
@@ -732,9 +816,11 @@ class McpManager:
                 self.errors[name] = str(exc)
                 continue
             self.clients[name] = client
+            dropped = 0
             for tool in client.tools:
                 exposed = tool_name(name, tool["name"])
                 if exposed in self._map or len(specs) >= 128:
+                    dropped += 1
                     continue
                 self._map[exposed] = (name, tool["name"])
                 schema = safe_schema(tool.get("inputSchema"))
@@ -748,6 +834,13 @@ class McpManager:
                         "parameters": schema,
                     },
                 })
+            if getattr(client, "tools_truncated", False):
+                dropped += 1  # at least one more tool was not listed
+            if dropped:
+                self.dropped_tools += dropped
+                self.warnings[name] = (
+                    f"{dropped} tool(s) hidden: name collision after "
+                    "cleaning or the 128-tool limit")
         return specs
 
     def owns(self, name):

@@ -65,8 +65,12 @@ class Release:
     sha256: str           # "" when GitHub published no digest
 
 
-def _release_url(url, kind):
-    """Only this repository's own release pages / asset downloads."""
+def _release_url(url, kind, tag=""):
+    """Only this repository's own release pages / asset downloads.
+
+    When tag is given the URL must belong to that exact release:
+    a v9.9.9 payload carrying an old release's asset (with its
+    matching digest) must not pass as the new version."""
     if (not isinstance(url, str) or len(url) > 2048 or "\\" in url
             or "#" in url or any(ord(c) <= 0x20 or ord(c) == 0x7f for c in url)):
         return False
@@ -78,9 +82,18 @@ def _release_url(url, kind):
     segments = parts.path.lower().split("/")
     if any(seg in (".", "..") or "%2e" in seg for seg in segments):
         return False
+    if parts.query:
+        return False
     prefix = f"/{REPO}/releases/"
     if kind == "page":
+        if tag:
+            return parts.path == prefix + "tag/" + tag
         return parts.path.startswith(prefix + "tag/")
+    if tag:
+        asset_prefix = prefix + "download/" + tag + "/"
+        return (parts.path.startswith(asset_prefix)
+                and "/" not in parts.path[len(asset_prefix):]
+                and len(parts.path) > len(asset_prefix))
     return parts.path.startswith(prefix + "download/")
 
 
@@ -152,8 +165,9 @@ def parse_release(payload):
     version = parse_version(tag)
     if version is None:
         raise UpdateError("Latest release has no version tag")
+    tag = tag.strip()
     page_url = payload.get("html_url") or ""
-    if not _release_url(page_url, "page"):
+    if not _release_url(page_url, "page", tag):
         page_url = RELEASES_URL
     name = payload.get("name")
     notes = payload.get("body")
@@ -169,7 +183,7 @@ def parse_release(payload):
             url = asset.get("browser_download_url")
             size = asset.get("size")
             if (isinstance(filename, str) and filename.lower().endswith(".exe")
-                    and _release_url(url, "download")
+                    and _release_url(url, "download", tag)
                     and isinstance(size, int) and 0 < size <= MAX_ASSET_BYTES):
                 candidates.append(asset)
         # Prefer the exact published name; otherwise a single exe asset.
@@ -251,7 +265,8 @@ def download(release, folder=None, progress=None, cancel=None, get=None):
     Refuses to hand back an unverified file: without a published digest
     the caller should send the user to the release page instead.
     """
-    if not release.asset_url or not _release_url(release.asset_url, "download"):
+    if not release.asset_url or not _release_url(
+            release.asset_url, "download", release.tag):
         raise UpdateError("This release has no Windows download")
     if not release.sha256:
         raise UpdateError("This release publishes no SHA-256 digest")

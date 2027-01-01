@@ -274,6 +274,8 @@ def result_status(result):
     Plan progress and UI must use this, not ad-hoc prefix checks at
     call sites: a calculator error, an MCP isError reply and a
     desktop dry-run are failures/simulations, not completed work."""
+    if result.startswith("Permission denied: approval timed out"):
+        return "timeout"
     if result.startswith("Permission denied"):
         return "denied"
     if result.startswith("Tool result withheld"):
@@ -288,8 +290,9 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
              engine=None, on_event=None):
     """Serial UI decisions. Never trust a name, flag or approval from the model.
 
-    Each result carries a transient "_status" (ok/denied/failed/
-    withheld) for plan progress; callers strip it before persisting.
+    Each result carries a transient "_status" (ok/denied/timeout/
+    failed/withheld) for plan progress; callers strip it before
+    persisting.
     on_event(name, "begin"/"ok"/"fail") fires at real execution
     boundaries, after approval, never for a batch up front."""
     if not 0 <= rounds < 4 or not 1 <= len(calls) <= 4:
@@ -312,6 +315,7 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         result = "Permission denied by user"
         meta = meta_for(name, offered, manager)
         began = False
+        admitted_before = engine.calls_made if engine is not None else 0
         try:
             if name not in allowed or meta is None:
                 # Not offered this turn, or unknown to the registry:
@@ -338,8 +342,14 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     text = "calculate\n" + text
                 if engine is not None:
                     engine.note("approval", name)
-                if (not meta.approval or approve(text, None)) \
-                        and not cancel.is_set():
+                approved = not meta.approval or approve(text, None)
+                if not approved and getattr(
+                        getattr(approve, "__self__", None),
+                        "approval_timed_out", False):
+                    # Distinct from an active refusal, for the model
+                    # and for the task-history counts.
+                    result = "Permission denied: approval timed out"
+                if approved and not cancel.is_set():
                     # Approval may have waited past the task deadline:
                     # re-check before anything actually executes.
                     if engine is not None and engine.expired():
@@ -370,7 +380,17 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         result = result[:12000].encode("utf-8", "replace").decode()
         status = result_status(result)
         if engine is not None:
-            engine.note_result(name, status)
+            if engine.calls_made > admitted_before:
+                if status == "denied" and getattr(
+                        getattr(approve, "__self__", None),
+                        "approval_timed_out", False):
+                    status = "timeout"  # desktop path: same wait
+                engine.note_result(name, status)
+            else:
+                # Rejected before admission: counting it as denied
+                # broke admitted >= ok+failed+denied and the whole
+                # history record was dropped as invalid.
+                engine.note_blocked(name)
         if began:
             emit(name, "ok" if status == "ok" else "fail")
         results.append(dict(role="tool", tool_name=name, content=result,

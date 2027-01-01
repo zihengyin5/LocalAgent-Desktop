@@ -25,7 +25,8 @@ _TRANSITIONS = {
                          "INTERRUPTED"},
     "PAUSED": {"RUNNING", "CANCELLING", "FAILED", "INTERRUPTED"},
     "CANCELLING": {"CANCELLED", "PARTIAL", "FAILED"},
-    "VERIFYING": {"COMPLETED", "PARTIAL", "FAILED", "CANCELLING"},
+    "VERIFYING": {"COMPLETED", "PARTIAL", "FAILED", "CANCELLING",
+                  "INTERRUPTED"},
 }
 MAX_EVENTS = 200
 MAX_CALLS = 20
@@ -67,6 +68,8 @@ class TaskEngine:
         self.failures = 0
         self.successes = 0
         self.denied = 0
+        self.blocked = 0   # rejected before admission (never admitted)
+        self.timeouts = 0  # admitted, approval wait timed out
         self._seen = {}
         self._lock = threading.RLock()
         self._paused_at = None
@@ -182,6 +185,18 @@ class TaskEngine:
         with self._lock:
             self._log(kind, detail)
 
+    def note_blocked(self, name):
+        """A call rejected before admission (unavailable, duplicate,
+        over budget, deadline).  It was never admitted, so it must
+        not inflate denied/failed past the admitted count -- that
+        inconsistency made task_history reject the whole record.
+        It still bars a COMPLETED finish via finish()."""
+        with self._lock:
+            if self.state in TERMINAL:
+                return
+            self.blocked += 1
+            self._log("result_blocked", name)
+
     def note_result(self, name, status):
         """Record a tool outcome; failures bar a COMPLETED finish."""
         with self._lock:
@@ -189,6 +204,11 @@ class TaskEngine:
                 return  # late results never rewrite a finished task
             if status == "ok":
                 self.successes += 1
+            elif status == "timeout":
+                # Approval wait expired: distinct from the user
+                # actively refusing, in counts and in the timeline.
+                self.timeouts += 1
+                self.failures += 1
             elif status == "denied":
                 # A refusal is not a tool failure; keep it separate
                 # so history can tell "user said no" from "it broke".
@@ -200,42 +220,52 @@ class TaskEngine:
             self._log("result_" + str(status)[:20], name)
 
     def finish(self, ok=True, partial=False, cancelled=False, interrupted=False):
-        if ok and self.failures:
-            # A denied/failed/timed-out tool is never COMPLETED, even
-            # if the model later produced a final answer.
-            partial = bool(self.successes)
-            ok = bool(self.successes)
-        target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
-        if interrupted:
-            target = "INTERRUPTED"
-        elif cancelled:
-            target = "PARTIAL" if partial and self.successes else "CANCELLED"
-        if self.state in TERMINAL:
-            return self.state
-        if self.state in ("QUEUED", "PLANNING"):
-            self.transition("RUNNING")
-        if self.state == "PAUSED":
-            self.resume()
-        if self.state == "WAITING_APPROVAL":
-            self.transition("RUNNING")
-        if self.expired() and target == "COMPLETED":
-            target = "PARTIAL" if self.successes else "FAILED"
-        if self.state == "CANCELLING" and target not in ("PARTIAL", "CANCELLED", "FAILED"):
-            target = "PARTIAL" if partial else "CANCELLED"
-        if target in ("CANCELLED", "PARTIAL") and cancelled and self.state not in ("CANCELLING",):
-            self.transition("CANCELLING")
-        if target == "INTERRUPTED" and self.state in ("QUEUED", "PLANNING"):
-            target = "FAILED"  # no INTERRUPTED edge from pre-run states
-        return self.transition(target)
+        # Whole finish under the lock: a concurrent note_result /
+        # transition from the worker thread must not interleave
+        # with the state walk below (RLock: helpers re-enter).
+        with self._lock:
+            if ok and (self.failures or self.blocked):
+                # A denied/failed/timed-out tool is never COMPLETED, even
+                # if the model later produced a final answer.
+                partial = bool(self.successes)
+                ok = bool(self.successes)
+            target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
+            if interrupted:
+                target = "INTERRUPTED"
+            elif cancelled:
+                target = "PARTIAL" if partial and self.successes else "CANCELLED"
+            if self.state in TERMINAL:
+                return self.state
+            if self.state in ("QUEUED", "PLANNING"):
+                self.transition("RUNNING")
+            if self.state == "PAUSED":
+                self.resume()
+            if self.state == "WAITING_APPROVAL":
+                self.transition("RUNNING")
+            if self.expired() and target == "COMPLETED":
+                target = "PARTIAL" if self.successes else "FAILED"
+            if self.state == "CANCELLING" and target not in ("PARTIAL", "CANCELLED", "FAILED"):
+                target = "PARTIAL" if partial else "CANCELLED"
+            if target in ("CANCELLED", "PARTIAL") and cancelled and self.state not in ("CANCELLING",):
+                self.transition("CANCELLING")
+            if target == "INTERRUPTED" and self.state in ("QUEUED", "PLANNING"):
+                target = "FAILED"  # no INTERRUPTED edge from pre-run states
+            return self.transition(target)
 
     def record(self):
         """Persistable summary: counts/states only, no arguments/results."""
         with self._lock:
             return {"state": self.state, "calls": self.calls_made,
-                    # admitted >= ok+failed+denied: an admitted call
-                    # may end withheld/cancelled with no result.
+                    # admitted >= ok+failed+denied+timeout: an
+                    # admitted call may end withheld/cancelled with
+                    # no result.  blocked counts pre-admission
+                    # rejections separately, so it can exceed the
+                    # admitted count without breaking the invariant.
                     "counts": {"admitted": self.calls_made,
                                "ok": self.successes,
-                               "failed": self.failures - self.denied,
-                               "denied": self.denied},
+                               "failed": self.failures - self.denied
+                               - self.timeouts,
+                               "denied": self.denied,
+                               "blocked": min(self.blocked, 10000),
+                               "timeout": self.timeouts},
                     "events": list(self.events[-MAX_EVENTS:])}

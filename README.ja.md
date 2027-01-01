@@ -4,7 +4,7 @@
 
 [Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
 
-**v0.5.0 の開発中のソースです。未公開です。** 配布版とは機能や安全対策が異なる場合があります。[リリースノート](RELEASE-NOTES.md)と[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
+**v0.6.0 はこのソースツリーで開発が完了し、リリース待ちの状態で、まだ公開されていません。** `version.py` は `0.6.0` に更新済みのため、このツリーからのビルドは 0.6.0 と表示されます。公開中の最新版は v0.5.1 のままで、機能や安全対策が異なる場合があります。[変更履歴](CHANGELOG.md)、[リリースノート](RELEASE-NOTES.md)、[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
 
 ## 特長
 
@@ -24,29 +24,79 @@
 
 Ctrl+B でサイドバーを切り替え、Ctrl+L で入力欄に移動します。「回答をコピー」は直近の回答をコードブロック付きの Markdown でコピーします。テキスト選択時は選択範囲だけをコピーします。モデルの呼び出しには「ツール」、Web と MCP にはそれぞれのスイッチも必要です。計画は手動でチェックします。 `painted` または `off` を指定すると、アニメーションと入力欄の影が無効になります。
 
-![合成した会話とハードウェア情報を使ったオフスクリーンの例](docs-screenshot.png)
+![合成した会話とハードウェア情報を使ったオフスクリーン撮影——実機の写真ではありません](docs-screenshot.png)
 
-[構成](docs/architecture.md) · [変更履歴](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+*画像の出所：`shot2.py` によるオフスクリーン生成（英語UI、合成した会話と数値）。中国語の空状態は `shot.py` 生成の `screenshot-main.png`（[中国語README](README.zh-CN.md)）。どちらも個人データを含みません。*
 
-## Windows x64 公開版
+[構成](docs/architecture.md) · [署名方式の評価](docs/signing.md) · [変更履歴](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
-1. [リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases)で **LocalAgent.exe** と **SHA256SUMS.txt** がそろった版を選び、その版の説明を確認します。
-2. 保存先の PowerShell で `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` を実行し、値が一致したら未署名の EXE を起動します。Python は不要です。
-3. Ollama を起動し、導入済みのローカル会話モデルと日本語を選んで、「12 掛ける 7 は？」と送信します。`http://127.0.0.1:11434/api/tags` で接続を確認できます。一覧が空ならモデルを取得します。ツール非対応の場合は計算依頼を無効にして新しい会話を開始します。
-4. 終了して EXE を削除しても履歴とモデルは残ります。不要な場合は個別に削除してください。
+## インストール
 
-Ubuntu ではソースから起動する前に `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` で Qt の依存ライブラリを用意します。
+方法は2つです。Windows ポータブル EXE（Python 不要）とソース実行（Windows、Linux。macOS は未検証）。どちらも [Ollama](https://ollama.com/download) とダウンロード済みのローカルモデルが別途必要です。本アプリはクライアントであり、推論エンジンやモデル重みを含みません。
 
-## 使い方
+### 方法A — Windows x64 ポータブル EXE
 
-Ollama をインストールして起動し、pip 付きの Python 3.12 を用意します。ソースを展開し、main.py のあるフォルダーで端末を開きます。仮想環境を推奨します。
+1. [リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases)で **LocalAgent.exe** と **SHA256SUMS.txt** がそろった版を選び、その版の説明を確認します。本 README がそのビルドの説明だと決めつけないでください。
+2. 保存先の PowerShell で `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` を実行し、開く**前に** `SHA256SUMS.txt` と照合します。不一致なら中止して再ダウンロードしてください。
+3. EXE は現在**未署名**のため、SmartScreen が不明な発行者と警告します。これは現時点では想定内です（[署名方式の評価](docs/signing.md)参照）。ただしチェックサムが一致し、公式リリースから入手した場合に限って進めてください。
+4. 初回起動時に Ollama を検出し、確認後に導入・起動と `qwen2.5:7b` の取得（数GB、通信と空き容量が必要）を行えます。インストーラーと起動する実行ファイルの Ollama Inc. 署名を検証します。自分で導入する場合は拒否して構いません。
+5. 導入済みのローカル会話モデルを選び、「12 掛ける 7 は？」と送信してみてください。`http://127.0.0.1:11434/api/tags` で接続を直接確認できます。一覧が空ならモデル取得が必要です（サイドバーの「モデル取得」または `ollama pull qwen2.5:7b`）。
+6. 終了して EXE を削除しても履歴（`~/.localagent-desktop/`）と Ollama・モデルは残ります。不要なら個別に削除してください。
 
-```sh
+### 方法B — ソースから実行
+
+前提：pip 付き Python 3.12、起動中の Ollama（サービスでなければ `ollama serve`）、ローカルモデル1つ（`ollama pull qwen2.5:7b`、軽量な試用なら `qwen2.5:0.5b`）。Ubuntu では先に Qt ライブラリを用意します：`sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0`。
+
+```powershell
+# Windows PowerShell、main.py のあるフォルダーで
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m pip check
 python main.py
 ```
 
-サイドバーで日本語を選びます。推奨モデルか軽量な `qwen2.5:0.5b` を入力し、「モデル取得」でダウンロードを承認します。「更新」でモデルを選び、Enter で送信します。Shift+Enter で改行します。取得には通信と空き容量が必要です。メモリが足りない場合は小さなモデルを選んでください。
+```sh
+# Linux / macOS、main.py のあるフォルダーで
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python main.py
+```
+
+サイドバーで日本語を選び、推奨モデルかモデル名を入力し、必要なら「モデル取得」を承認してから「更新」でモデルを選び、Enter で送信します（Shift+Enter で改行）。取得には通信と空き容量が必要です。メモリ不足なら小さいモデルや短いコンテキストにしてください。
+
+### トラブルシューティング
+
+| 症状 | 確認 |
+| --- | --- |
+| Ollama 未接続と表示 | Ollama が起動していますか。`http://127.0.0.1:11434/api/tags` を開き、失敗したら Ollama を起動するか `ollama serve` の後に「更新」。 |
+| モデル一覧が空 | モデル未取得です。`ollama pull qwen2.5:7b` かサイドバーの「モデル取得」。 |
+| ツールが動かない | 選択モデルがツール呼び出し非対応の可能性があります（`qwen2.5vl:7b` のような視覚専用モデル等）。`qwen2.5:7b` 等に替えるか、「ツール」を切って新しい会話を開始。 |
+| 返信が止まる/メモリ不足 | モデル＋コンテキストが RAM/VRAM を超えています。小さいモデルへ。サイドバーの推定は目安で保証ではありません。 |
+| ガラス表示がおかしい/重い | `LOCALAGENT_GLASS=painted`（ソフト描画）か `off`（単色）を設定して再起動。 |
+| 履歴が破損/容量超過 | 先に `~/.localagent-desktop/` をバックアップ。各 JSON は 32 MiB 上限。オフラインで修復して再起動。保存失敗時は前のファイルが残ります。 |
+
+## 他ツールとの比較
+
+2027-01-01 に各プロジェクトの公式ドキュメントで確認。機能は変わりやすいため、判断前に再確認してください。順位付けではなく適性の表です。競合の方が成熟している面も複数あります。
+
+| | LocalAgent Desktop | LM Studio | Open WebUI | Ollama CLI |
+| --- | --- | --- | --- | --- |
+| 形態 | 単一ユーザー向けデスクトップ（PySide6） | 単一ユーザー向けデスクトップ | セルフホスト Web プラットフォーム | CLI / デーモン |
+| 推論エンジン | なし——ローカル Ollama 専用クライアント | 内蔵（llama.cpp、Apple silicon では MLX） | なし——Ollama / OpenAI互換 / クラウドAPIへ接続 | 本体 |
+| ソース/ライセンス | オープンソース、MIT | プロプライエタリGUI（個人・業務とも無料） | オープンソース、独自ライセンス（ブランド条項） | オープンソース、MIT |
+| マルチユーザー | なし | なし | あり（ロール/グループ） | なし |
+| モデル管理 | Ollama 経由の取得/削除、ハードウェア適合推定、カタログ | Hugging Face ブラウザ内蔵、量子化フィルター | 接続先経由 | `ollama pull/list/rm` |
+| ツール/MCP | 内蔵ツール＋stdio MCP、**呼び出しごとに承認**、既定オフ | MCP ホスト（ローカル/リモート）、確認ダイアログ設定可 | MCP（Streamable HTTP、stdio はプロキシ経由）、Python ツール/関数、管理者管理 | ツール呼び出しAPIのみ、別クライアント必要 |
+| メモリ/文書 | ローカルメモリ＋1フォルダーのキーワード/ハイブリッド検索、上限あり・平文 | 文書チャット（ローカルRAG） | ナレッジベース、ハイブリッド検索、各種ベクトルストア | なし |
+| デスクトップ操作 | オプトイン、ドライラン優先、操作ごとに承認、対象限定（Windows） | デスクトップ自動化ツールではない | デスクトップ自動化ツールではない | なし |
+| 外部向けAPIサーバー | なし | あり（OpenAI/Anthropic互換） | あり（独自API） | あり（独自＋OpenAI互換） |
+| 配布ビルド | Windows x64 ポータブルEXE、**未署名**。他はソース実行 | Windows/macOS/Linux インストーラー | Docker / pip | Windows/macOS/Linux |
+| UI言語 | English / 简体中文 / 日本語 | 英語中心 | 多言語 | 英語 |
+
+モデルブラウザとエンジン一体型なら LM Studio、複数人のブラウザ利用と共有ナレッジなら Open WebUI、エンジンだけなら Ollama CLI が向きます。LocalAgent は、Ollama 利用者が小さく監査可能で承認制のデスクトップクライアントとローカルメモリを求める場合向けです。単一ユーザー、Ollama 専用、APIサーバーなし、平文プロファイル、Windows版未署名、デスクトップ操作はプレビューという制限を受け入れる必要があります。
 
 ## 権限とプライバシー
 

@@ -1,5 +1,58 @@
 # LocalAgent Desktop architecture
 
+Single-process PySide6 desktop client. No server component of its own: the
+only always-on peer is the user's local Ollama. Everything else (web, MCP,
+desktop actions, update checks) is opt-in and approval-gated.
+
+```mermaid
+flowchart TB
+    subgraph UI["Presentation (Qt main thread)"]
+        MAIN["main.Window<br/>conversations, drafts, plans"]
+        PANELS["panels.py<br/>memory / files / MCP / desktop / catalog"]
+        RENDER["rendering.py<br/>Markdown, no HTML/links/images"]
+        GLASS["design.py · ui.py · glass*.py<br/>tokens, i18n, Acrylic/painted backdrop"]
+    end
+    subgraph WORK["Workers (QThread / thread pool)"]
+        WORKER["Worker<br/>retrieval + prompt assembly"]
+        TOOLW["ToolWorker<br/>serial approval decisions"]
+        SVC["services.py<br/>discovery, pulls, telemetry"]
+    end
+    subgraph CORE["Core logic (mostly Qt-free, unit-tested)"]
+        COREPY["core.py<br/>model checks, NDJSON streaming"]
+        TOOLS["tools.py<br/>calculator · web · MCP · desktop registry"]
+        MEM["memory.py · knowledge.py · embeddings.py<br/>TF-IDF + optional local vectors"]
+        STORE["storage.py<br/>atomic JSON, 32 MiB/file cap"]
+    end
+    subgraph EXT["External (untrusted until approved)"]
+        OLLAMA["Ollama 127.0.0.1:11434<br/>unauthenticated loopback"]
+        WEB["web.py → DuckDuckGo/Bing, public HTTPS fetch"]
+        MCP["mcp.py → stdio servers<br/>run with user privileges"]
+        DESK["desktop.py + win_desktop.py<br/>registered launches, Notepad input"]
+        UPD["updater.py → GitHub Releases<br/>digest-verified"]
+        BOOT["bootstrap.py<br/>signed Ollama install/start"]
+    end
+    PROFILE[("~/.localagent-desktop/<br/>plaintext JSON profile")]
+    MAIN --> WORKER --> COREPY --> OLLAMA
+    MAIN --> RENDER
+    MAIN --> PANELS
+    WORKER --> MEM
+    WORKER --> TOOLW --> TOOLS
+    TOOLS --> WEB & MCP & DESK
+    MEM --> OLLAMA
+    MAIN --> SVC --> OLLAMA
+    MAIN --> BOOT --> OLLAMA
+    MAIN --> UPD
+    COREPY --> STORE --> PROFILE
+    MEM --> STORE
+    GLASS -.-> MAIN
+```
+
+Trust boundaries, in one line each: model output is untrusted text; recalled
+memory/file excerpts are framed as data, not instructions; every tool call
+crosses an approval dialog; MCP servers and desktop targets run outside the
+app's control once approved; the loopback Ollama API has no peer
+authentication. [SECURITY.md](../SECURITY.md) is the authoritative version.
+
 ## From draft to reply
 
 1. `main.Window` owns the active conversation, drafts, per-chat plan, optional tools and UI state. `Composer` distinguishes a committed Return from IME preedit. Shift+Enter inserts a newline. Explicit remember commands stay in the local memory store.
@@ -16,7 +69,34 @@
 | Service | `services.py` owns Qt replies for discovery and downloads. `bootstrap.py` handles optional setup, signature checks and launch. Chat, vision and embeddings use `core.local_request` with redirects and inherited proxies disabled. |
 | Persistence | `storage.py` validates profile paths and limits each JSON file to 32 MiB. It syncs a temporary file before replacement. Separate files have separate commits. `core.py` owns conversation format and migration. |
 | Recall | `memory.py` caches small token sets until the next successful edit. `knowledge.py` stores a folder manifest and rereads files on search. `embeddings.py` loads the shared derived cache on first access, checks hashes and dimensions and falls back to lexical results. |
-| Tools | `web.py` validates and pins network destinations. `mcp.py` binds an approved startup snapshot to direct stdio launch. `desktop.py` gates operations and logging. `win_desktop.py` supplies Windows APIs. `privacy.py` performs heuristic filtering. |
+| Tools | `web.py` validates and pins network destinations. `mcp.py` binds an approved startup snapshot to direct stdio launch. `desktop.py` gates operations and logging. `win_desktop.py` supplies Windows APIs. `privacy.py` performs heuristic filtering. `tools.py` is the unified registry (calculator, web, MCP, desktop) behind the approval flow. `skills.py` holds prompt presets and plan parsing. |
+| Lifecycle | `bootstrap.py` first-run Ollama setup with signature checks. `updater.py` checks GitHub Releases and verifies the asset digest before any self-replace. `version.py` is the single version source (`0.6.0` in this tree; development complete, awaiting release — latest public release is v0.5.1). `build.py` produces the PyInstaller EXE and Windows version resource. |
+
+## Profile storage inventory
+
+All under `~/.localagent-desktop/`, plaintext JSON via `storage.JsonFile`
+(atomic replace, 32 MiB cap each; separate files commit separately, so
+multi-file operations such as chat+memory deletion are not atomic):
+
+| File | Contents |
+| --- | --- |
+| `chat.json` | Conversations, drafts, per-chat plans, tool history |
+| `memory.json` | Long-term memory entries |
+| `knowledge.json` | Selected-folder index manifest |
+| `embeddings.json` | Derived vector cache (bounded; rebuildable) |
+| `mcp.json` | MCP server configuration — arguments/env in plaintext |
+| `skills.json` | User-defined prompt skills |
+| `settings.json` | UI settings such as glass opacity and language |
+| `setup.json` / `update.json` | First-run setup state / update-check state |
+
+## Threading
+
+The Qt main thread owns widgets and rendering. Chat streaming, retrieval,
+tool execution, service discovery/downloads and telemetry run on workers and
+report back through signals; stream tokens are coalesced on a 40 ms timer so
+a fast model cannot flood the UI. Approval dialogs block the requesting
+worker, not the UI. Cancellation is cooperative: network and OS calls can
+delay it, and already-dispatched desktop actions cannot be undone.
 
 ## Shutdown and failure
 

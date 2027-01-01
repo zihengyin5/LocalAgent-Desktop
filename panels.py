@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QPlainTextEdit, QSlider, QVBoxLayout,
 )
 from glass_widgets import (
-    GlassBackdrop, GlassCheckBox, GlassButton as QPushButton, MODEL_CARD_ROLE,
-    ModelCardDelegate, SmoothListWidget,
+    GlassBackdrop, GlassCheckBox, GlassButton as QPushButton, GlassComboBox,
+    MODEL_CARD_ROLE, ModelCardDelegate, SmoothListWidget,
 )
 from design import GLASS_OPACITY, MOTION, PANEL_SIZE, SPACE, clamp_glass_opacity, motion_enabled
 from PySide6.QtCore import QPropertyAnimation
@@ -92,7 +92,11 @@ LABELS = {
                            "低いほど透け感が強く、高いほど読みやすくなります。メイン画面とモデルカタログなどのパネルに適用されます。"),
     "glass_reset": ("Reset to default", "恢复默认", "デフォルトに戻す"),
     "update_check": ("Check for updates", "检查更新", "更新を確認"),
+    # Short forms for the half-width sidebar footer button; the full
+    # wording stays in its tooltip and accessible name.
+    "update_short": ("Updates", "更新", "更新"),
     "update_checking": ("Checking for updates…", "正在检查更新…", "更新を確認中…"),
+    "update_checking_short": ("Checking…", "检查中…", "確認中…"),
     "update_latest": ("You are on the latest version", "已是最新版本", "最新バージョンです"),
     "update_available": ("A new version is available", "发现新版本", "新しいバージョンがあります"),
     "update_install": ("Download && install", "下载并安装", "ダウンロードしてインストール"),
@@ -127,6 +131,12 @@ LABELS = {
     "cap_code": ("code", "代码", "コード"),
     "cap_reasoning": ("reasoning", "推理", "推論"),
     "cap_embedding": ("embedding", "向量", "埋め込み"),
+    "history_filter": ("Filter chats", "筛选会话", "会話を絞り込む"),
+    "theme": ("Theme", "主题", "テーマ"),
+    "theme_auto": ("Follow system", "跟随系统", "システムに従う"),
+    "theme_dark": ("Dark", "深色", "ダーク"),
+    "theme_light": ("Light", "浅色", "ライト"),
+    "theme_hint": ("Applies on next launch.", "下次启动时生效。", "次回起動時に適用されます。"),
 }
 
 
@@ -240,7 +250,13 @@ class MemoryPanel(Panel):
         self.clear = self.button("clear", self.clear_all)
         self.row(self.save, self.delete, self.clear)
         self.entries.currentItemChanged.connect(self.select)
-        self.query.textChanged.connect(self.refresh)
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(120)
+        self._filter_timer.timeout.connect(self.refresh)
+        # Clearing the filter restores the full list at once; typing debounces.
+        self.query.textChanged.connect(
+            lambda text: self.refresh() if not text else self._filter_timer.start())
         self.refresh()
 
     def pull_embed(self):
@@ -668,6 +684,20 @@ class SettingsPanel(Panel):
         self.body.addWidget(self.slider)
         self.reset = self.button("glass_reset", self.reset_opacity)
         self.body.addWidget(self.reset)
+        theme_heading = QLabel(self.words["theme"])
+        theme_heading.setObjectName("sectionTitle")
+        self.body.addWidget(theme_heading)
+        self.theme = GlassComboBox()
+        self.theme.setAccessibleName(self.words["theme"])
+        for key in ("auto", "dark", "light"):
+            self.theme.addItem(self.words["theme_" + key], key)
+        self.theme.setCurrentIndex(
+            max(0, self.theme.findData(self.window.memory.theme)))
+        self.theme.currentIndexChanged.connect(self.change_theme)
+        self.body.addWidget(self.theme)
+        theme_hint = QLabel(self.words["theme_hint"])
+        theme_hint.setObjectName("notice")
+        self.body.addWidget(theme_hint)
         self.body.addStretch(1)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -691,6 +721,29 @@ class SettingsPanel(Panel):
         self._save_timer.stop()
         self.commit(lambda: self.window.memory.set_glass_opacity(self.slider.value()))
 
+    def _flush_opacity(self):
+        # The debounce timer is a child of this dialog: closing the
+        # panel within 250ms of a keyboard/wheel change used to
+        # destroy the timer and silently lose the new opacity.
+        if self._save_timer.isActive() or \
+                self.slider.value() != self.glass_opacity():
+            self.save_opacity()
+
+    def done(self, result):
+        self._flush_opacity()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._flush_opacity()
+        super().closeEvent(event)
+
+    def change_theme(self, _index):
+        choice = self.theme.currentData()
+        if choice and not self.commit(lambda: self.window.memory.set_theme(choice)):
+            with QSignalBlocker(self.theme):
+                self.theme.setCurrentIndex(
+                    max(0, self.theme.findData(self.window.memory.theme)))
+
     def reset_opacity(self):
         self.slider.setValue(GLASS_OPACITY["default"])
         self.save_opacity()
@@ -702,7 +755,9 @@ class ModelCatalogPanel(Panel):
     def __init__(self, window, installed, hardware):
         super().__init__(window, "catalog")
         self.chosen = ""
-        self.installed = {core.model_tag(name).casefold() for name in installed}
+        # Only models verified installed by the caller; the combo box
+        # also holds the suggested/last-used name, which is not proof.
+        self.installed = {core._model_key(name) for name in installed}
         self.hardware = hardware
         self.notice.setText(self.words["catalog_hint"])
         self.query = self.field("catalog_filter")
@@ -711,7 +766,9 @@ class ModelCatalogPanel(Panel):
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(70)
         self._filter_timer.timeout.connect(self.refresh)
-        self.query.textChanged.connect(lambda _text: self._filter_timer.start())
+        # Clearing the filter restores the full list at once; typing debounces.
+        self.query.textChanged.connect(
+            lambda text: self.refresh() if not text else self._filter_timer.start())
         self.body.addWidget(self.query)
         self.entries = SmoothListWidget()
         self.entries.setObjectName("catalogList")
@@ -742,7 +799,7 @@ class ModelCatalogPanel(Panel):
                 haystack = " ".join((tag, category, *caps)).casefold()
                 if needle and needle not in haystack:
                     continue
-                installed = core.model_tag(tag).casefold() in self.installed
+                installed = core._model_key(tag) in self.installed
                 fit_key = core.catalog_fit(entry, self.hardware)
                 fit = self.words["catalog_" + fit_key]
                 marks = [self.words["cat_" + category],

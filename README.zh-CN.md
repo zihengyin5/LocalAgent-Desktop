@@ -4,7 +4,7 @@
 
 基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
-**v0.5.0 开发版源码，尚未发布。** 公开版本的功能和安全检查可能不同。请参阅[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
+**v0.6.0 已在本源码树中开发完成，待发布，尚未公开。** `version.py` 已升至 `0.6.0`，从本源码构建的程序会显示 0.6.0。公开的最新版本仍为 v0.5.1，其功能和安全检查可能不同。请参阅[更新日志](CHANGELOG.md)、[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
 
 ## 亮点
 
@@ -24,29 +24,79 @@
 
 按 Ctrl+B 切换侧栏，Ctrl+L 聚焦输入框。「复制回答」复制最近一条助手回复的 Markdown 原文，包括代码块。选中文字后只复制所选内容。模型请求工具需先打开「工具」，联网和 MCP 还需各自开启。计划进度由你手动勾选。 显式选择 `painted` 或 `off` 可关闭过渡动画和输入区阴影。
 
-![离屏示例，消息和硬件数据均为模拟数据](docs-screenshot.png)
+![离屏截图，中文空状态界面，硬件数据为模拟数据——不是真机实拍](screenshot-main.png)
 
-[架构](docs/architecture.md) · [更新日志](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+*截图来源：由 `shot.py` 离屏生成（中文界面、模拟硬件数据）；英文对话版 `docs-screenshot.png` 由 `shot2.py` 生成，见[英文 README](README.md)。两张图均不含个人数据。*
 
-## Windows x64 公开发行版
+[架构](docs/architecture.md) · [签名方案评估](docs/signing.md) · [更新日志](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
-1. 在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases)选择同时提供 **LocalAgent.exe** 和 **SHA256SUMS.txt** 的版本，阅读对应版本的说明。
-2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`。核对校验值后打开免安装 EXE。文件未签名，无需安装 Python。
-3. 启动 Ollama，选择已安装的本地聊天模型，然后试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可检查服务，模型列表为空时先下载模型。模型不支持工具时，取消勾选计算请求并新建会话。
-4. 卸载时关闭程序并删除 EXE。聊天记录和 Ollama 模型会保留，如需清理请分别删除。
+## 安装
 
-Ubuntu 从源码运行前可执行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` 安装 Qt 所需的库。
+两种方式：Windows 便携 EXE（无需 Python）或源码运行（Windows、Linux；macOS 未测试）。两种方式都需要 [Ollama](https://ollama.com/download) 和至少一个已下载的本地模型——本应用只是客户端，不内置推理引擎和模型权重。
 
-## 快速开始
+### 方式 A — Windows x64 便携 EXE
 
-安装并启动 Ollama，安装带 pip 的 Python 3.12。解压源码，在 main.py 所在目录打开终端，建议使用虚拟环境。
+1. 在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases)选择同时提供 **LocalAgent.exe** 和 **SHA256SUMS.txt** 的版本，阅读对应版本的说明，不要默认本 README 描述的就是该版本。
+2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`，打开文件**之前**先与 `SHA256SUMS.txt` 核对；不一致就停下重新下载。
+3. EXE 目前**未签名**，Windows SmartScreen 会提示未知发布者。这是当前预期行为（见[签名方案评估](docs/signing.md)），但只有在校验值一致且确从官方发布页下载时才应继续。
+4. 首次启动会检测 Ollama，经你确认后可安装/启动并下载 `qwen2.5:7b`（数 GB，需要网络和磁盘空间）；启动安装程序和引擎前会检查 Ollama Inc. 签名。自己装 Ollama 的话可以拒绝。
+5. 选择已安装的本地聊天模型，试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可直接检查服务；模型列表为空说明还没下载模型（侧栏「下载模型」，或 `ollama pull qwen2.5:7b`）。
+6. 卸载时关闭程序并删除 EXE。聊天记录（`~/.localagent-desktop/`）、Ollama 及其模型会保留，如需清理请分别删除。
 
-```sh
+### 方式 B — 源码运行
+
+前置条件：带 pip 的 Python 3.12、已安装并运行的 Ollama（不是系统服务时运行 `ollama serve`）、一个本地模型（`ollama pull qwen2.5:7b`，或先用较小的 `qwen2.5:0.5b` 试用）。Ubuntu 需先装 Qt 运行库：`sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0`。
+
+```powershell
+# Windows PowerShell，在 main.py 所在目录
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m pip check
 python main.py
 ```
 
-保留推荐模型，或输入较小的 `qwen2.5:0.5b` 试用。点击「下载模型」并确认，完成后点击「刷新模型」，选中模型并按 Enter 发送，Shift+Enter 换行。下载需要网络和磁盘空间。内存不足时请换用更小的模型。
+```sh
+# Linux / macOS，在 main.py 所在目录
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python main.py
+```
+
+然后在侧栏选择语言，保留推荐模型或输入模型名，按需点击「下载模型」并确认，完成后「刷新模型」，选中模型按 Enter 发送（Shift+Enter 换行）。下载需要网络和磁盘空间；内存不足时换小模型或缩短上下文。
+
+### 常见问题
+
+| 现象 | 检查 |
+| --- | --- |
+| 提示未连接 Ollama | Ollama 是否在运行？打开 `http://127.0.0.1:11434/api/tags`，打不开就启动 Ollama 或运行 `ollama serve` 后点「刷新模型」。 |
+| 模型列表为空 | 还没下载模型：`ollama pull qwen2.5:7b` 或用侧栏「下载模型」。 |
+| 工具不触发/报错 | 所选模型可能不支持工具调用（如纯视觉的 `qwen2.5vl:7b`）。换 `qwen2.5:7b` 等支持工具的模型，或关闭「工具」新建会话。 |
+| 回复中断/内存不足 | 模型加上下文超出内存/显存。换小模型；侧栏估算只是参考，不是保证。 |
+| 玻璃效果异常或卡顿 | 设 `LOCALAGENT_GLASS=painted` 用软件绘制背景，或 `off` 用纯色背景，重启生效。 |
+| 历史损坏或超限 | 先备份 `~/.localagent-desktop/`；每个 JSON 文件上限 32 MiB。离线修复后重启，保存失败时应用保留旧文件。 |
+
+## 与同类工具对比
+
+2027-01-01 按各项目官方文档核对；功能变化很快，决策前请再确认。此表只谈适用场景，不做排名——竞品在多个方面更成熟。
+
+| | LocalAgent Desktop | LM Studio | Open WebUI | Ollama CLI |
+| --- | --- | --- | --- | --- |
+| 形态 | 单用户桌面应用（PySide6） | 单用户桌面应用 | 自托管 Web 平台 | 命令行/守护进程 |
+| 推理引擎 | 无——仅连接本地 Ollama | 内置（llama.cpp、Apple 芯片 MLX） | 无——连接 Ollama/OpenAI 兼容/云 API | 本身即引擎 |
+| 源码/许可 | 开源，MIT | 专有 GUI（个人与工作免费） | 开源，自有许可（含品牌条款） | 开源，MIT |
+| 多用户/账号 | 无 | 无 | 有，含角色与分组 | 无 |
+| 模型管理 | 经 Ollama 下载/删除、硬件适配估算、精选目录 | 内置 Hugging Face 浏览器、量化筛选 | 经所连后端 | `ollama pull/list/rm` |
+| 工具/MCP | 内置工具 + stdio MCP，**每次调用都要批准**，默认关闭 | MCP 主机（本地与远程），确认弹窗可配置 | MCP（Streamable HTTP；stdio 需代理）、Python 工具/函数、管理员管理 | 仅工具调用 API，需另配客户端 |
+| 记忆/文档 | 本地记忆 + 单文件夹关键词/混合检索，有上限、明文 | 文档对话（本地 RAG） | 知识库、混合检索、多种向量库 | 无 |
+| 桌面操作 | 可选开启、先模拟、逐次批准、目标受限（Windows） | 不是桌面自动化工具 | 不是桌面自动化工具 | 无 |
+| 对外 API 服务 | 无 | 有（OpenAI/Anthropic 兼容） | 有（自有 API） | 有（自有 + OpenAI 兼容） |
+| 打包版本 | Windows x64 便携 EXE，**未签名**；其他平台源码运行 | Windows/macOS/Linux 安装包 | Docker / pip | Windows/macOS/Linux |
+| 界面语言 | English / 简体中文 / 日本語 | 以英文为主 | 多种语言 | 英文 |
+
+想要模型浏览器与引擎一体的选 LM Studio；多人浏览器访问与共享知识库选 Open WebUI；只要引擎选 Ollama CLI。已经在用 Ollama、想要小而可审计、逐次批准的桌面客户端加本地记忆，才适合 LocalAgent——同时接受它的局限：单用户、仅 Ollama、无 API 服务、明文配置、Windows 版未签名、桌面操作仍是预览。
 
 ## 权限与隐私
 

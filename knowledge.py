@@ -100,6 +100,11 @@ def chunks(text):
             paragraph = text.rfind("\n\n", start + 400, end)
             if paragraph >= 0:
                 end = paragraph + 2
+            else:
+                # Prefer a line boundary over slicing a sentence/code line.
+                newline = text.rfind("\n", start + 400, end)
+                if newline >= 0:
+                    end = newline + 1
         yield text[start:end]
         if end == len(text):
             break
@@ -200,7 +205,10 @@ class KnowledgeIndex:
                 self.file.commit(updated)
 
     def search(self, query, cancelled=lambda: False):
-        terms = list(dict.fromkeys(query[:256].lower().split()))[:8]
+        terms = list(dict.fromkeys(
+            term.strip(".,;:!?()[]{}\"'`，。；：！？、") for term in query[:256].lower().split()
+        ))[:8]
+        terms = [term for term in terms if term]
         if not terms or not self.root:
             return []
         root = self._root()
@@ -215,7 +223,7 @@ class KnowledgeIndex:
                 continue
             if not text:
                 continue
-            if self.semantic and len(texts) < LIMITS["chunk"]:
+            if len(texts) < LIMITS["chunk"]:
                 prefix = digest(str(root / name))
                 for i, chunk in enumerate(chunks(text)):
                     if len(texts) >= LIMITS["chunk"]:
@@ -229,13 +237,43 @@ class KnowledgeIndex:
             if positions:
                 start = max(0, min(positions) - 80)
                 snippet = text[start:start+320].strip()
-                results.append((len(positions), name, snippet))
-        results.sort(key=lambda hit: (-hit[0], hit[1]))
+                # Distinct terms first, then capped occurrence count so a
+                # file mentioning the topic repeatedly outranks a passing
+                # mention without keyword stuffing dominating.
+                occurrences = sum(min(5, lower.count(t)) for t in terms)
+                results.append(((len(positions), occurrences), name, snippet))
+        results.sort(key=lambda hit: (tuple(-n for n in hit[0]), hit[1]))
         literal = [(name, snippet) for _, name, snippet in results]
         if cancelled():
             return []
         if not self.semantic:
-            return literal[:30]
+            if literal:
+                return literal[:30]
+            # Literal search needs whitespace-separated terms, so a natural
+            # CJK query ("本地模型怎么选") matches nothing verbatim. Fall
+            # back to the same TF-IDF chunk ranking hybrid mode uses,
+            # without needing an embedding model.
+            def documents():
+                for text in texts.values():
+                    if cancelled():
+                        return
+                    yield tokens(text)
+
+            scores = lexical(tokens(query[:256]), documents())
+            if cancelled():
+                return []
+            best = {}
+            for score, name, text in sorted(zip(scores, names, texts.values()),
+                                            reverse=True):
+                if score > 0 and name not in best:
+                    lower = text.lower()
+                    pos = min((i for t in tokens(query[:256]) if len(t) >= 2
+                               and (i := lower.find(t)) >= 0), default=0)
+                    start = max(0, pos - 80)
+                    best[name] = text[start:start+320].strip()
+                    if len(best) == 30:
+                        break
+            return list(best.items())
         try:
             self.vectors.prune("chunk", texts)
         except (OSError, ValueError):

@@ -1,4 +1,5 @@
 """Deterministic personal memory. No model, network, or Qt dependencies."""
+import hashlib
 import json
 import re
 import unicodedata
@@ -22,6 +23,12 @@ PREFERENCE = re.compile(
     r"^(?:i (?:prefer|like|dislike|love|don't like)\s+|我(?:不)?喜欢|我偏好|"
     r"(?:私は|私の).*(?:好き|嫌い|苦手|好み)(?=.|$))", re.I
 )
+# A declaration-shaped question ("我叫什么？", "私の名前は何ですか") must
+# never be learned as a fact. Splitting on ？/か removes the question mark,
+# so interrogative words are the only remaining signal.
+QUESTION = re.compile(
+    r"什么|哪[里儿个]|谁|为什么|怎么|吗|ですか|ますか|何|誰|どこ|なぜ|どう"
+    r"|\b(?:what|where|who|why|how)\b", re.I)
 CJK = r"\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
 WORDS = re.compile(fr"[{CJK}]+|[^\W_{CJK}]+")
 STOP = set("a an i my is the do does it you your me what how where in to of for and are can please".split())
@@ -44,7 +51,7 @@ def extract(text):
     candidates = []
     for sentence in re.split(r"(?<=[.!?])\s+|[。！？；;\n]+", text[:4096]):
         sentence = sentence.strip()
-        if not sentence or sentence.endswith("?"):
+        if not sentence or sentence.endswith(("?", "？")) or QUESTION.search(sentence):
             continue
         if PREFERENCE.match(sentence):
             candidates.append((sentence[:MAX_TEXT], "preference"))
@@ -91,8 +98,21 @@ class MemoryStore:
             lambda d: isinstance(d, dict) and isinstance(d.get("memory_enabled"), bool)
             and type(d.get("embeddings", False)) is bool
             and (d.get("glass_opacity") is None
-                 or type(d.get("glass_opacity")) in (int, float)),
+                 or type(d.get("glass_opacity")) in (int, float))
+            and d.get("language") in (None, "中文", "English", "日本語")
+            and d.get("theme") in (None, "auto", "dark", "light")
+            and (d.get("model") is None or valid_text(d["model"], 512))
+            and (d.get("memory_tombstones") is None
+                 or (isinstance(d["memory_tombstones"], list)
+                     and len(d["memory_tombstones"]) <= 1000
+                     and all(isinstance(t, str) and len(t) == 64
+                             and all(c in "0123456789abcdef" for c in t)
+                             for t in d["memory_tombstones"]))),
         )
+        # Bumped on every committed change; an in-flight retrieve()
+        # whose generation went stale must not write derived rows or
+        # results for entries that were just cleared/deleted.
+        self._generation = 0
 
     @property
     def entries(self):
@@ -119,10 +139,84 @@ class MemoryStore:
         self.settings.commit(
             dict(self.settings.data, glass_opacity=clamp_glass_opacity(value)))
 
+    @property
+    def language(self):
+        """UI language chosen last time; None on first run (use locale)."""
+        if self.settings.error:
+            return None
+        return self.settings.data.get("language")
+
+    def set_language(self, value):
+        if value in ("中文", "English", "日本語") and value != self.language:
+            self.settings.commit(dict(self.settings.data, language=value))
+
+    @property
+    def model(self):
+        """Last selected chat model; '' when never chosen."""
+        if self.settings.error:
+            return ""
+        return self.settings.data.get("model") or ""
+
+    def set_model(self, value):
+        value = value.strip() if isinstance(value, str) else ""
+        if value and len(value) <= 512 and value != self.model:
+            self.settings.commit(dict(self.settings.data, model=value))
+
+    @property
+    def theme(self):
+        if self.settings.error:
+            return "auto"
+        return self.settings.data.get("theme") or "auto"
+
+    def set_theme(self, value):
+        if value in ("auto", "dark", "light") and value != self.theme:
+            self.settings.commit(dict(self.settings.data, theme=value))
+
     def set_semantic(self, enabled):
         self.settings.commit(dict(self.settings.data, embeddings=bool(enabled)))
         if not enabled:
             self.vectors.mode = "TF-IDF"
+
+    @staticmethod
+    def _tombstone_hashes(text):
+        """Hashes of a text and each of its sentences/lines.
+
+        Only hashes are kept (in settings.json): cleared content must
+        not itself survive anywhere, but a later rolling summary or
+        re-extraction of the same conversation must not resurrect it.
+        """
+        pieces = [text]
+        pieces += re.split(r"(?<=[.!?])\s+|[。！？；;\n]+", text)
+        pieces += [line.lstrip("• ").strip() for line in text.splitlines()]
+        return {hashlib.sha256(normalize(piece).encode()).hexdigest()
+                for piece in pieces if normalize(piece)}
+
+    def _tombstones(self):
+        return set(self.settings.data.get("memory_tombstones") or [])
+
+    def _record_tombstones(self, entries):
+        hashes = set()
+        for entry in entries:
+            hashes |= self._tombstone_hashes(entry["text"])
+        merged = sorted(self._tombstones() | hashes)
+        if merged != sorted(self._tombstones()):
+            if self.settings.error:
+                raise ValueError(self.settings.error)
+            self.settings.commit(dict(
+                self.settings.data, memory_tombstones=merged[-1000:]))
+
+    def _forget_tombstone(self, text):
+        # An explicit re-remember/edit overrides an earlier deletion.
+        hashes = self._tombstone_hashes(text)
+        kept = [t for t in (self.settings.data.get("memory_tombstones") or [])
+                if t not in hashes]
+        if len(kept) != len(self.settings.data.get("memory_tombstones") or []):
+            if self.settings.error:
+                raise ValueError(self.settings.error)
+            self.settings.commit(dict(self.settings.data, memory_tombstones=kept))
+
+    def _tombstoned(self, text):
+        return bool(self._tombstone_hashes(text) & self._tombstones())
 
     def _save(self, entries):
         if self.file.error:
@@ -136,6 +230,7 @@ class MemoryStore:
         self.vectors.prune("memory", {e["id"]: e["text"] for e in entries})
         self.file.commit(entries)
         self._terms.clear()
+        self._generation += 1
 
     def _put(self, entries, text, kind, source, tags):
         text = text.strip()
@@ -158,6 +253,7 @@ class MemoryStore:
 
     def remember(self, text, source, kind="fact", tags=()):
         if self.enabled:
+            self._forget_tombstone(text)
             entries = self.entries.copy()
             self._put(entries, text, kind, source, tags)
             if entries != self.entries:
@@ -177,7 +273,8 @@ class MemoryStore:
             return
         entries = self.entries.copy()
         for text, kind in extract(latest["content"]):
-            self._put(entries, text, kind, source, ["auto"])
+            if not self._tombstoned(text):
+                self._put(entries, text, kind, source, ["auto"])
         if len(messages) > SUMMARY_AFTER:
             # The rolling excerpt only needs the first three eligible turns
             # and the latest. Avoid rescanning every past turn for secrets.
@@ -186,12 +283,17 @@ class MemoryStore:
                 if i == last or len(excerpts) == 3:
                     break
                 if (message["role"] == "user" and not message.get("no_memory")
-                        and not message.get("attachment") and not sensitive(message["content"])):
+                        and not message.get("attachment") and not sensitive(message["content"])
+                        and not self._tombstoned(message["content"])):
                     excerpts.append(message["content"])
-            excerpts.append(latest["content"])
-            title = excerpts[0][:80].partition("\n")[0]
-            summary = title + "\n" + "\n".join("• " + " ".join(s.split())[:200] for s in excerpts)
-            self._put(entries, summary, "summary", source, ["auto"])
+            if not self._tombstoned(latest["content"]):
+                excerpts.append(latest["content"])
+            if excerpts:
+                title = excerpts[0][:80].partition("\n")[0]
+                summary = title + "\n" + "\n".join(
+                    "• " + " ".join(s.split())[:200] for s in excerpts)
+                if not self._tombstoned(summary):
+                    self._put(entries, summary, "summary", source, ["auto"])
         if entries != self.entries:
             self._save(entries)
 
@@ -202,11 +304,14 @@ class MemoryStore:
         if not normalize(text) or any(e["id"] != entry_id and normalize(e["text"]) == normalize(text)
                                       for e in self.entries):
             raise ValueError("Empty or duplicate memory")
+        self._forget_tombstone(text)
         now = datetime.now(timezone.utc).isoformat()
         self._save([dict(e, text=text, updated=now, tags=sorted(set(e["tags"] + ["edited"])))
                     if e["id"] == entry_id else e for e in self.entries])
 
     def delete(self, entry_id):
+        self._record_tombstones(
+            [e for e in self.entries if e["id"] == entry_id])
         self._save([e for e in self.entries if e["id"] != entry_id])
 
     def delete_source(self, source):
@@ -214,12 +319,21 @@ class MemoryStore:
             raise ValueError(self.file.error)
         kept = [entry for entry in self.entries if entry["source"] != source]
         if len(kept) != len(self.entries):
+            self._record_tombstones(
+                [e for e in self.entries if e["source"] == source])
             self._save(kept)
 
     def clear(self):
+        # Tombstones first: if recording them fails, nothing is
+        # cleared and the user can retry, instead of cleared content
+        # quietly returning via the next rolling summary.
+        self._record_tombstones(self.entries)
         self._save([])
 
     def retrieve(self, query, k=5, cancelled=lambda: False):
+        generation = self._generation
+        outer_cancelled = cancelled
+        cancelled = lambda: outer_cancelled() or generation != self._generation
         self.vectors.mode = "TF-IDF"
         if not self.enabled or not self.entries or k < 1 or cancelled():
             return []
@@ -248,7 +362,31 @@ class MemoryStore:
             return []
         ranked = [(score, entry) for entry, score in zip(self.entries, scores) if score > 0]
         ranked.sort(key=lambda pair: (pair[0], pair[1]["updated"]), reverse=True)
-        return [entry for _, entry in ranked[:k]]
+        # Near-duplicates (a summary quoting its own source facts, the same
+        # preference rephrased) waste the small context budget. Keep the
+        # best-ranked copy and let distinct memories fill the remaining slots.
+        terms_by_id = {entry["id"]: terms for entry, terms in zip(self.entries, docs)}
+        selected = []
+        for _, entry in ranked:
+            terms = terms_by_id.get(entry["id"], set())
+            normalized = normalize(entry["text"])
+            duplicate = False
+            for kept in selected:
+                kept_terms = terms_by_id.get(kept["id"], set())
+                union = terms | kept_terms
+                jaccard = len(terms & kept_terms) / len(union) if union else 0
+                kept_normalized = normalize(kept["text"])
+                contained = (min(len(normalized), len(kept_normalized)) >= 8
+                             and (normalized in kept_normalized
+                                  or kept_normalized in normalized))
+                if jaccard >= 0.8 or contained:
+                    duplicate = True
+                    break
+            if not duplicate:
+                selected.append(entry)
+                if len(selected) == k:
+                    break
+        return selected
 
     def context(self, query, cancelled=lambda: False):
         matches = self.retrieve(query, cancelled=cancelled)

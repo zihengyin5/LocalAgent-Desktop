@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from glass import apply_native_glass, decide_mode
-from design import LIGHTS, MOTION, RADIUS, SHADOW, THEME, motion_enabled
+from design import LIGHTS, MOTION, RADIUS, SHADOW, THEME, THEME_NAME, motion_enabled
 
 class SidebarSplitter(QSplitter):
     def minimumSizeHint(self):
@@ -50,12 +50,13 @@ class GlassBackdrop(QWidget):
     def activate(self, hwnd):
         override = os.getenv("LOCALAGENT_GLASS", "auto").strip().lower()
         if override not in ("painted", "off") and sys.platform == "win32":
-            self.native_status = apply_native_glass(hwnd, dark=True)
+            self.native_status = apply_native_glass(hwnd, dark=THEME_NAME == "dark")
         self.mode = decide_mode(sys.platform, override, self.native_status)
         self.update()
 
     def _tint_color(self):
-        return QColor(13, 22, 34, round(255 * self.tint / 100))
+        red, green, blue = (int(part) for part in THEME["tint_rgb"].split(","))
+        return QColor(red, green, blue, round(255 * self.tint / 100))
 
     def paintEvent(self, event):
         with QPainter(self) as target:
@@ -91,7 +92,9 @@ class GlassBackdrop(QWidget):
                     target.fillRect(event.rect(), wash)
             if path is not None:
                 target.setClipping(False)
-                target.setPen(QPen(QColor(233, 246, 255, 79), 1))
+                rim = QColor(THEME["rim_color"])
+                rim.setAlpha(79)
+                target.setPen(QPen(rim, 1))
                 target.setBrush(Qt.NoBrush)
                 target.drawPath(path)
 
@@ -126,11 +129,11 @@ def line_icon(path, color=THEME["text"], size=18):
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
            f'<path d="{path}" stroke="{color}" stroke-width="1.8" fill="none" '
            'stroke-linecap="round" stroke-linejoin="round"/></svg>')
-    pixmap = QPixmap(size * 2, size * 2)
+    pixmap = QPixmap(size * 3, size * 3)
     pixmap.fill(Qt.transparent)
     with QPainter(pixmap) as painter:
         QSvgRenderer(svg.encode()).render(painter)
-    pixmap.setDevicePixelRatio(2)
+    pixmap.setDevicePixelRatio(3)
     return QIcon(pixmap)
 
 
@@ -273,11 +276,11 @@ class ModelCardDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         hovered = bool(option.state & QStyle.State_MouseOver)
         if selected:
-            fill, edge = QColor(129, 230, 207, 38), QColor(129, 230, 207, 150)
+            fill, edge = QColor(THEME["card_selected"]), QColor(THEME["card_edge_selected"])
         elif hovered:
-            fill, edge = QColor(255, 255, 255, 18), QColor(207, 232, 255, 72)
+            fill, edge = QColor(THEME["card_hover"]), QColor(THEME["card_edge_hover"])
         else:
-            fill, edge = QColor(255, 255, 255, 8), QColor(207, 232, 255, 34)
+            fill, edge = QColor(THEME["card_bg"]), QColor(THEME["card_edge"])
         painter.setBrush(fill)
         painter.setPen(QPen(edge, 1))
         painter.drawRoundedRect(rect, 13, 13)
@@ -356,7 +359,7 @@ class MetricRing(QWidget):
             pen = painter.pen()
             pen.setWidthF(3.5)
             pen.setCapStyle(Qt.RoundCap)
-            pen.setColor(QColor(255, 255, 255, 45))
+            pen.setColor(QColor(THEME["track"]))
             painter.setPen(pen)
             painter.drawEllipse(bounds)
             if self.percent is not None:
@@ -465,7 +468,9 @@ class GlassButton(QPushButton):
             with QPainter(self) as painter:
                 painter.setRenderHint(QPainter.Antialiasing)
                 painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(255, 255, 255, self.light))
+                overlay = QColor(THEME["overlay"])
+                overlay.setAlpha(self.light)
+                painter.setBrush(overlay)
                 painter.drawRoundedRect(self.rect(), RADIUS["control"], RADIUS["control"])
 
 

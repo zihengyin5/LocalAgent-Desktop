@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from privacy import sensitive
+from privacy import sensitive, visible
 from storage import JsonFile, decode_json
 from version import __version__
 
@@ -46,7 +46,19 @@ PYTHON = {"python", "pythonw", "pypy", "py"}
 BLOCKED_PROGRAMS = {
     "cmd", "powershell", "powershell_ise", "pwsh", "sh", "bash", "dash", "zsh",
     "ksh", "fish", "ash", "busybox", "wsl", "wslhost", "csh", "tcsh", "regedit", "wscript", "cscript", "mshta", "env",
+    # Windows LOLBins: signed system binaries whose purpose here would
+    # only be running arbitrary code/DLLs/installers.  No MCP server
+    # legitimately launches through them.
+    "rundll32", "regsvr32", "msiexec", "wmic", "msbuild", "installutil",
+    "regasm", "regsvcs", "forfiles", "pcalua", "odbcconf", "cmstp",
+    "mofcomp", "xwizard", "msdt", "hh", "control", "presentationhost",
+    "openwith", "ieexec", "dfsvc", "certutil", "bitsadmin", "schtasks",
+    "reg", "netsh", "sc", "at", "runas", "conhost", "dllhost",
 }
+# Package runners download and execute code at launch.  They are also
+# the standard way to run MCP servers (npx/uvx), so they stay allowed
+# but the startup review must say so in plain language.
+PACKAGE_RUNNERS = {"npx", "bunx", "uvx", "pipx", "pnpm", "yarn", "uv", "deno", "bun"}
 SECRET_ARG = re.compile(r"token|key|secret|password|passwd|bearer|authorization|credential", re.I)
 SECRET_FLAG = re.compile(r"-{1,2}[\w.-]*(?:token|key|secret|password|passwd|bearer|auth(?:orization)?|credentials?)", re.I)
 
@@ -220,6 +232,43 @@ def _masked_args(args):
     return shown
 
 
+def _launch_warnings(command, args):
+    """Plain-language risks the approval dialog must not bury in args."""
+    warnings = []
+    stem = pathlib.Path(command).stem.lower()
+    runtime = _runtime(pathlib.Path(command))
+    if stem in PACKAGE_RUNNERS:
+        warnings.append(
+            "Package runner: may download and execute code from the "
+            "network at every launch, with your user privileges.")
+    if any(re.match(r"https?://", a) for a in args):
+        warnings.append("An argument is a remote URL; code or config "
+                        "may be fetched from it.")
+    if any(a in ("-r", "--require", "--import", "--loader",
+                 "--experimental-loader") or a.startswith(("--require=",
+                 "--import=", "--loader=")) for a in args) \
+            or (runtime == "ruby" and any(a.startswith("-r") for a in args)) \
+            or (runtime == "perl" and any(re.match(r"-[mM]", a) for a in args)) \
+            or (runtime == "php" and any("auto_prepend" in a for a in args)):
+        warnings.append("Preload flag: extra code runs before the server "
+                        "script and is not covered by the script check.")
+    if runtime in PYTHON:
+        try:
+            index, module = _python_target(args)
+        except McpError:
+            index, module = 0, False
+        if module:
+            warnings.append("Python module (-m): resolved from the "
+                            "environment at launch, not a checked file.")
+    if stem in ("java", "javaw") and "-jar" in args:
+        warnings.append("Java archive (-jar): the jar file itself is "
+                        "not integrity-checked.")
+    if stem == "dotnet" and args and args[0] in ("exec", "run"):
+        warnings.append("dotnet exec/run: the assembly/project is not "
+                        "integrity-checked.")
+    return warnings
+
+
 @dataclass(frozen=True, repr=False)
 class _Launch:
     command: str
@@ -237,7 +286,12 @@ class _Launch:
         }
         if self.script:
             details["script"] = self.script[0]
-        return name + "\n" + json.dumps(details)
+        warnings = _launch_warnings(self.command, self.args)
+        if warnings:
+            details["warnings"] = warnings
+        # ensure_ascii=False keeps Chinese/Japanese paths readable in
+        # the approval dialog; visible() escapes bidi/format controls.
+        return name + "\n" + visible(json.dumps(details, ensure_ascii=False))
 
 
 def _file_id(path):
@@ -447,10 +501,17 @@ class McpClient:
                     secrets.add(value)
         return format_result(result, secrets)
 
-    def close(self):
+    def close(self, wait=0.1):
+        """Kill the process tree; return the reaper thread (or None).
+
+        wait is the caller's join budget.  The manager passes wait=0
+        for every client and then joins all reapers against one shared
+        deadline, so cleaning up 16 servers costs ~0.1s of UI time
+        instead of 16 x 0.1s.
+        """
         proc, self.proc = self.proc, None
         if proc is None:
-            return
+            return None
 
         def reap():
             _kill_tree(proc)
@@ -464,7 +525,9 @@ class McpClient:
         # A descendant may have inherited a pipe. Never block the UI on its lock.
         thread = threading.Thread(target=reap, daemon=True)
         thread.start()
-        thread.join(0.1)
+        if wait:
+            thread.join(wait)
+        return thread
 
 
 def _kill_tree(proc):
@@ -513,7 +576,7 @@ def format_result(result, secrets=()):
     for value in sorted(secrets, key=len, reverse=True):
         if value:
             text = text.replace(value, "\0")
-    text = text.strip() or "(empty result)"
+    text = visible(text).strip() or "(empty result)"
     if isinstance(result, dict) and result.get("isError"):
         text = "Tool error: " + text
     return text[:MAX_RESULT].replace("\0", "[redacted]")[:MAX_RESULT]
@@ -612,10 +675,15 @@ class McpManager:
         server, tool = self._map[name]
         return "MCP %s / %s\n%s" % (
             server, tool,
-            json.dumps(arguments, sort_keys=True))
+            visible(json.dumps(arguments, sort_keys=True,
+                               ensure_ascii=False)))
 
     def close(self):
         self._map = {}
-        for client in self.clients.values():
-            client.close()
-        self.clients = {}
+        clients, self.clients = list(self.clients.values()), {}
+        # Start every reaper first, then join against one shared
+        # deadline: total UI block stays ~0.1s however many servers.
+        reapers = [t for t in (c.close(wait=0) for c in clients) if t]
+        deadline = time.monotonic() + 0.1
+        for thread in reapers:
+            thread.join(max(0, deadline - time.monotonic()))

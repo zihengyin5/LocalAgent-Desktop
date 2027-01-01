@@ -1,7 +1,16 @@
-"""Shared Qt logical pixels, material colors and finite interaction timings."""
-import os
+"""Shared Qt logical pixels, material colors and finite interaction timings.
 
-THEME = {
+Theme selection happens once at import, before any stylesheet or icon is
+built: LOCALAGENT_THEME (dark/light/auto) wins, then the persisted
+settings.json choice, then the Windows app theme. Changing the setting in
+the UI therefore applies on the next launch; the settings panel says so.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+_DARK = {
     "window": "#101923", "surface": "#192738", "chat": "#121f30",
     "text": "#f2f6fc", "muted": "#bdcde0", "accent": "#81e6cf",
     "accent_hover": "#a2f2de", "accent_pressed": "#61c8b2", "ink": "#092f34",
@@ -15,7 +24,77 @@ THEME = {
     "edge": "rgba(207,232,255,40)", "rim": "rgba(233,246,255,79)",
     "sheet": "rgba(10,21,36,150)", "panel": "rgba(26,42,60,160)",
     "control": "rgba(26,42,60,125)", "field": "rgba(8,19,34,110)",
+    # Painted (non-stylesheet) surfaces; 8-digit hex is #AARRGGBB for QColor.
+    "tint_rgb": "13,22,34", "rim_color": "#e9f6ff",
+    "overlay": "#14ffffff", "track": "#2dffffff",
+    "card_bg": "#08ffffff", "card_hover": "#12ffffff",
+    "card_selected": "#2681e6cf", "card_edge": "#22cfe8ff",
+    "card_edge_hover": "#48cfe8ff", "card_edge_selected": "#9681e6cf",
+    "list_top": "rgba(255,255,255,16)", "list_bottom": "rgba(8,19,34,72)",
+    "scroll_handle": "rgba(212,230,248,82)",
+    "selection": "#395f7c", "selection_text": "white",
 }
+_LIGHT = {
+    "window": "#e8eef5", "surface": "#f4f8fc", "chat": "#eef3f9",
+    "text": "#16283c", "muted": "#47617c", "accent": "#0b7a63",
+    "accent_hover": "#0a6b57", "accent_pressed": "#085c4b", "ink": "#ffffff",
+    "border": "#a9bfd4", "border_strong": "#7d99b5",
+    "hover": "#d7e4f0", "pressed": "#c3d5e8", "selected": "#bfd9ea",
+    "disabled_bg": "#dde6ef", "disabled_text": "#6d8299",
+    "warning": "#8a5a00", "error": "#b3263a", "success": "#0b7a63",
+    "busy": "#1d5fa8", "code_bg": "#e3ebf4", "code_text": "#1c2b3a",
+    "user": "#0b7a63", "assistant": "#1d5fa8", "tool": "#8a5a00",
+    "danger": "#b3263a", "danger_bg": "#f6d9de", "danger_border": "#cf7d8b",
+    "edge": "rgba(70,100,135,55)", "rim": "rgba(255,255,255,190)",
+    "sheet": "rgba(248,251,255,165)", "panel": "rgba(240,246,252,175)",
+    "control": "rgba(235,242,250,140)", "field": "rgba(255,255,255,150)",
+    "tint_rgb": "238,244,250", "rim_color": "#ffffff",
+    "overlay": "#120f2233", "track": "#260f2233",
+    "card_bg": "#0a0f2233", "card_hover": "#140f2233",
+    "card_selected": "#2e0b7a63", "card_edge": "#2e466487",
+    "card_edge_hover": "#4d466487", "card_edge_selected": "#8c0b7a63",
+    "list_top": "rgba(255,255,255,120)", "list_bottom": "rgba(190,208,228,90)",
+    "scroll_handle": "rgba(70,100,135,110)",
+    "selection": "#2f6ea8", "selection_text": "white",
+}
+THEMES = {"dark": _DARK, "light": _LIGHT}
+
+
+def _saved_theme():
+    try:
+        path = Path.home() / ".localagent-desktop" / "settings.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("theme") in ("dark", "light", "auto"):
+            return data["theme"]
+    except (OSError, ValueError):
+        pass
+    return "auto"
+
+
+def _system_theme():
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                # AppsUseLightTheme: 1 = light apps, 0 = dark apps.
+                return "light" if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] else "dark"
+        except OSError:
+            pass
+    return "dark"
+
+
+def resolve_theme(choice=None):
+    choice = (choice or os.getenv("LOCALAGENT_THEME") or _saved_theme()).strip().lower()
+    if choice in THEMES:
+        return choice
+    return _system_theme()
+
+
+THEME_NAME = resolve_theme()
+THEME = dict(THEMES[THEME_NAME])
 FONTS = ('"Segoe UI Variable Text","Segoe UI","Noto Sans","Microsoft YaHei UI",'
          '"Yu Gothic UI","Noto Sans CJK SC","Noto Sans CJK JP",sans-serif')
 MONO = '"Cascadia Mono","Consolas","DejaVu Sans Mono",monospace'
@@ -25,13 +104,19 @@ RADIUS = dict(control=10, card=14, sheet=20)
 SHADOW = (24, 5, (2, 9, 20, 72))
 MOTION = dict(hover=130, press=80, panel=190, stream=40, loading=480,
               scroll=300, popup=150, select=170)
-METRICS = ("#81e6cf", "#95c9f7", "#b9bffe", "#a1dce6")
+METRICS = ("#81e6cf", "#95c9f7", "#b9bffe", "#a1dce6") if THEME_NAME == "dark" \
+    else ("#0b7a63", "#1d5fa8", "#5a54c9", "#0e7d8c")
 # A handful of broad ambient lights for the software fallback only.
 LIGHTS = (
     (0.04, 0.06, .61, .85, -24, "#235761"),
     (0.95, 0.04, .63, .79, 20, "#3b4a71"),
     (0.35, 1.08, .72, .64, -15, "#283f5d"),
     (1.03, 1.05, .54, .64, -20, "#195159"),
+) if THEME_NAME == "dark" else (
+    (0.04, 0.06, .61, .85, -24, "#bfe3da"),
+    (0.95, 0.04, .63, .79, 20, "#c9d9f2"),
+    (0.35, 1.08, .72, .64, -15, "#d3e2f2"),
+    (1.03, 1.05, .54, .64, -20, "#c2e6dd"),
 )
 GLASS_OPACITY = dict(default=62, minimum=30, maximum=95)
 
@@ -50,6 +135,29 @@ COMPACT = 980
 COLLAPSE = 900
 SHORT = 690
 
+_motion = None
+
 
 def motion_enabled():
-    return os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() not in ("off", "painted")
+    """False for painted/off glass, LOCALAGENT_MOTION=off, or when Windows
+    client-area animation is disabled (the OS reduced-motion signal)."""
+    global _motion
+    if os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() in ("off", "painted"):
+        return False
+    if os.getenv("LOCALAGENT_MOTION", "auto").strip().lower() in ("off", "0", "false"):
+        return False
+    if _motion is not None:
+        return _motion
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            enabled = ctypes.c_int(1)
+            # SPI_GETCLIENTAREAANIMATION = 0x1042
+            ok = ctypes.windll.user32.SystemParametersInfoW(
+                0x1042, 0, ctypes.byref(enabled), 0)
+            _motion = not ok or bool(enabled.value)
+        except (AttributeError, OSError):
+            _motion = True
+    else:
+        _motion = True
+    return _motion

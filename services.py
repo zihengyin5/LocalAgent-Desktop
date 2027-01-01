@@ -52,8 +52,9 @@ class Services(QObject):
     def start(self):
         self.sample()
         self.probe()
-        self.timer.start(2000)
-        self.check.start(10000)
+        # Hardware sampling spawns nvidia-smi; 2.5s is plenty for a meter.
+        self.timer.start(2500)
+        self.check.start(15000)
 
     def stop(self):
         self.timer.stop()
@@ -63,7 +64,16 @@ class Services(QObject):
             reply.abort()
         self.cancel()
 
+    def _window_hidden(self):
+        window = self.parent()
+        return (window is not None and hasattr(window, "isMinimized")
+                and (window.isMinimized()
+                     or (getattr(window, "started", False)
+                         and not window.isVisible())))
+
     def sample(self):
+        if self._window_hidden():
+            return
         if self.pool.activeThreadCount() == 0:
             self.pool.start(Sample(self.sampled))
 
@@ -77,7 +87,7 @@ class Services(QObject):
         return req
 
     def probe(self):
-        if self.probing is not None:
+        if self.probing is not None or self._window_hidden():
             return
         self.probing = reply = self.net.get(self.request("/api/version", 2500))
 

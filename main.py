@@ -1,5 +1,5 @@
-import os, sys, pathlib, requests, threading, math
-from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker
+import copy, os, sys, pathlib, requests, threading, math
+from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker, QLocale
 from PySide6.QtGui import QDesktopServices, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QInputDialog,
+    QLineEdit,
 )
 import bootstrap, core, desktop, embeddings, updater
 from html import escape
@@ -75,6 +76,8 @@ class Worker(QThread):
         self.data = data
         self.calls = []
         self.pending = []
+        self.pending_thinking = []
+        self.thinking = []
         self.buffer_lock = threading.Lock()
         self.cancel_event = threading.Event()
 
@@ -84,6 +87,11 @@ class Worker(QThread):
     def take_chunks(self):
         with self.buffer_lock:
             pending, self.pending = self.pending, []
+        return "".join(pending)
+
+    def take_thinking(self):
+        with self.buffer_lock:
+            pending, self.pending_thinking = self.pending_thinking, []
         return "".join(pending)
 
     def run(self):
@@ -104,8 +112,24 @@ class Worker(QThread):
                             raise ValueError("Unexpected tool calls")
                         self.calls.extend(calls)
                     content = message.get("content", "")
-                    if not isinstance(content, str):
+                    thinking = message.get("thinking", "")
+                    if not isinstance(content, str) or not isinstance(thinking, str):
                         raise ValueError("Invalid message content")
+                    if thinking:
+                        # Reasoning models (qwen3, deepseek-r1) may think
+                        # for a long time before any answer token; show it
+                        # live instead of a blank chat. It is not saved as
+                        # the answer unless no answer ever arrives.
+                        thinking.encode("utf8")
+                        total += len(thinking)
+                        if total > 1024 * 1024:
+                            raise ValueError("Oversized reply")
+                        self.thinking.append(thinking)
+                        with self.buffer_lock:
+                            wake = not self.pending and not self.pending_thinking
+                            self.pending_thinking.append(thinking)
+                        if wake:
+                            self.chunk.emit()
                     total += len(content)
                     if total > 1024 * 1024:
                         raise ValueError("Oversized reply")
@@ -227,10 +251,11 @@ class BootstrapWorker(QThread):
                 return
             if not reason:
                 models = self.models
+                chat = [n for n in models if not core.embedding_model(n)]
                 model = (
                     bootstrap.DEFAULT_MODEL
-                    if bootstrap.DEFAULT_MODEL in models
-                    else models[0]
+                    if bootstrap.DEFAULT_MODEL in chat
+                    else chat[0]
                 )
                 self.outcome = (True, "", model)
                 return
@@ -333,6 +358,12 @@ class Composer(QPlainTextEdit):
 
 
 class Window(QMainWindow):
+    save_failed = Signal(str)
+    save_finished = Signal()
+    # Above this estimated size, history saves run on a writer thread
+    # instead of freezing the UI serialising + fsyncing the full file.
+    SAVE_ASYNC_CHARS = 512 * 1024
+
     def __init__(self):
         super().__init__()
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -351,6 +382,11 @@ class Window(QMainWindow):
         self.stream_timer.timeout.connect(self.flush_stream)
         self.bootstrap_worker = None
         self.update_worker = None
+        self.installed_models = []
+        self._save_condition = threading.Condition()
+        self._save_pending = None
+        self._save_writing = False
+        self._save_thread = None
         self.update_manual = False
         self.pending_release = None
         self._bootstrap_locked = False
@@ -400,7 +436,7 @@ class Window(QMainWindow):
         self.sidebar.setMinimumWidth(SIDEBAR[0])
         self.sidebar.setMaximumWidth(SIDEBAR[2])
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(SPACE["md"], SPACE["lg"], SPACE["md"], SPACE["md"])
+        side.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"])
         side.setSpacing(3)
         self.splitter.addWidget(self.sidebar)
         self._sidebar_hidden = False
@@ -417,6 +453,12 @@ class Window(QMainWindow):
         side.addSpacing(5)
         self.lang = GlassComboBox()
         self.lang.addItems(LANG)
+        saved_language = self.memory.language
+        if saved_language not in LANG:
+            locale = QLocale.system().name().lower()
+            saved_language = ("中文" if locale.startswith("zh")
+                              else "日本語" if locale.startswith("ja") else "English")
+        self.lang.setCurrentText(saved_language)
         side.addWidget(self.lang)
         self.new = QPushButton()
         self.new.setObjectName("newChat")
@@ -460,9 +502,15 @@ class Window(QMainWindow):
         self.historyLabel = QLabel()
         self.historyLabel.setObjectName("sectionTitle")
         side.addWidget(self.historyLabel)
+        self.historyFilter = QLineEdit()
+        self.historyFilter.setObjectName("historyFilter")
+        self.historyFilter.setFixedHeight(28)
+        self.historyFilter.setClearButtonEnabled(True)
+        self.historyFilter.textChanged.connect(self.filter_history)
+        side.addWidget(self.historyFilter)
         self.history = SmoothListWidget()
         self.history_icon = line_icon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", THEME["busy"])
-        self.history.setMinimumHeight(40)
+        self.history.setMinimumHeight(24)
         self.history.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.history.setUniformItemSizes(True)
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -529,8 +577,12 @@ class Window(QMainWindow):
         for button in (self.settingsButton, self.updateButton):
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        footer_row.addWidget(self.settingsButton)
-        footer_row.addWidget(self.updateButton, 1)
+        # Both need stretch: with Ignored size policies a stretchless
+        # button is squeezed to zero width and becomes unreachable.
+        # The update label carries the version, so it needs the wider
+        # share or "Updates · vX.Y.Z" clips in the sidebar footer.
+        footer_row.addWidget(self.settingsButton, 9)
+        footer_row.addWidget(self.updateButton, 11)
         side.addLayout(footer_row)
         self.stats = core.hardware(False)
         self.suggest = core.recommend(self.stats)
@@ -547,7 +599,7 @@ class Window(QMainWindow):
         self.model.setEditable(True)
         self.model.setMinimumWidth(60)
         self.model.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.model.addItem(self.suggest)
+        self.model.addItem(self.memory.model or self.suggest)
         bar.addWidget(self.model, 1)
         self.buttons = []
         for fn in (self.refresh, self.pull, self.delete):
@@ -716,8 +768,11 @@ class Window(QMainWindow):
         self.chat.copyAvailable.connect(self.update_copy)
         footer.addWidget(self.copyButton)
         layout.addLayout(footer)
+        self.setAcceptDrops(True)
         self.lang.currentTextChanged.connect(self.translate)
         self.translate(self.lang.currentText())
+        self.save_failed.connect(self._save_failed)
+        self.save_finished.connect(self._save_finished)
 
     def update_tool_switches(self):
         # Web/MCP stay clickable: turning one on enables its tool
@@ -829,6 +884,10 @@ class Window(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self.centralWidget().activate(int(self.winId()))
+        if self.started and "--smoke" not in sys.argv:
+            # Sampling pauses while hidden; refresh immediately on return.
+            self.services.sample()
+            self.services.probe()
         if not self.started:
             self.started = True
             self.closing = False
@@ -922,9 +981,8 @@ class Window(QMainWindow):
         models = self.bootstrap_worker.models
         self.bootstrap_worker.deleteLater()
         self.bootstrap_worker = None
-        self.update_worker = None
-        self.update_manual = False
-        self.pending_release = None
+        # Never clear update_worker here: dropping the only reference
+        # to a running QThread destroys it mid-run (abnormal exit).
         busy = self._bootstrap_busy
         self._bootstrap_busy = False
         locked = self._bootstrap_locked
@@ -946,6 +1004,8 @@ class Window(QMainWindow):
             return
         if ok:
             self.save_setup_marker(setup_done=True, setup_declined=False)
+            if models:
+                self.installed_models = list(models)
             self.hasLocalModels = True
             self.updateSetupButton()
             self.updatePlaceholder()
@@ -1089,12 +1149,23 @@ class Window(QMainWindow):
         if not self.closing and self.update_state.due():
             self.check_updates(manual=False)
 
+    def _update_button_idle(self):
+        # Half-width footer button: short label so "· vX.Y.Z" is not
+        # clipped; full wording in tooltip/accessible name.
+        self.updateButton.setText(
+            self.words["update_short"] + " · v" + __version__)
+        full = self.words["update_check"] + "  ·  v" + __version__
+        self.updateButton.setToolTip(full)
+        self.updateButton.setAccessibleName(full)
+
     def check_updates(self, manual=True):
         if self.update_worker is not None or self.closing:
             return
         self.update_manual = manual
         self.updateButton.setEnabled(False)
-        self.updateButton.setText(self.words["update_checking"])
+        self.updateButton.setText(self.words["update_checking_short"])
+        self.updateButton.setToolTip(self.words["update_checking"])
+        self.updateButton.setAccessibleName(self.words["update_checking"])
         worker = UpdateWorker()
         worker.done.connect(self.update_checked)
         worker.finished.connect(self.update_finished)
@@ -1106,12 +1177,17 @@ class Window(QMainWindow):
         if worker is not None:
             worker.deleteLater()
         self.updateButton.setEnabled(True)
-        self.updateButton.setText(
-            self.words["update_check"] + "  ·  v" + __version__)
+        self._update_button_idle()
+        if self.closing:
+            # closeEvent deferred to this thread; retry now that it
+            # has finished (other workers/save may still defer again).
+            self.close()
 
     def update_checked(self, release, error):
         manual = self.update_manual
         self.update_state.record()
+        if self.closing:
+            return
         if error or release is None:
             if manual:
                 self.setStatus(self.words["update_failed"] + " · " + error, "warning")
@@ -1155,7 +1231,7 @@ class Window(QMainWindow):
             self.download_update(release)
 
     def download_update(self, release):
-        if self.update_worker is not None:
+        if self.update_worker is not None or self.closing:
             return
         self.pending_release = release
         self.updateButton.setEnabled(False)
@@ -1168,6 +1244,8 @@ class Window(QMainWindow):
         worker.start()
 
     def update_downloaded(self, path, error):
+        if self.closing:
+            return
         if error or path is None:
             if error != "cancelled":
                 self.setStatus(self.words["update_failed"] + " · " + error, "error")
@@ -1177,6 +1255,9 @@ class Window(QMainWindow):
         if (sys.platform == "win32" and frozen
                 and os.access(target.parent, os.W_OK)):
             if self.confirm(self.words["update_restart"]):
+                # quit() below bypasses the deferred closeEvent, so
+                # land any queued history write before restarting.
+                self.flush_save()
                 try:
                     updater.install_and_restart(path, target)
                 except (OSError, ValueError) as exc:
@@ -1282,12 +1363,15 @@ class Window(QMainWindow):
         if not error and not cancelled:
             # A re-pull may have replaced the build behind the same tag.
             core.forget_capabilities(self.lastModel)
-        if not error and not cancelled and self.lastModel != embeddings.MODEL:
+            if core._model_key(self.lastModel) not in {
+                    core._model_key(n) for n in self.installed_models}:
+                self.installed_models.append(self.lastModel)
+            if self.model.findText(self.lastModel) < 0:
+                self.model.addItem(self.lastModel)
+        if not error and not cancelled and not core.embedding_model(self.lastModel):
             self.hasLocalModels = True
             self.updateSetupButton()
             self.updatePlaceholder()
-            if self.model.findText(self.lastModel) < 0:
-                self.model.addItem(self.lastModel)
             self.model.setCurrentText(self.lastModel)
         if not self.closing:
             self.services.probe()
@@ -1303,6 +1387,10 @@ class Window(QMainWindow):
         self.buttons.append(b)
 
     def translate(self, l):
+        try:
+            self.memory.set_language(l)
+        except (OSError, ValueError):
+            pass
         self.t = WORDS[l].split("|")
         t = self.t
         self.button_labels = [LANG[l][i] for i in [0, 1, 2, 4, 5, 3]]
@@ -1348,10 +1436,7 @@ class Window(QMainWindow):
         self.check.setToolTip(self.extra[4])
         self.check.setAccessibleName(self.extra[4])
         if self.update_worker is None:
-            self.updateButton.setText(
-                self.words["update_check"] + "  ·  v" + __version__)
-        self.updateButton.setToolTip(self.updateButton.text())
-        self.updateButton.setAccessibleName(self.updateButton.text())
+            self._update_button_idle()
         self.settingsButton.setAccessibleName(self.words["settings"])
         self.cancel.setText(self.extra[5])
         self.stop.setText(self.extra[13])
@@ -1360,6 +1445,8 @@ class Window(QMainWindow):
         self.toggleSidebar.setToolTip(self.extra[17])
         self.toggleSidebar.setAccessibleName(self.extra[17])
         self.historyLabel.setText(t[25])
+        self.historyFilter.setPlaceholderText(self.words["history_filter"])
+        self.historyFilter.setAccessibleName(self.words["history_filter"])
         self.history.setAccessibleName(t[25])
         self.prompt.setAccessibleName(t[3])
         self.model.setAccessibleName(self.extra[18])
@@ -1409,6 +1496,7 @@ class Window(QMainWindow):
                     item.setText(title)
                 item.setToolTip("<qt>" + escape(title) + "</qt>")
             self.history.setCurrentRow(self.index)
+        self.filter_history(self.historyFilter.text())
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
         self.chat.sync(self.messages, roles)
         self.chat.setAccessibleDescription("" if self.messages else self.chat.placeholderText())
@@ -1417,6 +1505,12 @@ class Window(QMainWindow):
             bar.setValue(min(position, bar.maximum()))
         else:
             bar.setValue(bar.maximum())
+
+    def filter_history(self, text):
+        needle = text.strip().casefold()
+        for row in range(self.history.count()):
+            item = self.history.item(row)
+            item.setHidden(bool(needle) and needle not in item.text().casefold())
 
     def select(self, i):
         if i < 0:
@@ -1438,17 +1532,98 @@ class Window(QMainWindow):
         self.save()
         self.prompt.setFocus()
 
-    def save(self, chats=None, states=None):
+    def _history_chars(self, chats, states):
+        total = 0
+        for chat in chats:
+            for message in chat:
+                total += len(message.get("content", "")) + 80
+                if message.get("tool_calls"):
+                    total += len(str(message["tool_calls"]))
+                if total > self.SAVE_ASYNC_CHARS:
+                    return total
+        for state in states or []:
+            total += sum(len(step.get("text", "")) + 40
+                         for step in state.get("plan", []))
+        return total
+
+    def save(self, chats=None, states=None, sync=False):
+        """Persist history; large histories save off the UI thread.
+
+        Small histories keep the old synchronous contract (callers
+        roll back on failure).  A large history is snapshotted and
+        queued to a coalescing writer thread: the UI never blocks
+        serialising/fsyncing megabytes, a new chat can still send
+        when the file is at the 32 MiB cap (the writer reports the
+        oversize error asynchronously), and every later save rewrites
+        the full state so a transient failure self-heals.  sync=True
+        (chat deletion, explicit remember) waits for any queued write
+        and commits before returning.
+        """
         if self.readonly:
             self.setStatus(self.t[19], "warning")
             return False
+        chats = self.chats if chats is None else chats
+        states = self.states if states is None else states
+        if not sync and self._history_chars(chats, states) > self.SAVE_ASYNC_CHARS:
+            snapshot = (STORE, copy.deepcopy(chats), copy.deepcopy(states))
+            with self._save_condition:
+                self._save_pending = snapshot
+                if self._save_thread is None or not self._save_thread.is_alive():
+                    self._save_thread = threading.Thread(
+                        target=self._save_loop, daemon=True,
+                        name="localagent-history-save")
+                    self._save_thread.start()
+            return True
+        with self._save_condition:
+            # A synchronous commit supersedes any queued snapshot and
+            # must not be overwritten by an in-flight older write.
+            self._save_pending = None
+            while self._save_writing:
+                self._save_condition.wait()
         try:
-            core.save(STORE, self.chats if chats is None else chats,
-                      self.states if states is None else states)
+            core.save(STORE, chats, states)
             return True
         except (OSError, ValueError, RecursionError) as e:
             self.setStatus(self.t[16] + " · " + str(e), "error")
             return False
+
+    def _save_loop(self):
+        while True:
+            with self._save_condition:
+                if self._save_pending is None:
+                    self._save_thread = None
+                    return
+                snapshot, self._save_pending = self._save_pending, None
+                self._save_writing = True
+            error = ""
+            try:
+                core.save(snapshot[0], snapshot[1], snapshot[2])
+            except (OSError, ValueError, RecursionError) as e:
+                error = str(e)
+            with self._save_condition:
+                self._save_writing = False
+                self._save_condition.notify_all()
+            if error:
+                self.save_failed.emit(error)
+            self.save_finished.emit()
+
+    def _save_busy(self):
+        with self._save_condition:
+            return self._save_pending is not None or self._save_writing
+
+    def flush_save(self, timeout=None):
+        """Wait for queued history writes (tests, orderly shutdown)."""
+        with self._save_condition:
+            return self._save_condition.wait_for(
+                lambda: self._save_pending is None and not self._save_writing,
+                timeout)
+
+    def _save_failed(self, error):
+        self.setStatus(self.t[16] + " · " + error, "error")
+
+    def _save_finished(self):
+        if self.closing:
+            self.close()
 
     def confirm(self, text):
         box = QMessageBox(self)
@@ -1472,14 +1647,14 @@ class Window(QMainWindow):
             updated = remaining or [[]]
             states = self.states[:self.index] + self.states[self.index + 1:]
             states = states or [core.conversation()]
-            if not self.save(updated, states):
+            if not self.save(updated, states, sync=True):
                 return
             source = self.states[self.index]["id"]
             try:
                 self.memory.delete_source(source)
             except (OSError, ValueError, RecursionError) as exc:
                 # The profile uses separate files. Restore history for a retry if possible.
-                restored = self.save()
+                restored = self.save(sync=True)
                 self.setStatus(self.words["failed"] + " · memory.json · " + str(exc)
                                + ("" if restored else " · " + self.status.text()), "error")
                 if restored:
@@ -1577,16 +1752,22 @@ class Window(QMainWindow):
             self.worker.cancel()
 
     def result(self, names):
-        names = sorted(names, key=lambda name: name.split(":")[0] == embeddings.MODEL)
-        self.hasLocalModels = any(name.split(":")[0] != embeddings.MODEL for name in names)
+        self.installed_models = list(names)
+        names = sorted(names, key=lambda name: core.embedding_model(name))
+        chat = [name for name in names if not core.embedding_model(name)]
+        self.hasLocalModels = bool(chat)
         self.updateSetupButton()
         self.updatePlaceholder()
         selected = self.model.currentText().strip()
         self.model.clear()
         self.model.addItems(names)
-        if selected in names:
+        if selected in chat:
             self.model.setCurrentIndex(names.index(selected))
-        elif not self.hasLocalModels:
+        elif chat:
+            self.model.setCurrentIndex(names.index(chat[0]))
+        else:
+            # Only embedding models (or none): never present one as
+            # the chat model; fall back to the suggestion to pull.
             self.model.setCurrentText(self.suggest)
 
     def chunk(self):
@@ -1594,7 +1775,11 @@ class Window(QMainWindow):
             self.stream_timer.start()
 
     def flush_stream(self):
-        if self.worker is not None and (text := self.worker.take_chunks()):
+        if self.worker is None:
+            return
+        if thinking := self.worker.take_thinking():
+            self.chat.append_stream(thinking)
+        if text := self.worker.take_chunks():
             self.answer_chunks.append(text)
             self.chat.append_stream(text)
 
@@ -1607,19 +1792,34 @@ class Window(QMainWindow):
             warnings.append(self.words["tools_unsupported"])
         if worker.kind == "delete" and not self.error:
             core.forget_capabilities(worker.data)
+            self.installed_models = [
+                n for n in self.installed_models
+                if core._model_key(n) != core._model_key(worker.data)]
             for i in reversed(range(self.model.count())):
                 if core.model_tag(self.model.itemText(i)) == core.model_tag(worker.data):
                     self.model.removeItem(i)
-            self.model.setCurrentIndex(0 if self.model.count() else -1)
-            if not self.model.count():
+            remaining = [self.model.itemText(i) for i in range(self.model.count())]
+            chat = [n for n in remaining if not core.embedding_model(n)]
+            self.hasLocalModels = bool(chat)
+            if chat:
+                self.model.setCurrentIndex(remaining.index(chat[0]))
+            elif remaining:
+                # Only embedding models left: suggest a chat model
+                # instead of presenting an embedding model as chat.
+                self.model.setCurrentText(self.suggest)
+                self.updatePlaceholder()
+                self.updateSetupButton()
+            else:
+                self.model.setCurrentIndex(-1)
                 self.model.clearEditText()
-                self.hasLocalModels = False
                 self.updatePlaceholder()
                 self.updateSetupButton()
         if worker.kind == "chat":
             self.stream_timer.stop()
             self.answer_chunks.append(worker.take_chunks())
             answer = "".join(self.answer_chunks)
+            if not answer.strip() and worker.thinking:
+                answer = "".join(worker.thinking)
             self.answer_chunks.clear()
             try:
                 if worker.cancel_event.is_set() and not self.error:
@@ -1714,11 +1914,14 @@ class Window(QMainWindow):
         self.confirmPull(self.model.currentText().strip())
 
     def open_catalog(self):
-        installed = [self.model.itemText(i) for i in range(self.model.count())]
+        # The combo box holds the suggested/last-used name even when
+        # nothing is installed; only verified installs may be marked
+        # installed in the catalog.
+        installed = list(self.installed_models)
         panel = ModelCatalogPanel(self, installed, self.stats)
         if panel.exec() and panel.chosen:
-            if core.model_tag(panel.chosen).casefold() in {
-                core.model_tag(name).casefold() for name in installed
+            if core._model_key(panel.chosen) in {
+                core._model_key(name) for name in installed
             }:
                 self.model.setCurrentText(panel.chosen)
             else:
@@ -1729,7 +1932,7 @@ class Window(QMainWindow):
             self.setStatus(self.words["local_only"], "warning")
             return
         if m and self.confirm(self.t[20] + "\n" + m):
-            if m != embeddings.MODEL:
+            if not core.embedding_model(m):
                 self.model.setCurrentText(m)
             self.lastModel = m
             self.lock()
@@ -1774,17 +1977,33 @@ class Window(QMainWindow):
         worker.deleteLater()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
-        if not stopped:
-            self.messages.append(dict(role="assistant", content=self.pending_answer,
-                                      tool_calls=self.pending_calls))
+        if worker.results:
+            # Preserve what actually executed, even when cancelled
+            # part-way: side effects already happened, so erasing the
+            # record would falsify history.  Tool calls are truncated
+            # to the executed prefix so call/result pairing stays
+            # valid for the next request.
+            self.messages.append(dict(
+                role="assistant", content=self.pending_answer,
+                tool_calls=self.pending_calls[:len(worker.results)]))
             self.messages.extend(worker.results)
+            if stopped:
+                self.messages.append(
+                    dict(role="assistant", content=self.extra[15]))
+        elif stopped and self.pending_answer.strip():
+            self.messages.append(dict(
+                role="assistant",
+                content=self.pending_answer.rstrip() + "\n\n" + self.extra[15]))
+        if not stopped:
             self.tool_rounds += 1
         self.pending_answer, self.pending_calls = "", []
         self.render(preserve_scroll=True)
-        if stopped or (not self.save() and not self.readonly):
+        saved = self.save()
+        if stopped or (not saved and not self.readonly):
             self.finish_turn()
             self.stop.setEnabled(True)
-            self.fail("cancelled" if stopped else self.status.text())
+            self.fail("cancelled" if stopped and (saved or self.readonly)
+                      else self.status.text())
             self.unlock()
             if self.closing:
                 self.close()
@@ -1817,6 +2036,14 @@ class Window(QMainWindow):
 
         def prepare(cancel):
             # Only the worker performs network I/O. Controls remain locked until completion.
+            # Capability gate first, before memory/MCP side effects: a
+            # model whose /api/show capabilities lack "completion"
+            # (embedding-only, insert-only) cannot chat, whatever its
+            # name suggests.  Unknown capabilities (older Ollama) pass.
+            caps = core.model_capabilities(payload["model"])
+            if caps is not None and "completion" not in caps:
+                raise core.LocalModelError(
+                    "Choose an installed local chat model.")
             if first:
                 self.turn_context = self.memory.context(query, cancel.is_set)
                 if cancel.is_set():
@@ -1826,9 +2053,9 @@ class Window(QMainWindow):
                     self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
             if cancel.is_set():
                 raise core.StreamCancelled
-            payload["messages"] = toolreg.chat_messages(self.messages, prefix, self.turn_context)
+            payload["messages"] = core.trim_messages(
+                toolreg.chat_messages(self.messages, prefix, self.turn_context))
             if tools:
-                caps = core.model_capabilities(payload["model"])
                 if caps is not None and "tools" not in caps:
                     # e.g. qwen2.5vl vision models: Ollama 400s on tools.
                     # Answer as plain chat and warn, never fail the turn.
@@ -1864,7 +2091,7 @@ class Window(QMainWindow):
                 self.setStatus(self.words["disabled"], "warning")
                 return
             text, kind = memory.extract(s)[0]
-            if not self.save():
+            if not self.save(sync=True):
                 return
             try:
                 self.memory.remember(text, self.states[self.index]["id"], kind, ["explicit"])
@@ -1877,6 +2104,13 @@ class Window(QMainWindow):
         if core.cloud_model(self.model.currentText()):
             self.setStatus(self.words["local_only"], "warning")
             return
+        if core.embedding_model(self.model.currentText()):
+            self.setStatus(self.words["local_model"], "warning")
+            return
+        try:
+            self.memory.set_model(self.model.currentText().strip())
+        except (OSError, ValueError):
+            pass
         self.planning = self.planToggle.isChecked() or skills.wants_plan(s)
         message = dict(role="user", content=s)
         if attached:
@@ -1914,6 +2148,24 @@ class Window(QMainWindow):
             except (ValueError, SyntaxError, ArithmeticError) as e:
                 self.fail(str(e))
 
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(
+                url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [url.toLocalFile() for url in event.mimeData().urls()
+                 if url.isLocalFile()][:3]
+        for path in paths:
+            try:
+                self.insert_attachment(
+                    "[" + pathlib.Path(path).name + "]\n" + core.read_file(path))
+            except (ValueError, OSError) as e:
+                self.fail(str(e))
+        if paths:
+            event.acceptProposedAction()
+            self.prompt.setFocus()
+
     def closeEvent(self, e):
         self.closing = True
         self.stopGeneration()
@@ -1931,7 +2183,12 @@ class Window(QMainWindow):
         if self.update_worker is not None:
             self.update_worker.cancel()
         if (self.bootstrap_worker is not None or self.worker is not None
-                or self.tool_worker is not None):
+                or self.tool_worker is not None
+                or self.update_worker is not None
+                or self._save_busy()):
+            # Defer until the named thread finishes; its finished
+            # handler retries close().  Accepting here would destroy
+            # a running QThread (abnormal exit) or lose queued history.
             e.ignore()
         else:
             self.mcp_manager.close()

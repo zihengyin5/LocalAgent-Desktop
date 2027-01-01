@@ -11,11 +11,11 @@ BUILTINS = {
 PLAN_PROMPT = ("Produce a practical plan in the user's language. Output only numbered steps, "
                "one action per line, starting with 1. and continuing with 2. etc. "
                "Do not execute any step.")
-PLAN = re.compile(r"^(?:plan\b|计划|計画)", re.I)
+PLAN = re.compile(r"^(?:plan\b|计划|計画|帮我计划|做个计划|制定计划|計画を立て)", re.I)
 # ASCII "." / ")" need following space so decimals ("3.14 is pi") and
 # versions ("1.5 hours") are not mistaken for steps; CJK delimiters may
 # touch the text ("３、完了").
-STEP = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?[0-9０-９]{1,3}(?:[.)](?:\s+|(?=\[))|[．）、:：]\s*)(?:\[[ xX]\]\s*)?(.+?)\s*$")
+STEP = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:step|步骤|手順|ステップ)\s*[0-9０-９]{1,3}\s*[:：.)、]?\s*(?:\[[ xX]\]\s*)?(.+?)\s*$|^\s*(?:[-*]\s+)?(?:\*\*)?[0-9０-９]{1,3}(?:[.)](?:\s+|(?=\[))|[．）、:：]\s*)(?:\[[ xX]\]\s*)?(.+?)\s*$", re.I)
 
 
 def wants_plan(text):
@@ -33,7 +33,7 @@ def parse_plan(answer):
             continue
         match = STEP.match(line) if fence is None else None
         if match:
-            text = match[1].replace("**", "").strip()
+            text = (match[1] or match[2]).replace("**", "").strip()
             if text:
                 steps.append({"text": text[:500], "done": False})
                 if len(steps) == 50:

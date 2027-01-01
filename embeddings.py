@@ -1,6 +1,7 @@
 """Local derived vector cache. Only explicit UI actions can pull a model."""
 import hashlib
 import math
+import threading
 from collections import Counter
 from functools import cached_property
 
@@ -83,6 +84,10 @@ class VectorIndex:
         self.path = directory / "embeddings.json"
         self.embed = embedder or ollama_embed
         self.mode = "TF-IDF"
+        # Serialises cache commits: a worker-thread rank() must not
+        # resurrect rows a UI-thread prune() (memory clear/delete)
+        # just removed, and vice versa for the other kind's rows.
+        self._lock = threading.Lock()
 
     @cached_property
     def file(self):
@@ -90,10 +95,11 @@ class VectorIndex:
         return JsonFile(self.path, [], valid_cache)
 
     def prune(self, kind, texts):
-        keep = [r for r in self.file.data if r["kind"] != kind or
-                (r["id"] in texts and r["text_hash"] == digest(texts[r["id"]]))]
-        if len(keep) != len(self.file.data):
-            self.file.commit(keep)
+        with self._lock:
+            keep = [r for r in self.file.data if r["kind"] != kind or
+                    (r["id"] in texts and r["text_hash"] == digest(texts[r["id"]]))]
+            if len(keep) != len(self.file.data):
+                self.file.commit(keep)
 
     def rank(self, kind, query, texts, scores, cancelled=lambda: False):
         """Return the complete lexical ranking on any partial or invalid batch."""
@@ -130,15 +136,25 @@ class VectorIndex:
                 self.prune(kind, {})
                 return scores
             if rows != old:
-                other = [r for r in self.file.data if r["kind"] != kind]
-                self.file.commit(other + list(rows.values()))
+                with self._lock:
+                    # Re-check inside the lock: a clear/delete that
+                    # landed while embedding must not be undone by
+                    # this stale snapshot writing old rows back.
+                    if cancelled():
+                        return scores
+                    other = [r for r in self.file.data if r["kind"] != kind]
+                    self.file.commit(other + list(rows.values()))
             scale = max(1, max(scores))
             norm = math.hypot(*q)
             hybrid = []
             for key, score in zip(texts, scores, strict=True):
                 if cancelled():
                     return scores
-                hybrid.append(0.7 * cosine(q, rows[key]["vector"], norm) + 0.3 * score / scale)
+                # Unrelated texts still cosine around 0.1-0.2 with
+                # nomic-embed-text; without a floor every memory/file chunk
+                # scores > 0 and weak matches crowd out the context budget.
+                semantic = max(0.0, cosine(q, rows[key]["vector"], norm) - 0.2) / 0.8
+                hybrid.append(0.7 * semantic + 0.3 * score / scale)
             self.mode = "Hybrid"
             return hybrid
         except Exception:

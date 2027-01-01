@@ -2,6 +2,12 @@
 
 Security fixes currently target the latest release and main. Include the affected tag or commit when reporting an issue.
 
+| Version | Supported |
+| --- | --- |
+| Latest public release | Yes |
+| `main` / development tree (0.6.0 development complete, awaiting release, unpublished) | Best effort; report against the exact commit |
+| Older releases | No; upgrade first, then re-report if it persists |
+
 ## Private reports
 
 Use GitHub’s **Report a vulnerability** option under Security if available. If unavailable, open a public issue asking the maintainer for a private reporting channel. Keep technical details private until a channel is confirmed. Include a minimal reproduction using synthetic data, operating system, Ollama version, impact and any suggested fix. Never include access tokens, personal files or raw chat history.
@@ -19,7 +25,7 @@ See the [remaining work and risk register](docs/remaining-and-risks.md) for the 
 - **MCP programs run with your user privileges**, including during testing and discovery. They can read files, launch programs and use the network independently of tool approvals. Argument and environment restrictions cover common injection mechanisms only. Process group and tree cleanup is best effort. Detached processes may survive.
 - MCP startup checks the resolved program, working directory, configured arguments and environment against the review. It also checks file metadata for recognized script paths. Module loading, dependencies and file changes after the check remain outside this protection.
 - MCP arguments and environment values in `mcp.json` are **plaintext**. Startup approvals show environment keys and mask likely secrets in arguments. Masking can miss secrets and does not change what the server receives. Avoid credentials in arguments and configuration. Review the executable, script, working directory and environment before approval.
-- LocalAgent Windows builds are **unsigned**. Check downloads against the checksum from the official release and verify the source of that checksum. PR artifacts are for testing only.
+- LocalAgent Windows builds are **unsigned**. Check downloads against the checksum from the official release and verify the source of that checksum. PR artifacts are for testing only. Signing routes are evaluated in [docs/signing.md](docs/signing.md); until one is adopted and a signed build is published, treat any claim of a signed LocalAgent build as unverified.
 
 ## Input and output handling
 
@@ -32,3 +38,10 @@ Approved searches can contact DuckDuckGo and Bing. Search redirects stay within 
 ## Build and release
 
 The desktop workflow uses read-only repository permissions, disables persisted checkout credentials and pins actions by commit. It does not publish a release. Python version pins constrain resolution without authenticating wheel contents. Review provenance and scan artifacts before distribution.
+
+Dependency hygiene in CI (local workflow definitions; they take effect upstream only once pushed with workflow permission):
+
+- `pip-audit` scans the pinned `requirements.txt` against the PyPI advisory database on every push/PR and weekly on a schedule, so a newly disclosed vulnerability in an unchanged pin still surfaces. A finding fails the audit job; it does not auto-upgrade anything — a maintainer reviews and bumps the pin deliberately.
+- Dependabot opens weekly update PRs for pip pins and for the pinned GitHub Actions. Merging one still requires the full test suite and `pip check` to pass; action updates must keep the commit-SHA pinning style.
+- Coverage is reported (not gated) until a baseline is recorded; see CONTRIBUTING. Coverage numbers say nothing about the Windows-only paths that CI cannot execute.
+- None of this authenticates wheel contents or the built EXE. Hash-pinning (`--require-hashes`) and code signing remain open hardening items, tracked in [docs/signing.md](docs/signing.md) and the risk register.

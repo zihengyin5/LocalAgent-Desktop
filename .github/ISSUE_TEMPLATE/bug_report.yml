@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste chat history, API keys, MCP environment values or personal
+        files. Use synthetic examples. Security issues: see SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: LocalAgent version
+      description: Release tag, or commit if running from source
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install route
+      options: ["Windows portable EXE", "From source (Windows)", "From source (Linux)", "From source (macOS)"]
+    validations:
+      required: true
+  - type: input
+    id: ollama
+    attributes:
+      label: Ollama version and model
+      placeholder: "ollama 0.x, qwen2.5:7b"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps with synthetic data
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text / logs (redacted)

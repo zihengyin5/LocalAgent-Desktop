@@ -4,7 +4,7 @@
 
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
 
-**v0.5.0 development source · unpublished.** The [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) may have different features and security checks. See [release notes](RELEASE-NOTES.md) and [remaining work](docs/remaining-and-risks.md).
+**v0.6.0 development is complete in this source tree and is awaiting release; it is not published yet.** `version.py` now reads `0.6.0`, so a build from this tree reports 0.6.0. The [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) is still v0.5.1 and may have different features and security checks. See the [changelog](CHANGELOG.md), [release notes](RELEASE-NOTES.md) and [remaining work](docs/remaining-and-risks.md).
 
 ## Highlights
 
@@ -24,33 +24,83 @@ A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/down
 
 Use Ctrl+B for the sidebar and Ctrl+L to focus the draft. Copy reply copies the latest assistant Markdown, including fenced code. Select text to copy just that selection. The Tools switch gates model requests. Web and MCP each need their own switch too. Plan checkboxes track your own review. Explicit `painted` and `off` modes skip animated transitions and composer shadows.
 
-![Offscreen example with synthetic messages and telemetry](docs-screenshot.png)
+![Offscreen capture with synthetic messages and telemetry — not a photograph of a real PC session](docs-screenshot.png)
 
-[Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+*Screenshot provenance: generated offscreen by `shot2.py` (English, synthetic conversation and hardware numbers). `screenshot-main.png` is the matching Chinese empty-state capture from `shot.py`, shown in the [Chinese README](README.zh-CN.md). Neither image contains personal data.*
 
-## Windows x64 public releases
+[Architecture](docs/architecture.md) · [Signing evaluation](docs/signing.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
-1. Choose a [release](https://github.com/zihengyin5/LocalAgent-Desktop/releases) that provides **LocalAgent.exe** and **SHA256SUMS.txt** together. Read its version-specific instructions.
-2. In the download folder run `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` in PowerShell. Compare with the checksum before opening the unsigned portable EXE. No Python installation is needed.
-3. Start Ollama and select an installed local chat model, then try “What is 12 × 7?”. To check the server, open `http://127.0.0.1:11434/api/tags`. An empty models list means you still need to download a model. If tools are unsupported, disable tool requests and start a new chat.
-4. To uninstall, close the app and remove the EXE. History and Ollama models remain on disk. Delete any unwanted conversations and models separately.
+## Install
 
-On Ubuntu install Qt libraries with `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0` before running from source.
+Two routes: the portable Windows EXE (no Python needed) or running from source (Windows, Linux; macOS is untested). Either way you also need [Ollama](https://ollama.com/download) and at least one downloaded local model — the app is a client, it does not bundle an inference engine or model weights.
 
-## Start here
+### Option A — Windows x64 portable EXE
 
-Install and start Ollama. Install Python 3.12 with pip, extract the source and open a terminal in the folder containing main.py. Use a virtual environment if possible.
+1. Choose a [release](https://github.com/zihengyin5/LocalAgent-Desktop/releases) that provides **LocalAgent.exe** and **SHA256SUMS.txt** together. Read its version-specific instructions; do not assume this README describes that build.
+2. In the download folder run `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` in PowerShell and compare with `SHA256SUMS.txt` **before** opening the file. A mismatch means stop and re-download.
+3. The EXE is currently **unsigned**, so Windows SmartScreen will warn about an unknown publisher. That warning is expected for now — see the [signing evaluation](docs/signing.md) — but only proceed if the checksum matched and you downloaded from the official release page.
+4. First launch checks for Ollama and, only with your confirmation, can install/start it and pull `qwen2.5:7b` (several GB; needs network and disk space). It verifies the Ollama Inc. signature on installers and executables it launches. Declining is fine if you install Ollama yourself.
+5. Pick an installed local chat model and try "What is 12 × 7?". To check the server directly, open `http://127.0.0.1:11434/api/tags`; an empty models list means you still need to download a model (sidebar **Pull model**, or `ollama pull qwen2.5:7b`).
+6. To uninstall, close the app and delete the EXE. History (`~/.localagent-desktop/`), Ollama and its models remain on disk; delete them separately if wanted.
 
-```sh
+### Option B — from source
+
+Prerequisites: Python 3.12 with pip, Ollama installed and running (`ollama serve` if it is not already a service), and one local model (`ollama pull qwen2.5:7b`, or `qwen2.5:0.5b` for a small first test). On Ubuntu, install Qt runtime libraries first: `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0`.
+
+```powershell
+# Windows PowerShell, in the folder containing main.py
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m pip check
 python main.py
 ```
 
-Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Open **Model catalog** to browse 39 downloadable models (general / reasoning / vision / code / embedding) as smooth-scrolling cards with approximate sizes and a fit check against this machine's memory, or click **Pull model** for a typed tag, confirm the download, then **Refresh**, select the model and press Enter to send or Shift+Enter for a new line. Downloads require internet and disk space. If memory runs low, use a smaller model.
+```sh
+# Linux / macOS shell, in the folder containing main.py
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python main.py
+```
+
+Then choose your language in the sidebar, accept the suggested model or type a tag, click **Pull model** and confirm the download if needed, **Refresh**, select the model, and press Enter to send (Shift+Enter for a new line). Open **Model catalog** to browse downloadable models with approximate sizes and a fit check against this machine's memory. Downloads require internet and disk space; if memory runs low, use a smaller model or a shorter context.
+
+### Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| "Ollama not connected" | Is Ollama running? Open `http://127.0.0.1:11434/api/tags`. If it fails, start Ollama or run `ollama serve`, then **Refresh**. |
+| Model list is empty | No model downloaded yet: `ollama pull qwen2.5:7b` or use **Pull model** in the sidebar. |
+| Tools never fire / tool errors | The selected model may not support tool calling (vision-only models such as `qwen2.5vl:7b` do not). Switch to a tools-capable model such as `qwen2.5:7b`, or turn **Tools** off and start a new chat. |
+| Reply stops / out of memory | Model + context exceed RAM/VRAM. Pick a smaller model; the sidebar estimate is a rough guide, not a guarantee. |
+| Glass looks wrong or slow | Set `LOCALAGENT_GLASS=painted` for the software backdrop or `LOCALAGENT_GLASS=off` for a solid background, then restart. |
+| History damaged or oversized | Back up `~/.localagent-desktop/` first; each JSON file is capped at 32 MiB. Repair offline, then restart — the app preserves the last good file on a failed save. |
 
 **Appearance:** The main window and panels (including the model catalog) use liquid glass — native Windows acrylic where available, painted glass elsewhere. Sidebar **Settings** adjusts glass opacity (30–95%) with live preview; the choice persists in `settings.json`.
 
 **Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. When a newer release exists it shows the release notes and, after you confirm, downloads `LocalAgent.exe`, verifies the SHA-256 digest GitHub publishes for the asset, then closes, replaces itself and reopens — no manual delete/re-download. Source/dev copies and protected install folders get the verified file opened instead of an automatic replace.
+
+## How it compares
+
+Checked 2027-01-01 against each project's own documentation; features change quickly, so verify before deciding. This table is about fit, not a ranking — the alternatives are more mature in several areas.
+
+| | LocalAgent Desktop | LM Studio | Open WebUI | Ollama CLI |
+| --- | --- | --- | --- | --- |
+| Form | Single-user desktop app (PySide6) | Single-user desktop app | Self-hosted web platform | Command-line / daemon |
+| Inference engine | None — client for local Ollama only | Built in (llama.cpp, MLX on Apple silicon) | None — connects to Ollama / OpenAI-compatible / cloud APIs | Itself |
+| Source / licence | Open source, MIT | Proprietary GUI (free for personal and work use) | Open source under its own licence (branding terms) | Open source, MIT |
+| Multi-user / accounts | No | No | Yes, with roles and groups | No |
+| Model management | Pull/delete via Ollama, hardware-fit estimate, curated catalog | Built-in Hugging Face browser, quantisation filters | Through the connected backend | `ollama pull/list/rm` |
+| Tools / MCP | Built-in tools + stdio MCP, **every call needs approval**, off by default | MCP host (local and remote), confirmation dialog configurable | MCP (Streamable HTTP; stdio via proxy), Python tools/functions, admin-managed | Tool-calling API only; needs a separate client |
+| Memory / documents | Local memory + one-folder keyword/hybrid search, bounded and plaintext | Chat with documents (local RAG) | Knowledge bases, hybrid search, many vector stores | None |
+| Desktop actions | Opt-in, dry-run first, per-action approval, restricted targets (Windows) | Not a desktop-automation tool | Not a desktop-automation tool | No |
+| API server for other apps | No | Yes (OpenAI/Anthropic-compatible) | Yes (its own API) | Yes (its own + OpenAI-compatible) |
+| Packaged builds | Windows x64 portable EXE, **unsigned**; other platforms from source | Windows/macOS/Linux installers | Docker / pip | Windows/macOS/Linux |
+| Languages | English / 简体中文 / 日本語 UI | English-first | Many UI languages | English |
+
+Choose LM Studio if you want an all-in-one model browser and engine, Open WebUI if several people need browser access and shared knowledge bases, and the Ollama CLI if you only need the engine. LocalAgent fits if you already use Ollama and want a small, auditable, approval-first desktop client with local memory — accepting its limits: single user, Ollama-only, no API server, plaintext profile, unsigned Windows build, and desktop actions still in preview.
 
 ## Control and privacy
 

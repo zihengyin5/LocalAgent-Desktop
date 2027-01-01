@@ -214,6 +214,28 @@ def _model_key(name):
     return tag.removeprefix("library/") if tag.count("/") == 1 else tag
 
 
+_EMBEDDING_BASES = {
+    entry[0].split(":")[0].casefold()
+    for entry in MODEL_CATALOG if entry[3] == "embedding"
+} | {"all-minilm", "snowflake-arctic-embed", "paraphrase-multilingual"}
+
+
+def embedding_model(name):
+    """True for known embedding-only models (never chat-capable).
+
+    Catalog embedding tags are authoritative; the name heuristic covers
+    other Ollama embedding models (mxbai-embed-large, *-embed-*,
+    all-minilm) that used to be counted as chat models because only
+    nomic-embed-text was excluded.  Unknown custom names are settled by
+    the /api/show capabilities check in the UI prepare step.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return False
+    base = _model_key(name).split(":")[0].rsplit("/", 1)[-1]
+    return (base in _EMBEDDING_BASES or "embed" in base
+            or base.startswith("bge-") or "minilm" in base)
+
+
 def models():
     with local_request("GET", "/api/tags", timeout=5) as r:
         return local_model_names(r.json())
@@ -313,13 +335,37 @@ class StreamCancelled(Exception):
     pass
 
 
+def _response_parts(response):
+    """Yield body parts promptly without byte-by-byte reads.
+
+    Chunked HTTP delivers partial chunks promptly via iter_content.
+    For a non-chunked body, urllib3 read() blocks until the full
+    requested size arrives, which would delay the first token; the
+    old workaround (iter_content(1)) read a large reply one byte at
+    a time.  read1() returns whatever one raw read delivers, so use
+    it in bulk for real urllib3 responses and fall back to large
+    iter_content chunks for anything else.
+    """
+    headers = getattr(response, "headers", None) or {}
+    try:
+        chunked = headers.get("Transfer-Encoding", "").lower() == "chunked"
+    except AttributeError:
+        chunked = False
+    raw = getattr(response, "raw", None)
+    if not chunked and type(raw).__module__.startswith("urllib3"):
+        while True:
+            part = raw.read1(65536, decode_content=True)
+            if not part:
+                return
+            yield part
+    else:
+        yield from response.iter_content(chunk_size=65536)
+
+
 def records(response, stopped):
     """Bound incomplete NDJSON records before they can grow without limit."""
     pending = bytearray()
-    # Chunked HTTP delivers partial chunks promptly. Other servers may wait
-    # for the entire requested size, delaying the first token indefinitely.
-    chunked = response.headers.get("Transfer-Encoding", "").lower() == "chunked"
-    for part in response.iter_content(chunk_size=4096 if chunked else 1):
+    for part in _response_parts(response):
         if stopped.is_set():
             return
         for piece in part.splitlines(keepends=True):
@@ -358,6 +404,9 @@ def stream(endpoint, payload, cancel=None, deadline=600):
     payload = dict(payload)
     payload.pop("tools_unsupported", None)
     if endpoint == "/api/chat":
+        if embedding_model(payload.get("model")):
+            raise LocalModelError(
+                "Embedding models cannot chat. Choose an installed local chat model.")
         require_local_model(payload.get("model"))
     elif endpoint == "/api/pull":
         if cloud_model(payload["model"]):
@@ -377,6 +426,14 @@ def stream(endpoint, payload, cancel=None, deadline=600):
         if (endpoint != "/api/chat" or sent or "tools" not in payload
                 or "does not support tools" not in str(exc)):
             raise
+        # The retry resends the whole history: re-verify the model is
+        # still an installed local chat model, exactly like the first
+        # attempt.  It may have been deleted or replaced by a remote
+        # alias while the first request was in flight.
+        if embedding_model(payload.get("model")):
+            raise LocalModelError(
+                "Embedding models cannot chat. Choose an installed local chat model.")
+        require_local_model(payload.get("model"))
         original["tools_unsupported"] = True
         yield from _stream(endpoint, _without_tools(payload), cancel, deadline)
 
@@ -477,12 +534,57 @@ def pull_progress(event):
     return str(event.get("status", ""))[:160], percent
 
 
+def trim_messages(messages, budget=24000):
+    """Keep a long conversation inside a local model's context window.
+
+    Ollama silently truncates overflow, which can drop the system prompt
+    or the newest question. Drop oldest turns instead, always keeping the
+    system message, the latest user message and everything after it, and
+    never orphaning a tool result from its assistant tool_calls turn.
+    Budget is in characters (CJK tokenizes denser than English, so this
+    stays conservative for the default 4-8K context models).
+    """
+    total = sum(len(m.get("content", "")) for m in messages)
+    if total <= budget or len(messages) <= 2:
+        return messages
+    head = messages[:1] if messages[0].get("role") == "system" else []
+    rest = messages[len(head):]
+    users = [i for i, m in enumerate(rest) if m.get("role") == "user"]
+    if not users:
+        return messages
+    latest = users[-1]
+    tail = rest[latest:]
+    kept = []
+    used = sum(len(m.get("content", "")) for m in head + tail)
+    # Walk backwards in whole turns: a user message plus its replies.
+    i = latest
+    while i > 0:
+        j = i - 1
+        while j > 0 and rest[j].get("role") != "user":
+            j -= 1
+        turn = rest[j:i]
+        size = sum(len(m.get("content", "")) for m in turn)
+        if used + size > budget:
+            break
+        kept = turn + kept
+        used += size
+        i = j
+    if len(kept) == latest:
+        return messages
+    note = dict(role="system",
+                content="[Earlier messages in this conversation were omitted "
+                        "to fit the model's context window.]")
+    return head + [note] + kept + tail
+
+
 OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
     ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
     ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
 }
 
 
@@ -495,12 +597,16 @@ def calculate(s):
             return n.value
         if isinstance(n, ast.BinOp) and type(n.op) in OPS:
             return OPS[type(n.op)](ev(n.left), ev(n.right))
-        if isinstance(n, ast.UnaryOp) and type(n.op) is ast.USub:
-            return -ev(n.operand)
+        if isinstance(n, ast.UnaryOp) and type(n.op) in OPS:
+            return OPS[type(n.op)](ev(n.operand))
         raise ValueError("Only arithmetic is supported")
 
     result = ev(ast.parse(s, mode="eval").body)
-    if not math.isfinite(result):
+    try:
+        finite = math.isfinite(result)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise ValueError("Overflow")
     return result
 

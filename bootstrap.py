@@ -99,12 +99,19 @@ def is_online(timeout=2.5):
 
 
 def installed_models():
-    # A failed probe is not consent to download a multi-GB model.
-    return [n for n in core.models() if n.split(":")[0] != "nomic-embed-text"]
+    """Installed *chat* models; embedding models cannot answer chats.
+
+    A failed probe is not consent to download a multi-GB model.
+    """
+    return [n for n in core.models() if not core.embedding_model(n)]
 
 
 def needs_setup(models_out=None):
-    """Return '' when ready, else 'install', 'start' or 'model'."""
+    """Return '' when ready, else 'install', 'start' or 'model'.
+
+    models_out receives the installed chat models; readiness
+    requires at least one (embedding-only installs still need setup).
+    """
     if is_online():
         models = installed_models()
         if models_out is not None:

@@ -28,9 +28,34 @@ Tests use an ephemeral loopback port. For the optional real chat test, start Oll
 - Describe the change, test environment and remaining limitations. Redact screenshots and logs. Check Git author metadata before pushing.
 - Keep the MIT license and submit a pull request for maintainer review. Leave merges and releases to the maintainer.
 
+## Coverage and dependency scanning
+
+CI runs both; you can reproduce them locally in the same virtual environment:
+
+```sh
+python -m pip install "coverage==7.18.1" "pip-audit==2.10.1"
+QT_QPA_PLATFORM=offscreen python -m coverage run -m unittest discover -s . -p 'test_*.py'
+python -m coverage report -m
+python -m pip_audit -r requirements.txt
+```
+
+Coverage is **report-only** until the first CI baseline is recorded in the
+changelog; after that, treat the baseline as a ratchet — new code should not
+lower total coverage, and a deliberate drop needs a note in the PR. Do not
+chase 100%: Windows-only and interactive paths are verified on a real PC, not
+by mocking them into coverage. `pip-audit` findings are fixed by reviewing and
+bumping the pin in `requirements.txt` (with the suite green), never by adding
+ignore flags without a linked advisory and a maintainer decision. Dependabot
+PRs follow the same rule and must keep GitHub Actions pinned by commit SHA.
+
+Note on workflow files: the GitHub App used to push this repository lacks
+workflow permission, so changes under `.github/workflows/` are local until
+pushed through a route that has it. Say so in the PR description instead of
+assuming CI ran the new definition.
+
 ## Local quality checks
 
-Use `QT_QPA_PLATFORM=offscreen` for headless Qt. Run `python shot.py` and `python shot2.py` to regenerate the synthetic captures. Both scripts use a temporary profile with service startup disabled. Do not substitute personal screenshots. Run `python benchmark.py` for synthetic medians. Compare runs on the same machine, interpreter, Qt backend, scaling and power settings. Keep timing assertions out of unit tests.
+Use `QT_QPA_PLATFORM=offscreen` for headless Qt. Run `python shot.py` and `python shot2.py` to regenerate the synthetic captures. Both scripts use a temporary profile with service startup disabled. Do not substitute personal screenshots. Run `python benchmark.py` for synthetic medians (`--repeats N`, `--json` for machine-readable min/median/p95/max plus environment metadata). Compare runs on the same machine, interpreter, Qt backend, scaling and power settings, and paste the JSON into the PR when claiming a performance change. Keep timing assertions out of unit tests.
 
 Review upgrades to the pinned Python packages and their dependencies together. Run `python -m pip check`, the suite and both source and packaged smoke tests before adopting them. Match action commit IDs to upstream release tags and review changes before updating. CI has read-only repository access and no publishing job.
 

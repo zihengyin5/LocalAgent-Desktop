@@ -243,6 +243,37 @@ class McpTests(unittest.TestCase):
                 self.assertRaises(mcp.McpError):
             client._request("test", {})
 
+    def test_lolbins_blocked(self):
+        for command in ("rundll32", "regsvr32.exe", "msiexec", "wmic",
+                        "certutil", "schtasks", "installutil"):
+            with self.subTest(command=command), self.assertRaises(mcp.McpError):
+                mcp.validate_server("server", {"command": command,
+                                               "args": ["x"]})
+
+    def test_launch_warnings_for_runners_remote_and_preload(self):
+        self.assertTrue(any("download" in w for w in
+                            mcp._launch_warnings("/usr/bin/npx", ["-y", "pkg"])))
+        self.assertTrue(any("remote URL" in w for w in mcp._launch_warnings(
+            "/usr/bin/deno", ["run", "https://example.com/server.ts"])))
+        self.assertTrue(any("Preload" in w for w in mcp._launch_warnings(
+            "/usr/bin/node", ["-r", "evil.js", "server.js"])))
+        self.assertTrue(any("module" in w for w in mcp._launch_warnings(
+            sys.executable, ["-m", "server"])))
+        self.assertEqual(mcp._launch_warnings(
+            sys.executable, [str(self.server)]), [])
+
+    def test_review_readable_unicode_and_bidi_escaped(self):
+        folder = pathlib.Path(self.dir.name) / "服务器 目录"
+        folder.mkdir()
+        script = folder / "server.py"
+        script.write_text(SERVER)
+        cfg = {"command": sys.executable,
+               "args": [str(script), "arg\u202eevil"]}
+        review = mcp.McpClient("fake", cfg).review()
+        self.assertIn("服务器 目录", review)  # not \uXXXX soup
+        self.assertNotIn("\u202e", review)
+        self.assertIn("\\u202e", review)
+
     def test_format_result(self):
         self.assertEqual(mcp.format_result(
             {"content": [{"type": "text", "text": "a"},

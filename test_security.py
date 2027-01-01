@@ -2,7 +2,7 @@
 import gzip, json, tempfile, threading, unittest, zlib
 from pathlib import Path
 from unittest.mock import Mock, patch
-import core, desktop, storage, tools, web
+import core, desktop, privacy, storage, tools, web
 
 
 class LocalModels(unittest.TestCase):
@@ -197,6 +197,64 @@ class StorageHardening(unittest.TestCase):
             f = storage.JsonFile(p, {}, lambda x: isinstance(x, dict))
             f.commit({"a": "记忆"})
             self.assertEqual(json.loads(p.read_text("utf8")), {"a": "记忆"})
+
+    def test_write_through_symlinked_parent_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            real = root / "real"
+            real.mkdir()
+            try:
+                (root / "alias").symlink_to(real, target_is_directory=True)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(str(exc))
+            with self.assertRaises(ValueError):
+                storage.write_json(root / "alias" / "mcp.json", {"secret": 1})
+            self.assertEqual(list(real.iterdir()), [])
+
+    def test_commit_snapshots_against_caller_mutation(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.json"
+            f = storage.JsonFile(p, {}, lambda x: isinstance(x, dict))
+            data = {"items": ["original"]}
+            f.commit(data)
+            data["items"][0] = "changed"
+            self.assertEqual(f.data, {"items": ["original"]})
+
+
+class PrivacyHardening(unittest.TestCase):
+    def test_new_secret_shapes(self):
+        for text in ("AIza" + "A" * 35,
+                     "glpat-" + "a" * 20,
+                     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+                     "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+                     "Authorization: Basic dXNlcjpwYXNz",
+                     "密钥是 hunter2", "令牌: abc123"):
+            self.assertTrue(privacy.sensitive(text), text)
+
+    def test_encoding_and_lookalike_bypasses(self):
+        self.assertTrue(privacy.sensitive("password%253Dhunter2"))
+        self.assertTrue(privacy.sensitive("ｐａｓｓｗｏｒｄ hunter2"))
+        self.assertTrue(privacy.sensitive("pass\u200bword hunter2"))
+        self.assertFalse(privacy.sensitive("token economy trends"))
+
+    def test_visible_escapes_bidi(self):
+        out = privacy.visible("safe\u202eevil\u200b\nnext")
+        self.assertNotIn("\u202e", out)
+        self.assertIn("\\u202e", out)
+        self.assertIn("\n", out)
+
+    def test_history_call_redacts_secret_field_names(self):
+        call = tools.history_call("mcp__x__y", {"auth": "hunter2",
+                                                "nested": {"apiKey": "k"}})
+        self.assertEqual(call["function"]["arguments"], {"redacted": True})
+        call = tools.history_call("mcp__x__y", {"author": "someone",
+                                                "keyboard": "us"})
+        self.assertEqual(call["function"]["arguments"]["author"], "someone")
+
+    def test_chat_messages_without_user_turn(self):
+        messages = tools.chat_messages(
+            [dict(role="assistant", content="hi")], "Trusted", "ctx")
+        self.assertEqual(messages[-1]["content"], "hi")
 
 class ToolHardening(unittest.TestCase):
     def test_approval_uses_snapshot_of_nested_arguments(self):

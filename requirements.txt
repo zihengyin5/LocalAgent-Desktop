@@ -1,10 +1,19 @@
+# LocalAgent Desktop runtime dependencies, pinned exactly for Python 3.12.
+# Direct dependencies first, then the transitive set resolved together.
+# Update deliberately: bump, run `python -m pip check`, the full test suite
+# and `python -m pip_audit -r requirements.txt`, and note the change in
+# CHANGELOG.md. Dependabot proposes weekly bumps; merging is a human call.
+# Hash pinning (--require-hashes) is not used yet; see SECURITY.md.
+# Dev/CI tools (coverage, pip-audit, PyInstaller) are pinned in
+# .github/workflows/desktop.yml and CONTRIBUTING.md, not here, so end users
+# installing from source do not pull them.
 PySide6-Essentials==6.12.1
 requests==2.34.2
 psutil==7.2.2
 markdown-it-py==4.4.0
 Pygments==2.21.1
 
-# Runtime dependencies resolved together for Python 3.12.
+# Transitive dependencies, pinned to the resolved set.
 shiboken6==6.12.1
 charset-normalizer==3.5.3
 idna==3.22

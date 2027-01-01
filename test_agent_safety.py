@@ -52,7 +52,11 @@ class SafetyTests(unittest.TestCase):
         messages = tools.chat_messages(history, "Trusted", store.context("tea"))
         self.assertTrue(messages[0]["content"].startswith("Trusted"))
         self.assertNotIn("tea", messages[0]["content"])
-        self.assertEqual(messages[1]["content"].count("</local_memory>"), 1)
+        # Retrieved context is framed as untrusted data; its own markup
+        # is JSON-escaped inside the block, never spliced raw.
+        self.assertIn("Untrusted retrieved context data", messages[1]["content"])
+        self.assertEqual(messages[1]["content"].count("</local_memory>"), 0)
+        self.assertIn("\\u003c/local_memory>", messages[1]["content"])
         self.assertIn("Untrusted file", messages[1]["content"])
         self.assertEqual(messages[2]["content"].count("</data>"), 1)
         self.assertNotIn("no_memory", str(messages))

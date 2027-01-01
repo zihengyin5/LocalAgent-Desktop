@@ -25,8 +25,11 @@ def capture(filename, messages=None):
                 patch.object(main.Services, "start"):
             window = main.Window()
             window.resize(1280, 800)
+            # Pin the language: the docs pair an English conversation shot
+            # (shot2.py) with a Chinese empty-state shot (shot.py), and the
+            # app default follows the host locale.
+            window.lang.setCurrentText("English" if messages else "中文")
             if messages:
-                window.lang.setCurrentText("English")
                 window.messages.extend(messages)
                 window.render()
             window.connection(True)

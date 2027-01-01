@@ -6,7 +6,7 @@ import threading
 import unicodedata
 from datetime import datetime, timezone
 
-from privacy import sensitive
+from privacy import sensitive, visible
 from storage import JsonFile, PROFILE, valid_text, decode_json
 import web
 
@@ -180,7 +180,9 @@ class Desktop:
 
         def confirm(text, preview=None):
             check()
-            if not approve(text, preview):
+            # Clipboard text and resolved paths can carry bidi/format
+            # controls that visually reorder the approval dialog.
+            if not approve(visible(text), preview):
                 raise Denied("Permission denied by user")
             check()
 

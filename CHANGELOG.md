@@ -1,6 +1,72 @@
 # Changelog
 
-## 0.5.0 · unreleased
+## 0.6.0 · development complete, awaiting release (unreleased)
+
+Not published yet. `version.py` now reads `0.6.0`; the latest public release
+is still v0.5.1. Entries below cover the documentation/CI/performance work
+landed in this tree; feature entries from parallel work belong here too and
+must be added before release rather than reconstructed afterwards.
+
+### Documentation
+
+- All three READMEs now state the same version status (0.6.0 development
+  complete, awaiting release, unpublished; latest public release v0.5.1), a two-route install tutorial (portable EXE with checksum and
+  SmartScreen guidance, or from source on Windows/Linux), a troubleshooting
+  table, and an objective comparison with LM Studio, Open WebUI and the
+  Ollama CLI checked against their own documentation on 2027-01-01.
+- Screenshot references verified: `docs-screenshot.png` (English, from
+  `shot2.py`) and `screenshot-main.png` (Chinese empty state, from `shot.py`)
+  are offscreen captures with synthetic data, now labelled as such; the
+  Chinese README previously pointed at the English image.
+- Added [docs/signing.md](docs/signing.md): an evaluation of Windows code
+  signing routes. The build remains unsigned; nothing there claims otherwise.
+- Architecture doc gained a component diagram, storage-file inventory and
+  threading/trust-boundary summary.
+
+### CI and supply chain
+
+- CI now also runs `pip-audit` against the pinned `requirements.txt` and a
+  coverage job (report-only for the first baseline; see CONTRIBUTING for the
+  ratchet policy). Dependabot watches pip and GitHub Actions weekly.
+- Issue and pull-request templates added under `.github/`.
+- Note: workflow files are edited locally only in this tree. The GitHub App
+  used for pushing lacks workflow permission, so `.github/workflows/` changes
+  need a push route with that permission before they take effect upstream.
+
+### Performance tooling
+
+- `benchmark.py` gained `--repeats`, `--json` output and min/median/p95/max
+  reporting plus environment metadata, so runs are comparable across machines.
+  It remains synthetic and offscreen; it does not measure model inference.
+
+### Fixes
+
+- Sidebar footer update button now uses a short label (`Updates · v0.6.0` /
+  `更新 · v0.6.0`) with the full "Check for updates" wording in its tooltip
+  and accessible name, and a wider share of the footer row, so the version
+  is no longer clipped in any of the three UI languages.
+- `shot.py` pins the UI language (Chinese empty state) instead of following
+  the host locale, matching the screenshot provenance stated in the READMEs.
+  Both documentation screenshots were regenerated offscreen at 1280×800
+  with synthetic data and visually checked.
+
+### Local verification (2027-01-01)
+
+Python 3.12.3 on Linux (x86_64), PySide6 6.12.1, Qt offscreen.
+`python -m unittest discover` ran 319 tests: 318 passed, 1 skipped
+(live Ollama). `python benchmark.py --repeats 3 --json` (app_version
+0.6.0, synthetic, 1120×760) medians: append after 400 messages 3.015 ms;
+500-token burst and redraw 4.332 ms; warm lexical recall over 500
+memories 5.900 ms; warm synthetic 500×768 vectors 11.880 ms; construct
+and load populated cache 223.581 ms. These exclude model inference,
+network latency and Windows composition and are not Windows or
+real-device evidence. Windows acceptance remains open.
+
+## 0.5.0 · released
+
+Released as the Windows x64 portable build (`LocalAgent.exe` +
+`SHA256SUMS.txt`, unsigned). The notes below were written during its
+development and are kept as the record of that work.
 
 ### Desktop and chat
 

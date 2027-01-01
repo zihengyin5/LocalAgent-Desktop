@@ -77,6 +77,24 @@ class Validate(unittest.TestCase):
         self.assertEqual(results[0]["url"], "https://example.com/x")
         self.assertEqual(results[0]["snippet"], "Snip")
 
+    def test_stacked_encoding_bomb_capped(self):
+        import gzip, zlib
+        body = gzip.compress(zlib.compress(b"A" * 50_000_000))
+        out = web._decode(body, {"content-encoding": "deflate, gzip",
+                                 "content-type": "text/plain"})
+        self.assertLessEqual(len(out), web.MAX_BYTES * 4)
+        with self.assertRaises(web.WebError):
+            web._decode(b"x", {"content-encoding": "br",
+                               "content-type": "text/plain"})
+
+    def test_fetched_text_bidi_controls_escaped(self):
+        body = "<html><body><p>safe\u202eevil</p></body></html>".encode()
+        def connector(ip, host, port, path):
+            return 200, {"content-type": "text/html; charset=utf-8"}, body
+        _, _, text = web.fetch("https://example.com/", resolver_public, connector)
+        self.assertNotIn("\u202e", text)
+        self.assertIn("\\u202e", text)
+
     def test_search_flow(self):
         def connector(ip, host, port, path):
             self.assertIn("q=hello", path)

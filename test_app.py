@@ -111,6 +111,10 @@ class Tests(unittest.TestCase):
         panel.toggle.click()
         self.assertFalse(w.memory.enabled)
         panel.query.setText("first")
+        deadline = time.time() + 2
+        while panel.entries.count() != 1 and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
         self.assertEqual(panel.entries.count(), 1)
         panel.editor.setPlainText("edited")
         panel.save.click()
@@ -484,7 +488,7 @@ class Tests(unittest.TestCase):
             self.wait_idle(w)
         self.assertEqual(w.messages[0]["content"], "question")
         self.assertIn("partial", w.messages[1]["content"])
-        self.assertIn("中断", w.messages[1]["content"])
+        self.assertIn(w.extra[15], w.messages[1]["content"])
 
     def test_partial_answer_matching_a_previous_turn_is_preserved(self):
         w = main.Window()

@@ -26,6 +26,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/api/show":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"capabilities":["completion","tools"]}')
+            return
         if self.server.mode == "redirect":
             self.send_response(307)
             self.send_header("Location", "/blocked")

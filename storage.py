@@ -1,12 +1,24 @@
-"""Shared, standard-library-only JSON persistence for the local profile."""
+"""Shared, standard-library-only JSON persistence for the local profile.
+
+Profile files (chat history, memory, MCP config which may hold API
+tokens) are plaintext JSON under the user's profile directory.  They
+rely on OS account isolation plus owner-only permissions where the OS
+supports them; there is no encryption at rest.
+"""
+import copy
 import json
 import math
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 
 MAX_JSON = 32 * 1024 * 1024
+
+
+class JsonTooLarge(ValueError):
+    """History/profile JSON exceeds MAX_JSON (distinct from disk errors)."""
 PROFILE = Path.home() / ".localagent-desktop"
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -63,7 +75,7 @@ def read_json(path):
         raise ValueError("Parent traversal in profile path")
     info = regular_file_info(path)
     if info.st_size > MAX_JSON:
-        raise ValueError("File too large")
+        raise JsonTooLarge("File too large")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if os.name == "posix":
         flags |= os.O_NOFOLLOW | os.O_NONBLOCK
@@ -89,9 +101,28 @@ class _LimitedWriter:
     def write(self, text):
         data = text.encode("utf8")
         if len(data) > self.remaining:
-            raise ValueError(f"File too large (limit {self.limit:,} bytes)")
+            raise JsonTooLarge(f"File too large (limit {self.limit:,} bytes)")
         self.remaining -= len(data)
         self.handle.write(data)
+
+
+def _check_parent_chain(path):
+    """Existing ancestors must not be links/junctions (read_json parity).
+
+    Without this, a planted symlink as the profile directory would
+    silently redirect every write (chat history, MCP secrets) elsewhere
+    while reads of the same path fail closed.
+    """
+    for component in reversed(Path(path).absolute().parents):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & REPARSE_POINT):
+            raise ValueError("Links and reparse points are not allowed")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Profile parent is not a directory")
 
 
 def write_json(path, data, limit=None):
@@ -101,12 +132,14 @@ def write_json(path, data, limit=None):
         raise ValueError("Parent traversal in profile path")
     if limit is None:
         limit = MAX_JSON
+    _check_parent_chain(path)
     try:
         if regular_file_info(path).st_nlink != 1:
             raise ValueError("Linked profile file")
     except FileNotFoundError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _check_parent_chain(path)
     handle = tempfile.NamedTemporaryFile(
         dir=path.parent, mode="wb", delete=False
     )
@@ -117,7 +150,16 @@ def write_json(path, data, limit=None):
                       allow_nan=False, separators=(",", ":"))
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name == "posix":
+            os.chmod(tmp, 0o600)
         tmp.replace(path)
+        if os.name == "posix":
+            # Make the rename itself durable across a crash/power loss.
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -138,6 +180,7 @@ class JsonFile:
     def __init__(self, path, default, validate):
         self.path = Path(path)
         self.validate = validate
+        self._lock = threading.Lock()
         self.data = default
         self.error = ""
         try:
@@ -151,9 +194,14 @@ class JsonFile:
             self.error = f"{self.path.name}: {exc}"
 
     def commit(self, data):
-        if self.error:
-            raise ValueError(self.error)
-        if not self.validate(data):
-            raise ValueError("Invalid data")
-        write_json(self.path, data, MAX_JSON)
-        self.data = data
+        # Serialise writers (e.g. vector cache from a worker thread vs a
+        # prune on the UI thread) so files never interleave.
+        with self._lock:
+            if self.error:
+                raise ValueError(self.error)
+            if not self.validate(data):
+                raise ValueError("Invalid data")
+            write_json(self.path, data, MAX_JSON)
+            # Snapshot: later caller mutation must not silently diverge the
+            # in-memory state from what is on disk.
+            self.data = copy.deepcopy(data)

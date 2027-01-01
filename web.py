@@ -17,7 +17,7 @@ import ssl
 import threading
 import time
 import zlib
-from privacy import sensitive
+from privacy import sensitive, visible
 from version import __version__
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote_plus, quote, unquote_plus, urljoin, urlsplit
@@ -102,6 +102,8 @@ def resolve_public(host, port=443, resolver=socket.getaddrinfo):
         ip = info[4][0]
         if ip not in ips:
             ips.append(ip)
+        if len(ips) >= 16:  # only the first few are ever dialled
+            break
     if not ips or not all(_public_ip(ip) for ip in ips):
         raise WebError("Host resolves to a non-public address")
     return ips
@@ -132,14 +134,22 @@ def _fetch_once(url, resolver, connector, cancel, deadline):
 
 
 def _pinned_get(ip, host, port, path, cancel, deadline):
-    raw = socket.create_connection((ip, port), timeout=TIMEOUT)
+    # Connect and TLS handshake share the caller's deadline; a fixed
+    # per-IP timeout would let four slow IPs overrun it several-fold
+    # and ignore cancellation until the handshake finished.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise WebError("Web request stopped")
+    raw = socket.create_connection((ip, port), timeout=min(TIMEOUT, remaining))
     try:
+        raw.settimeout(max(0.1, min(TIMEOUT, deadline - time.monotonic())))
         context = ssl.create_default_context()
         tls = context.wrap_socket(raw, server_hostname=host)
     except Exception:
         raw.close()
         raise
-    conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
+    conn = http.client.HTTPConnection(
+        host, port, timeout=max(0.1, min(TIMEOUT, deadline - time.monotonic())))
     conn.sock = tls
     finished = threading.Event()
 
@@ -177,13 +187,23 @@ def _decode(body, headers):
         body = body[:MAX_BYTES]
     encoding = headers.get("content-encoding", "").lower()
     # Cap decompression output while decoding: a small gzip body must not
-    # expand into an unbounded allocation (decompression bomb).
+    # expand into an unbounded allocation (decompression bomb).  Stacked
+    # encodings ("gzip, deflate") are undone in reverse order, each
+    # layer capped, so nesting cannot multiply the expansion.
     cap = MAX_BYTES * 4
     try:
-        if "gzip" in encoding:
-            body = zlib.decompressobj(31).decompress(body, cap + 1)
-        elif "deflate" in encoding:
-            body = zlib.decompressobj().decompress(body, cap + 1)
+        for token in reversed([t.strip() for t in encoding.split(",")]):
+            if token in ("gzip", "x-gzip"):
+                body = zlib.decompressobj(31).decompress(body, cap + 1)
+            elif token == "deflate":
+                body = zlib.decompressobj().decompress(body, cap + 1)
+            elif token in ("", "identity"):
+                continue
+            else:
+                raise WebError("Unsupported content encoding")
+            if len(body) > cap:
+                body = body[:cap]
+                break
     except (OSError, zlib.error):
         raise WebError("Could not decode response")
     body = body[:cap]
@@ -270,7 +290,9 @@ def fetch(url, resolver=socket.getaddrinfo, connector=None, cancel=None):
             title, text = html_to_text(text)
         else:
             title = ""
-        return current, title[:300], text[:MAX_TEXT]
+        # Strip bidi/format controls: fetched text is shown to the user
+        # and the model, and must not visually reorder itself.
+        return current, visible(title[:300]), visible(text[:MAX_TEXT])
     raise WebError("Too many redirects")
 
 
@@ -352,8 +374,8 @@ def parse_search(markup, limit=8):
     for href, title, snippet in parser.results:
         url = _clean_result_url(href)
         if url and title:
-            out.append({"title": title[:200], "url": url,
-                        "snippet": snippet[:400]})
+            out.append({"title": visible(title[:200]), "url": url,
+                        "snippet": visible(snippet[:400])})
         if len(out) >= limit:
             break
     return out

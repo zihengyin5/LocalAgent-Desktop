@@ -63,7 +63,8 @@ class TaskEngine:
         self.failures = 0
         self.successes = 0
         self._seen = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._paused_at = None
         self.pause_event = threading.Event()
         self.pause_event.set()  # set = running, clear = paused
         self._log("created", "")
@@ -86,33 +87,41 @@ class TaskEngine:
             return state
 
     def pause(self):
-        if self.state not in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
-            return False
-        self.pause_event.clear()
-        if self.state in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
+        with self._lock:
+            if self.state not in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
+                return False
+            self.pause_event.clear()
+            self._paused_at = self._clock()
             self.transition("PAUSED")
-        return True
+            return True
 
     def resume(self):
-        self.pause_event.set()
-        if self.state == "PAUSED":
-            self.transition("RUNNING")
-        return True
+        with self._lock:
+            if self._paused_at is not None:
+                # Paused time does not consume the task deadline:
+                # shift it by the paused duration on resume.
+                self._deadline += self._clock() - self._paused_at
+                self._paused_at = None
+            self.pause_event.set()
+            if self.state == "PAUSED":
+                self.transition("RUNNING")
+            return True
 
     def wait_if_paused(self, cancel=None, timeout=0.2):
         """Cooperative pause: block between steps until resumed/cancelled."""
         while not self.pause_event.wait(timeout):
             if cancel is not None and cancel.is_set():
                 return False
-            if self.expired():
-                return False
         return cancel is None or not cancel.is_set()
 
     def expired(self):
+        if self._paused_at is not None:
+            return False  # deadline is frozen while paused
         return self._clock() >= self._deadline
 
     def remaining(self):
-        return max(0.0, self._deadline - self._clock())
+        now = self._paused_at if self._paused_at is not None else self._clock()
+        return max(0.0, self._deadline - now)
 
     def admit(self, name, args):
         """Gate one tool call. Returns (allowed, reason, fingerprint)."""
@@ -120,6 +129,10 @@ class TaskEngine:
         with self._lock:
             if self.state in TERMINAL:
                 return False, "task finished", fp
+            if self.state != "RUNNING":
+                # QUEUED/PLANNING/WAITING_APPROVAL/PAUSED must not
+                # admit work: approval-wait or pause is not execution.
+                return False, "task not running", fp
             if self.expired():
                 self._log("deadline", name)
                 return False, "task deadline exceeded", fp
@@ -141,6 +154,8 @@ class TaskEngine:
         with self._lock:
             if self.state in TERMINAL:
                 return False, "task finished"
+            if self.state != "RUNNING":
+                return False, "task not running"
             if self.expired():
                 self._log("deadline", name)
                 return False, "task deadline exceeded"
@@ -158,19 +173,25 @@ class TaskEngine:
     def note_result(self, name, status):
         """Record a tool outcome; failures bar a COMPLETED finish."""
         with self._lock:
+            if self.state in TERMINAL:
+                return  # late results never rewrite a finished task
             if status == "ok":
                 self.successes += 1
             else:
                 self.failures += 1
             self._log("result_" + str(status)[:20], name)
 
-    def finish(self, ok=True, partial=False):
+    def finish(self, ok=True, partial=False, cancelled=False, interrupted=False):
         if ok and self.failures:
             # A denied/failed/timed-out tool is never COMPLETED, even
             # if the model later produced a final answer.
             partial = bool(self.successes)
             ok = bool(self.successes)
         target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
+        if interrupted:
+            target = "INTERRUPTED"
+        elif cancelled:
+            target = "PARTIAL" if partial and self.successes else "CANCELLED"
         if self.state in TERMINAL:
             return self.state
         if self.state in ("QUEUED", "PLANNING"):
@@ -181,11 +202,16 @@ class TaskEngine:
             self.transition("RUNNING")
         if self.expired() and target == "COMPLETED":
             target = "PARTIAL" if self.successes else "FAILED"
-        if self.state == "CANCELLING":
+        if self.state == "CANCELLING" and target not in ("PARTIAL", "CANCELLED", "FAILED"):
             target = "PARTIAL" if partial else "CANCELLED"
+        if target in ("CANCELLED", "PARTIAL") and cancelled and self.state not in ("CANCELLING",):
+            self.transition("CANCELLING")
+        if target == "INTERRUPTED" and self.state in ("QUEUED", "PLANNING"):
+            target = "FAILED"  # no INTERRUPTED edge from pre-run states
         return self.transition(target)
 
     def record(self):
         """Persistable summary: counts/states only, no arguments/results."""
-        return {"state": self.state, "calls": self.calls_made,
-                "events": list(self.events[-MAX_EVENTS:])}
+        with self._lock:
+            return {"state": self.state, "calls": self.calls_made,
+                    "events": list(self.events[-MAX_EVENTS:])}

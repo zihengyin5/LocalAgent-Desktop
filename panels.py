@@ -1397,7 +1397,12 @@ class CompareWorker(QThread):
             else:
                 results.append({"model": model, "status": "ok", "text": text,
                                 "elapsed": time.monotonic() - started})
-        self.done.emit(model_center.compare_rows(results))
+        try:
+            rows = model_center.compare_rows(results)
+        except Exception:
+            rows = [{"model": r["model"], "status": "error",
+                     "error": "result formatting failed"} for r in results]
+        self.done.emit(rows)
 
 
 class ComparePanel(Panel):

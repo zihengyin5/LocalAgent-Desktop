@@ -132,3 +132,39 @@ class WorkerFailurePresentationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TaskEngineRemediationTests(unittest.TestCase):
+    def test_admit_requires_running(self):
+        import task_engine
+        e = task_engine.TaskEngine()
+        self.assertFalse(e.admit("calculate", {"expression": "1"})[0])
+        e.transition("RUNNING")
+        e.pause()
+        self.assertFalse(e.admit("calculate", {"expression": "1"})[0])
+        e.resume()
+        self.assertTrue(e.admit("calculate", {"expression": "1"})[0])
+
+    def test_pause_freezes_deadline(self):
+        import task_engine
+        now = [0.0]
+        e = task_engine.TaskEngine(deadline_seconds=10, clock=lambda: now[0])
+        e.transition("RUNNING")
+        now[0] = 5.0
+        e.pause()
+        now[0] = 500.0
+        self.assertFalse(e.expired())
+        self.assertEqual(e.remaining(), 5.0)
+        e.resume()
+        now[0] = 504.0
+        self.assertFalse(e.expired())
+        now[0] = 506.0
+        self.assertTrue(e.expired())
+
+    def test_finish_cancelled_and_terminal_counts_frozen(self):
+        import task_engine
+        e = task_engine.TaskEngine()
+        e.transition("RUNNING")
+        self.assertEqual(e.finish(cancelled=True), "CANCELLED")
+        e.note_result("calculate", "ok")
+        self.assertEqual(e.successes, 0)

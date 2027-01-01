@@ -216,6 +216,11 @@ class ToolWorker(QThread):
                 self.engine.transition("RUNNING")
         except task_engine.TaskError:
             pass
+        if self.approved and self.engine.state == "PAUSED":
+            # Paused during the approval dialog: do not execute
+            # until resumed (or cancelled).
+            if not self.engine.wait_if_paused(self.cancel_event):
+                return False
         return self.approved and not self.cancel_event.is_set()
 
     def run(self):
@@ -408,6 +413,7 @@ class Window(QMainWindow):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("LocalAgent Desktop")
         screen = self.screen().availableGeometry()
+        self.setMinimumSize(800, 600)
         if QApplication.platformName() == "offscreen":
             self.resize(1180, 800)
         else:
@@ -1262,9 +1268,10 @@ class Window(QMainWindow):
                 self.services.probe()
                 self.refresh()
         elif error in ("declined", "cancelled"):
-            # Honour the prompt's promise not to ask again automatically;
-            # the setup-guide button can still retry on demand.
-            self.save_setup_marker(setup_done=False, setup_declined=True)
+            # Only an explicit "no" suppresses the automatic prompt;
+            # cancelling a download is not a decline.
+            self.save_setup_marker(setup_done=False,
+                                   setup_declined=error == "declined")
             if error == "cancelled":
                 self.setStatus(self.setup[9], "warning")
         else:
@@ -2168,7 +2175,8 @@ class Window(QMainWindow):
         self.states.append(core.conversation())
         self.drafts.append("")
         self.select(len(self.chats) - 1)
-        self.save()
+        if not self.save() and not self.readonly:
+            self.setStatus(self.t[16], "error")
         self.prompt.setFocus()
 
     def _history_chars(self, chats, states):
@@ -2477,14 +2485,13 @@ class Window(QMainWindow):
             if cancelled and engine.state not in task_engine.TERMINAL:
                 if engine.state == "PAUSED":
                     engine.resume()
-                engine.transition("CANCELLING")
-                engine.finish(partial=partial)
+                engine.finish(partial=partial, cancelled=True)
             else:
                 engine.finish(ok=ok, partial=partial)
         except task_engine.TaskError:
             engine.note("state", engine.state)
-            if engine.state not in task_engine.TERMINAL:
-                return
+            # Record whatever state we reached; never leak the
+            # engine/pause button by returning early.
         try:
             self.task_history.append(
                 engine.record(),

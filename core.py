@@ -528,9 +528,11 @@ def _stream(endpoint, payload, cancel=None, deadline=600):
             _readers.release()
 
     thread = threading.Thread(target=reader, daemon=True)
-    # Cancel can return before a stalled connection delivers its headers.
-    if not _readers.acquire(blocking=False):
-        raise RuntimeError("Previous Ollama requests are still closing. Retry shortly.")
+    # Cancel can return before a stalled connection delivers its
+    # headers; wait briefly for a closing reader instead of
+    # refusing immediately after repeated cancels.
+    if not _readers.acquire(timeout=2.0):
+        raise RuntimeError("Previous Ollama requests are still closing. Wait a few seconds and retry.")
     try:
         thread.start()
     except RuntimeError:

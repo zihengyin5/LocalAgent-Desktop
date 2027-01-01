@@ -500,23 +500,38 @@ class Window(QMainWindow):
         self.connectionLabel = QLabel()
         self.connectionLabel.setAlignment(Qt.AlignCenter)
         side.addWidget(self.connectionLabel)
+        # Pair the footer actions into two rows instead of four: the
+        # stacked buttons pushed the window minimum height to 662px, so
+        # an 800x600 window could not actually shrink to 600px tall.
         self.install = QPushButton()
         self.install.clicked.connect(self.guide)
-        side.addWidget(self.install)
         self.check = QPushButton()
         self.check.clicked.connect(self.services.probe)
-        side.addWidget(self.check)
+        setup_row = QHBoxLayout()
+        setup_row.setSpacing(6)
+        for button in (self.install, self.check):
+            button.setObjectName("compactBtn")
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            setup_row.addWidget(button, 1)
+        side.addLayout(setup_row)
         self.settingsButton = QPushButton()
         self.settingsButton.setObjectName("nav")
         self.settingsButton.setIcon(line_icon(
             "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M12 3v3 M12 18v3 M3 12h3 M18 12h3 "
             "M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M18.4 5.6l-2.1 2.1 M7.7 16.3l-2.1 2.1"))
         self.settingsButton.clicked.connect(lambda: self.panel(SettingsPanel))
-        side.addWidget(self.settingsButton)
         self.updateButton = QPushButton()
         self.updateButton.setObjectName("compactBtn")
         self.updateButton.clicked.connect(lambda: self.check_updates(manual=True))
-        side.addWidget(self.updateButton)
+        footer_row = QHBoxLayout()
+        footer_row.setSpacing(6)
+        for button in (self.settingsButton, self.updateButton):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        footer_row.addWidget(self.settingsButton)
+        footer_row.addWidget(self.updateButton, 1)
+        side.addLayout(footer_row)
         self.stats = core.hardware(False)
         self.suggest = core.recommend(self.stats)
         self.hasLocalModels = None
@@ -1327,10 +1342,17 @@ class Window(QMainWindow):
         self.extra = EXTRA[l].split("|")
         self.setup = SETUP[l].split("|")
         self.install.setText(self.extra[3])
+        self.install.setToolTip(self.extra[3])
+        self.install.setAccessibleName(self.extra[3])
         self.check.setText(self.extra[4])
+        self.check.setToolTip(self.extra[4])
+        self.check.setAccessibleName(self.extra[4])
         if self.update_worker is None:
             self.updateButton.setText(
                 self.words["update_check"] + "  ·  v" + __version__)
+        self.updateButton.setToolTip(self.updateButton.text())
+        self.updateButton.setAccessibleName(self.updateButton.text())
+        self.settingsButton.setAccessibleName(self.words["settings"])
         self.cancel.setText(self.extra[5])
         self.stop.setText(self.extra[13])
         self.stop.setShortcut("Escape")

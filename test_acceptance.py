@@ -161,7 +161,7 @@ class InterfaceTests(unittest.TestCase):
         for language in ("中文", "English", "日本語"):
             window.lang.setCurrentText(language)
             self.app.processEvents()
-            self.assertGreaterEqual(window.height(), 600)
+            self.assertEqual(window.height(), 600)
             self.assertTrue(window.sidebar.isVisible())
             self.assertTrue(all(b.accessibleName() for b in window.buttons))
             self.assertFalse(window.pulse.isActive())

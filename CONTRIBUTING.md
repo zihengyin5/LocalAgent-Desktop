@@ -40,10 +40,15 @@ python -m pip_audit -r requirements.txt
 ```
 
 The coverage job enforces the `fail_under` gate in `.coveragerc` (currently
-80) as a ratchet: raise it as coverage improves, never lower it to make a run
+85) as a ratchet: raise it as coverage improves, never lower it to make a run
 pass, and note any deliberate drop in the PR with the recorded baseline. Do not
 chase 100%: Windows-only and interactive paths are verified on a real PC, not
-by mocking them into coverage. `pip-audit` findings are fixed by reviewing and
+by mocking them into coverage. The one carve-out is guard/decision logic
+(path-traversal, protected-app and clipboard-size checks in `win_desktop.py`,
+backdrop clearing in `glass.py`): those are unit-tested with the OS boundary
+faked because a real PC cannot systematically exercise the rejection paths,
+and they do not substitute for real-PC verification of the Win32 behavior
+itself. The 85 gate holds even with `win_desktop.py` counted as uncovered. `pip-audit` findings are fixed by reviewing and
 bumping the pin in `requirements.txt` (with the suite green), never by adding
 ignore flags without a linked advisory and a maintainer decision. Dependabot
 PRs follow the same rule and must keep GitHub Actions pinned by commit SHA.

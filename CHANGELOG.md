@@ -7,6 +7,13 @@ v1.0 is being developed in this tree and is **not released**; no
 until final acceptance, and the latest public release is still
 v0.5.1. Landed so far, all unreleased:
 
+- Final polish: approval dialogs auto-reject at the task deadline and a
+  stale dialog answer can no longer approve or wake a later tool call;
+  coverage ratchet raised to 85 (87.3% measured, 578 tests) with
+  guard-logic, panel-action, onboarding-state, model-client, pinned-web
+  and bootstrap edge tests, plus soak regressions for the task-history
+  cap and stream reader-slot recovery after cancellation.
+
 - Architecture/accessibility remediation: background workers extracted
   to `workers.py`; UI strings moved to named keys in `i18n.py` (no more
   pipe-joined positional tables); main-window controls carry accessible

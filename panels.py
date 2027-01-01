@@ -974,8 +974,13 @@ class McpPanel(Panel):
             super().reject()
 
 
-def approval_dialog(window, text, preview=None, title=None):
-    """Scrollable plain text preserves the complete target. Escape always rejects."""
+def approval_dialog(window, text, preview=None, title=None, timeout_ms=None):
+    """Scrollable plain text preserves the complete target. Escape always rejects.
+
+    With timeout_ms the dialog auto-rejects at the task deadline so
+    an abandoned approval cannot linger (and later approve a
+    different call) after the worker has already moved on.
+    """
     box = QDialog(window)
     box.setWindowTitle(title or window.words["approve_tool"])
     box.setMinimumSize(480, 300)
@@ -1006,9 +1011,17 @@ def approval_dialog(window, text, preview=None, title=None):
     buttons.addWidget(yes)
     layout.addLayout(buttons)
     box.resize(700, 620 if preview else 380)
+    timer = None
+    if timeout_ms is not None:
+        timer = QTimer(box)
+        timer.setSingleShot(True)
+        timer.timeout.connect(box.reject)
+        timer.start(max(0, int(timeout_ms)))
     try:
         return box.exec() == QDialog.Accepted
     finally:
+        if timer is not None:
+            timer.stop()
         box.deleteLater()
 
 

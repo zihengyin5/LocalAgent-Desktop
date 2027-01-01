@@ -209,3 +209,80 @@ class ProfileSoak(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage.write_json(link, {})
         self.assertEqual(target.read_bytes(), b'{"private":true}')
+
+
+class TaskHistorySoak(unittest.TestCase):
+    def test_history_cap_holds_under_churn_and_reloads(self):
+        import task_history
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        history = task_history.TaskHistory(temp.name)
+        for i in range(250):
+            history.append(
+                {"state": "COMPLETED", "calls": 1,
+                 "events": [{"t": 0.1, "kind": "call",
+                             "detail": "calculate"}],
+                 "counts": {"admitted": 1, "ok": 1, "failed": 0,
+                            "denied": 0}},
+                started=1000.0 + i, ended=1001.0 + i)
+            self.assertLessEqual(len(history.records),
+                                 task_history.MAX_RECORDS)
+        records = history.records
+        self.assertEqual(len(records), task_history.MAX_RECORDS)
+        # Newest first; the oldest 150 were evicted, never duplicated.
+        self.assertEqual(records[0]["started"], 1249.0)
+        self.assertEqual(records[-1]["started"], 1150.0)
+        self.assertLess(history.file.path.stat().st_size, 65536)
+        reloaded = task_history.TaskHistory(temp.name)
+        self.assertFalse(reloaded.error)
+        self.assertEqual(reloaded.records, records)
+        history.clear()
+        self.assertEqual(task_history.TaskHistory(temp.name).records, [])
+
+
+class StreamSlotRecoverySoak(unittest.TestCase):
+    def test_cancelled_streams_return_reader_slots_every_time(self):
+        # More cancel cycles than there are reader slots: a leaked
+        # slot per cancel would exhaust the semaphore and the next
+        # stream would refuse to start.
+        import threading
+        import time
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+
+        import core
+        for cycle in range(10):
+            release = threading.Event()
+            response = Mock()
+            response.headers = {}
+
+            def parts(release=release):
+                yield b'{"done":false}\n'
+                release.wait(5)
+                yield b'{"done":true}\n'
+            response.iter_content.side_effect = (
+                lambda chunk_size=65536: parts())
+
+            @contextmanager
+            def fake_request(*args, **kwargs):
+                yield response
+            cancel = threading.Event()
+            with patch.object(core, "local_request", fake_request):
+                stream = core._stream("/api/chat", {}, cancel=cancel)
+                self.assertFalse(next(stream)["done"])
+                cancel.set()
+                with self.assertRaises(core.StreamCancelled):
+                    next(stream)
+                release.set()
+                # The reader thread releases its slot asynchronously;
+                # all four slots must come back, every cycle.
+                deadline = time.monotonic() + 5
+                acquired = 0
+                while acquired < 4 and time.monotonic() < deadline:
+                    if core._readers.acquire(timeout=0.1):
+                        acquired += 1
+                try:
+                    self.assertEqual(acquired, 4, f"cycle {cycle}")
+                finally:
+                    for _ in range(acquired):
+                        core._readers.release()

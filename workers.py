@@ -151,6 +151,11 @@ class ToolWorker(QThread):
         self.approved = False
         self.results = []
         self.error = ""
+        # Sequence of the approval currently awaiting a decision.
+        # A dialog left open past the deadline is stale: its late
+        # answer must never leak into the next ask().
+        self._ask_seq = 0
+        self._pending_seq = None
 
     def cancel(self):
         self.cancel_event.set()
@@ -165,10 +170,13 @@ class ToolWorker(QThread):
             self.engine.transition("WAITING_APPROVAL")
         except task_engine.TaskError:
             pass
+        self._ask_seq += 1
+        self._pending_seq = self._ask_seq
         self.needs.emit(text, preview)
         # Approval waiting counts against the task deadline: an
         # approval that arrives after it must not execute the tool.
         self.decision.wait(timeout=max(0.0, self.engine.remaining()))
+        self._pending_seq = None  # consumed; late dialog answers are stale
         if self.engine.expired():
             self.approved = False
         try:

@@ -2151,7 +2151,7 @@ class Window(QMainWindow):
                 return
             self.request(True)
 
-    def confirm(self, text, title=None):
+    def confirm(self, text, title=None, timeout_ms=None):
         box = QMessageBox(self)
         # Without a title Qt falls back to the executable name
         # ("python" from source) and the box shrinks to its text.
@@ -2162,10 +2162,20 @@ class Window(QMainWindow):
         yes = box.addButton(self.t["confirm"], QMessageBox.AcceptRole)
         no = box.addButton(self.t["cancel"], QMessageBox.RejectRole)
         box.setDefaultButton(no)
+        timer = None
+        if timeout_ms is not None:
+            # Approval dialogs auto-reject at the task deadline; an
+            # abandoned box must not answer a later approval.
+            timer = QTimer(box)
+            timer.setSingleShot(True)
+            timer.timeout.connect(box.reject)
+            timer.start(max(0, int(timeout_ms)))
         try:
             box.exec()
             return box.clickedButton() == yes
         finally:
+            if timer is not None:
+                timer.stop()
             box.deleteLater()
 
     def clear(self):
@@ -2622,6 +2632,13 @@ class Window(QMainWindow):
         worker = self.tool_worker
         if worker is None or worker.cancel_event.is_set() or self.sender() != worker:
             return
+        # Bind this dialog to the exact ask() that requested it.  If
+        # the deadline passed while it was open, the worker consumed
+        # the sequence and moved on; a late click must not approve
+        # (or wake) a later, different tool call.
+        seq = worker._pending_seq
+        if seq is None:
+            return
         try:
             tracker = self._visible_agent_plan()
             plan = ""
@@ -2630,15 +2647,21 @@ class Window(QMainWindow):
                 plan = f"  ·  {self.words['plan']} {done}/{total} · {title}"
             self.setStatus(f"{self.words['approve_tool']}  ·  {self.tool_rounds + 1}/4{plan}", "busy")
             prompt = self.words["approve_tool"] + "\n" + text
+            timeout_ms = max(0, int(worker.engine.remaining() * 1000))
             if preview or len(prompt) > 480:
-                worker.approved = approval_dialog(self, prompt, preview)
+                result = approval_dialog(self, prompt, preview,
+                                         timeout_ms=timeout_ms)
             else:
-                worker.approved = self.confirm(
-                    prompt, title=self.words["approve_tool"])
+                result = self.confirm(
+                    prompt, title=self.words["approve_tool"],
+                    timeout_ms=timeout_ms)
+            if worker._pending_seq == seq:
+                worker.approved = result
         finally:
-            if not worker.cancel_event.is_set():
-                self.setStatus(f"{self.t["role_tool"]}  ·  {self.tool_rounds + 1}/4  ·  {self.t["working"]}", "busy")
-            worker.decision.set()
+            if worker._pending_seq == seq:
+                if not worker.cancel_event.is_set():
+                    self.setStatus(f"{self.t["role_tool"]}  ·  {self.tool_rounds + 1}/4  ·  {self.t["working"]}", "busy")
+                worker.decision.set()
 
     def _tool_progress(self, name, phase):
         """Live plan progress from real execution boundaries."""

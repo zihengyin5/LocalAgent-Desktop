@@ -63,6 +63,15 @@ LABELS = {
     "query": ("Keywords", "关键词", "キーワード"),
     "search": ("Search", "搜索", "検索"),
     "none": ("No results", "无搜索结果", "該当なし"),
+    "kb_cancelled": ("Indexing/search cancelled; previous index kept",
+                     "已取消索引/搜索，保留原索引",
+                     "索引/検索を中止しました。以前の索引を保持します"),
+    "kb_skipped": ("{n} indexed file(s) could not be read and were skipped",
+                   "{n} 个已索引文件无法读取，已跳过",
+                   "読み取れない索引済みファイル {n} 件をスキップしました"),
+    "attachment_truncated": ("File is larger than 64 KiB; only the first 64 KiB was added to the draft",
+                             "文件超过 64 KiB，仅将前 64 KiB 加入草稿",
+                             "ファイルが 64 KiB を超えるため、先頭 64 KiB のみ下書きに追加しました"),
     "insert": ("Insert snippet into draft", "将片段插入草稿", "抜粋を下書きに追加"),
     "skill": ("No skill", "不使用技能", "スキルなし"),
     "summarize": ("Summarize", "总结", "要約する"),
@@ -376,6 +385,13 @@ class Panel(QDialog):
         self.notice.setWordWrap(True)
         self.body.addWidget(self.notice)
 
+    def set_notice(self, text, level="normal"):
+        self.notice.setProperty("level", level)
+        self.notice.setText(text)
+        # Dynamic property changes need a style repolish to apply.
+        self.notice.style().unpolish(self.notice)
+        self.notice.style().polish(self.notice)
+
     def glass_opacity(self):
         store = getattr(self.window, "memory", None)
         return clamp_glass_opacity(getattr(store, "glass_opacity", None))
@@ -409,10 +425,12 @@ class Panel(QDialog):
     def commit(self, action):
         try:
             action()
-        except (ValueError, OSError) as exc:
-            self.notice.setText(self.words["failed"] + " · " + str(exc))
+        except Exception as exc:
+            # A panel action must never take the dialog (or app) down
+            # with an unexpected exception type; report it instead.
+            self.set_notice(self.words["failed"] + " · " + (str(exc) or type(exc).__name__), "error")
             return False
-        self.notice.clear()
+        self.set_notice("")
         return True
 
 
@@ -617,18 +635,26 @@ class IndexWorker(QThread):
         self.scope = scope
         self.results = []
         self.error = ""
+        self.cancelled = False
+        self.skipped = 0
 
     def run(self):
         try:
             if self.query is None:
-                self.index.rebuild(
+                result = self.index.rebuild(
                     self.folder, self.isInterruptionRequested,
                     progress=lambda done, total: self.progress.emit(done, total))
+                self.cancelled = result is None
             else:
                 self.results = self.index.search(
                     self.query, self.isInterruptionRequested, self.scope)
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.error = str(exc)
+                self.skipped = getattr(self.index, "last_search_skipped", 0)
+                self.cancelled = self.isInterruptionRequested()
+        except Exception as exc:
+            # Any failure must surface as an error, never as
+            # "no results" (the old narrow except let other types
+            # kill the thread silently).
+            self.error = str(exc) or type(exc).__name__
 
 
 class SearchPanel(Panel):
@@ -817,9 +843,13 @@ class SearchPanel(Panel):
             return
         self.refresh()
         if worker.error:
-            self.notice.setText(self.words["failed"] + " · " + worker.error)
+            self.set_notice(self.words["failed"] + " · " + worker.error, "error")
+        elif worker.cancelled:
+            self.set_notice(self.words["kb_cancelled"], "warning")
         elif worker.query is not None:
-            if not worker.results:
+            if worker.skipped:
+                self.set_notice(self.words["kb_skipped"].format(n=worker.skipped), "warning")
+            elif not worker.results:
                 self.notice.setText(self.words["none"])
             include_library = worker.scope == "all"
             for hit in worker.results:
@@ -853,8 +883,11 @@ class McpTestWorker(QThread):
         try:
             self.client.start(self.cancel)
             self.tools = [t["name"] for t in self.client.tools]
-        except (ValueError, OSError, RecursionError) as exc:
-            self.error = str(exc)
+        except Exception as exc:
+            # Never report "OK · 0 tools" for a crashed test: any
+            # exception type becomes a visible failure.
+            self.error = str(exc) or type(exc).__name__
+            self.tools = []
         finally:
             self.client.close()
 
@@ -973,7 +1006,8 @@ class McpPanel(Panel):
         self.delete.setEnabled(bool(self.current()))
         self.toggle.setEnabled(bool(self.current()))
         self.notice.setText(
-            worker.error or ("OK · " + ", ".join(worker.tools) if worker.tools else "OK · 0 tools"))
+            (self.words["failed"] + " · " + worker.error) if worker.error
+            else ("OK · " + ", ".join(worker.tools) if worker.tools else "OK · 0 tools"))
 
     def reject(self):
         if self.worker:

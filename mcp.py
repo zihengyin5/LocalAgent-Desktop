@@ -364,7 +364,8 @@ def _apply_job_limits(proc):
         ext.BasicLimitInformation.LimitFlags = 0x2000 | 0x8 | 0x200
         ext.BasicLimitInformation.ActiveProcessLimit = 32
         ext.JobMemoryLimit = 2 * 1024**3
-        k.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext))
+        if not k.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext)):
+            k.CloseHandle(job); return None
         if not k.AssignProcessToJobObject(job, int(proc._handle)):
             k.CloseHandle(job); return None
         return job
@@ -423,6 +424,12 @@ class McpClient:
         except OSError as exc:
             raise McpError("Could not start server: " + str(exc))
         self._job = _apply_job_limits(self.proc)
+        if os.name == "nt" and self._job is None:
+            # Fail closed on Windows: an MCP server must not run
+            # without the kill-on-close / process / memory limits
+            # the approval dialog promises.
+            self.close()
+            raise McpError("Could not apply Windows job limits; server not started")
         try:
             result = self._request("initialize", {
                 "protocolVersion": PROTOCOL,

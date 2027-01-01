@@ -28,6 +28,13 @@ omit =
     */signature_bootstrap.py
 
 [report]
+# Ratchet gate: raise as coverage improves; never lower to pass.
+fail_under = 78
 omit =
     */shibokensupport/*
     */signature_bootstrap.py
+    shot*.py
+    benchmark.py
+    build.py
+    qt_test_support.py
+    sitecustomize.py

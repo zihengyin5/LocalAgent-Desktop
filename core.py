@@ -659,7 +659,10 @@ def calculate(s):
             return OPS[type(n.op)](ev(n.operand))
         raise ValueError("Only arithmetic is supported")
 
-    result = ev(ast.parse(s, mode="eval").body)
+    try:
+        result = ev(ast.parse(s, mode="eval").body)
+    except RecursionError:
+        raise ValueError("Expression too deeply nested") from None
     try:
         finite = math.isfinite(result)
     except OverflowError:
@@ -669,7 +672,23 @@ def calculate(s):
     return result
 
 
+ATTACHMENT_LIMIT = 65536
+
+
+def read_file_excerpt(path):
+    """Return (text, truncated) for a draft attachment.
+
+    The 64 KiB cap stays, but truncation is reported to the caller
+    instead of silently dropping the rest of the file."""
+    text, truncated = _read_file(path)
+    return text, truncated
+
+
 def read_file(path):
+    return _read_file(path)[0]
+
+
+def _read_file(path):
     p = pathlib.Path(path)
     if (pathlib.PureWindowsPath(path).drive.startswith("\\\\") or ".." in p.parts
             or any(":" in part for part in p.parts if part != p.anchor)):
@@ -685,7 +704,9 @@ def read_file(path):
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or not os.path.samestat(info, opened)):
             raise ValueError("Attachment changed while opening")
-        return f.read(65536).decode("utf-8", errors="replace")
+        raw = f.read(ATTACHMENT_LIMIT + 1)
+        truncated = len(raw) > ATTACHMENT_LIMIT
+        return raw[:ATTACHMENT_LIMIT].decode("utf-8", errors="replace"), truncated
 
 
 TOOLS = tools.specs()
@@ -701,7 +722,7 @@ def tool_result(call, approve):
         return "Permission denied"
     try:
         return str(calculate(expression))
-    except (ValueError, SyntaxError, ArithmeticError):
+    except (ValueError, SyntaxError, ArithmeticError, RecursionError):
         return "Invalid expression"
 
 

@@ -31,7 +31,7 @@ flowchart TB
         UPD["updater.py → GitHub Releases<br/>digest-verified"]
         BOOT["bootstrap.py<br/>signed Ollama install/start"]
     end
-    PROFILE[("~/.localagent-desktop/<br/>plaintext JSON profile")]
+    PROFILE[("~/.localagent-desktop/<br/>DPAPI-encrypted profile (Windows)")]
     MAIN --> WORKER --> COREPY --> OLLAMA
     MAIN --> RENDER
     MAIN --> PANELS
@@ -74,7 +74,7 @@ authentication. [SECURITY.md](../SECURITY.md) is the authoritative version.
 
 ## Profile storage inventory
 
-All under `~/.localagent-desktop/`, plaintext JSON via `storage.JsonFile`
+All under `~/.localagent-desktop/`, JSON via `storage.JsonFile` — DPAPI-encrypted at rest on Windows (purpose-bound envelopes, legacy plaintext migrated on write), plaintext JSON with owner-only permissions elsewhere
 (atomic replace, 32 MiB cap each; separate files commit separately, so
 multi-file operations such as chat+memory deletion are not atomic):
 
@@ -84,7 +84,7 @@ multi-file operations such as chat+memory deletion are not atomic):
 | `memory.json` | Long-term memory entries |
 | `knowledge.json` | Selected-folder index manifest |
 | `embeddings.json` | Derived vector cache (bounded; rebuildable) |
-| `mcp.json` | MCP server configuration — arguments/env in plaintext |
+| `mcp.json` | MCP server configuration — arguments/env encrypted at rest on Windows, cleartext to the server at launch |
 | `skills.json` | User-defined prompt skills |
 | `settings.json` | UI settings such as glass opacity and language |
 | `setup.json` / `update.json` | First-run setup state / update-check state |

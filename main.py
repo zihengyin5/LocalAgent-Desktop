@@ -190,6 +190,7 @@ class ToolWorker(QThread):
         self.decision = threading.Event()
         self.approved = False
         self.results = []
+        self.error = ""
 
     def cancel(self):
         self.cancel_event.set()
@@ -228,6 +229,10 @@ class ToolWorker(QThread):
                 on_event=lambda name, phase: self.progress.emit(name, phase))
         except toolreg.ToolError:
             self.cancel_event.set()
+        except Exception as exc:
+            # An unexpected dispatch failure is a task failure, not
+            # a user cancellation; tools_done reports it as such.
+            self.error = str(exc)[:400] or type(exc).__name__
 
 
 class UpdateWorker(QThread):
@@ -1101,7 +1106,9 @@ class Window(QMainWindow):
         step = self.states[self.index]["plan"][self.checklist.row(item)]
         old = step["done"]
         step["done"] = item.checkState() == Qt.Checked
-        if not self.save():
+        if not self.save(sync=True):
+            # Synchronous: a queued async write returning True would
+            # leave the checkbox toggled even if the write later fails.
             step["done"] = old
         # Keep the list intact during itemChanged and preserve its scroll position.
         with QSignalBlocker(self.checklist):
@@ -1261,7 +1268,9 @@ class Window(QMainWindow):
             if error == "cancelled":
                 self.setStatus(self.setup[9], "warning")
         else:
-            self.save_setup_marker(setup_done=False, setup_declined=True)
+            # A failure is not a user decline: keep the guide
+            # eligible next launch instead of suppressing it forever.
+            self.save_setup_marker(setup_done=False, setup_declined=False)
             self.setStatus(self.setup[8] + " · " + error, "error")
             self.services.probe()
         self.updateSetupButton()
@@ -2824,6 +2833,8 @@ class Window(QMainWindow):
         self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
+        if worker.error and not worker.cancel_event.is_set():
+            stopped = True
         if stopped:
             self._finish_task(partial=bool(worker.results), cancelled=True)
         if worker.results:
@@ -2853,7 +2864,8 @@ class Window(QMainWindow):
                 self._finish_task(ok=False, partial=bool(worker.results))
             self.finish_turn()
             self.stop.setEnabled(True)
-            self.fail("cancelled" if stopped and (saved or self.readonly)
+            self.fail(worker.error if worker.error and not worker.cancel_event.is_set()
+                      else "cancelled" if stopped and (saved or self.readonly)
                       else self.status.text())
             self.unlock()
             if self.closing:
@@ -2974,10 +2986,11 @@ class Window(QMainWindow):
         if worker is not None and hasattr(worker, "plan_ready"):
             worker.plan_ready.emit()
 
-    def insert_attachment(self, text):
+    def insert_attachment(self, text, truncated=False):
         self.prompt.appendPlainText(text)
         self.attachments.add(self.states[self.index]["id"])
-        self.setStatus(self.t[24], "warning")
+        self.setStatus(self.words["attachment_truncated"] if truncated else self.t[24],
+                       "warning")
 
     def send(self):
         s = self.prompt.toPlainText().strip()
@@ -3035,9 +3048,9 @@ class Window(QMainWindow):
         )
         if p:
             try:
+                text, truncated = core.read_file_excerpt(p)
                 self.insert_attachment(
-                    "[" + pathlib.Path(p).name + "]\n" + core.read_file(p)
-                )
+                    "[" + pathlib.Path(p).name + "]\n" + text, truncated)
             except (ValueError, OSError) as e:
                 self.fail(str(e))
 
@@ -3046,7 +3059,7 @@ class Window(QMainWindow):
         if ok:
             try:
                 self.prompt.appendPlainText(f"{s} = {core.calculate(s)}")
-            except (ValueError, SyntaxError, ArithmeticError) as e:
+            except (ValueError, SyntaxError, ArithmeticError, RecursionError) as e:
                 self.fail(str(e))
 
     def dragEnterEvent(self, event):
@@ -3059,8 +3072,9 @@ class Window(QMainWindow):
                  if url.isLocalFile()][:3]
         for path in paths:
             try:
+                text, truncated = core.read_file_excerpt(path)
                 self.insert_attachment(
-                    "[" + pathlib.Path(path).name + "]\n" + core.read_file(path))
+                    "[" + pathlib.Path(path).name + "]\n" + text, truncated)
             except (ValueError, OSError) as e:
                 self.fail(str(e))
         if paths:

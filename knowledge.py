@@ -850,6 +850,7 @@ class KnowledgeIndex:
         self.semantic = semantic
         self.mode = "Keywords"
         self.last_stats = {}
+        self.last_search_skipped = 0
         self.file = JsonFile(directory / "knowledge.json", {}, valid_index)
         self._needs_persist = bool(self.file.data) \
             and "libraries" not in self.file.data
@@ -1161,6 +1162,7 @@ class KnowledgeIndex:
         if not libraries:
             return []
         self.mode = "Keywords"
+        self.last_search_skipped = 0
         results, texts, metas = [], {}, []
         for lib in libraries:
             try:
@@ -1175,6 +1177,9 @@ class KnowledgeIndex:
                 try:
                     segments = read_document(root, name, size)
                 except (OSError, UnicodeError, RuntimeError, KnowledgeError):
+                    # Counted and surfaced by the panel; a file that
+                    # became unreadable must not look like "no match".
+                    self.last_search_skipped += 1
                     continue
                 if not any(seg.text.strip() for seg in segments):
                     continue

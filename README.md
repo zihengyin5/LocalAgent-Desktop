@@ -110,7 +110,7 @@ Choose LM Studio if you want an all-in-one model browser and engine, Open WebUI 
 
 The client calls `127.0.0.1:11434`. If offline, start Ollama or run `ollama serve` and refresh. The loopback API is unauthenticated. Before every chat request the client checks the model against Ollama’s reported local list. A local impostor can lie. Back up the `~/.localagent-desktop/` folder privately before upgrading (DPAPI-encrypted at rest on Windows; plaintext JSON on other platforms). Legacy history migrates on save. Each JSON file, including `chat.json`, is limited to 32 MiB. A failed save preserves the last saved file. Repair damaged or oversized history offline and restart. Delete chat also removes memories linked to that conversation. Separate writes can fail partway and backups remain.
 
-Read file adds up to 64 KiB of UTF-8 text to the draft. Review before sending. Calculator requests are off by default and require a tool-capable model. Each expression needs approval. Rejection returns a denial to the model. Only enable trusted MCP servers. They can run code and access files with your permissions. MCP arguments and environment values in `mcp.json` are plaintext. Masking in the approval dialog is best effort.
+Read file adds up to 64 KiB of UTF-8 text to the draft. Review before sending. Calculator requests are off by default and require a tool-capable model. Each expression needs approval. Rejection returns a denial to the model. Only enable trusted MCP servers. They can run code and access files with your permissions. MCP arguments and environment values in `mcp.json` are DPAPI-encrypted at rest on Windows (plaintext elsewhere) and cleartext to the server at launch. Masking in the approval dialog is best effort.
 
 ## Tests and Windows build
 

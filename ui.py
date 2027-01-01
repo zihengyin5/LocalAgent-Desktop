@@ -61,6 +61,8 @@ QLabel#brand {font-size:%(brand)dpx;font-weight:700;}
 QLabel#sectionTitle {font-size:%(label)dpx;color:%(muted)s;font-weight:600;padding:8px 7px 0;}
 QLabel#panelTitle {font-size:%(heading)dpx;font-weight:600;}
 QLabel#notice {color:%(muted)s;}
+QLabel#notice[level="error"] {color:%(error)s;font-weight:600;}
+QLabel#notice[level="warning"] {color:%(warning)s;}
 QLabel#status {font-size:%(label)dpx;color:%(muted)s;padding:3px 8px;}
 QLabel#status[level="busy"] {color:%(busy)s;}
 QLabel#status[level="success"] {color:%(success)s;}

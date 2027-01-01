@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 from embeddings import lexical, VectorIndex
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from design import clamp_glass_opacity
@@ -75,6 +75,30 @@ def tokens(text):
     return words
 
 
+def parse_time(value):
+    """Aware datetime from a stored ISO stamp, or None when unusable."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(
+        tzinfo=timezone.utc)
+
+
+def pinned(entry):
+    return entry.get("pinned") is True
+
+
+def expired(entry, now=None):
+    """True once the entry's expiry has passed; no expiry, never."""
+    expires = parse_time(entry.get("expires"))
+    if expires is None:
+        return False
+    return expires <= (now or datetime.now(timezone.utc))
+
+
 def valid_entries(entries):
     if not isinstance(entries, list) or len(entries) > LIMIT:
         return False
@@ -86,7 +110,10 @@ def valid_entries(entries):
                 and item["id"] not in ids
                 and item.get("kind") in ("fact", "preference", "summary")
                 and isinstance(item.get("tags"), list)
-                and all(valid_text(t, 80) for t in item["tags"])):
+                and all(valid_text(t, 80) for t in item["tags"])
+                and type(item.get("pinned", False)) is bool
+                and (item.get("expires") is None
+                     or parse_time(item["expires"]) is not None)):
             return False
         ids.add(item["id"])
     return True
@@ -283,7 +310,9 @@ class MemoryStore:
         if self.file.error:
             raise ValueError(self.file.error)
         while len(entries) > LIMIT:
-            oldest = min(entries, key=lambda e: (e["kind"] != "summary", e["created"]))
+            # Pinned entries are evicted last; the cap itself is hard.
+            oldest = min(entries, key=lambda e: (
+                pinned(e), e["kind"] != "summary", e["created"]))
             entries.remove(oldest)
         if not valid_entries(entries):
             raise ValueError("Invalid memory")
@@ -304,10 +333,17 @@ class MemoryStore:
         for i, entry in enumerate(entries):
             if kind == "summary":
                 if entry["kind"] == "summary" and entry["source"] == source:
-                    if "edited" not in entry["tags"] and entry["text"] != text:
+                    if "edited" not in entry["tags"] and entry["text"] != text \
+                            and not expired(entry):
+                        # An expired summary stays expired: automatic
+                        # regeneration is not the user reviving it.
                         entries[i] = dict(entry, text=text, updated=now)
                     return
             elif entry["kind"] != "summary" and normalize(entry["text"]) == normalized:
+                if expired(entry):
+                    # Re-stating an expired fact revives it in place.
+                    entries[i] = dict(entry, updated=now)
+                    entries[i].pop("expires", None)
                 return
         entries.append(dict(id=uuid4().hex, text=text, kind=kind, created=now,
                             updated=now, source=source, tags=list(tags)))
@@ -370,8 +406,58 @@ class MemoryStore:
             raise ValueError("Empty or duplicate memory")
         self._forget_tombstone(text)
         now = datetime.now(timezone.utc).isoformat()
-        self._save([dict(e, text=text, updated=now, tags=sorted(set(e["tags"] + ["edited"])))
-                    if e["id"] == entry_id else e for e in self.entries])
+        entries = []
+        for e in self.entries:
+            if e["id"] == entry_id:
+                # Editing is the user keeping it: clear any expiry.
+                e = dict(e, text=text, updated=now,
+                         tags=sorted(set(e["tags"] + ["edited"])))
+                e.pop("expires", None)
+            entries.append(e)
+        self._save(entries)
+
+    def set_pinned(self, entry_id, value):
+        entries = []
+        for e in self.entries:
+            if e["id"] == entry_id:
+                e = dict(e)
+                if value:
+                    e["pinned"] = True
+                else:
+                    e.pop("pinned", None)
+            entries.append(e)
+        if entries != self.entries:
+            self._save(entries)
+
+    def set_expiry(self, entry_id, days):
+        """Expire in `days` days from now; None/0 means never."""
+        if days is not None and (type(days) is not int or not 0 <= days <= 3650):
+            raise ValueError("Invalid expiry")
+        expires = None
+        if days:
+            expires = (datetime.now(timezone.utc)
+                       + timedelta(days=days)).isoformat()
+        entries = []
+        for e in self.entries:
+            if e["id"] == entry_id:
+                e = dict(e)
+                if expires:
+                    e["expires"] = expires
+                else:
+                    e.pop("expires", None)
+            entries.append(e)
+        if entries != self.entries:
+            self._save(entries)
+
+    def purge_expired(self):
+        """Remove expired entries (tombstoned, so they cannot return
+        via re-extraction or a rolling summary). Returns the count."""
+        now = datetime.now(timezone.utc)
+        gone = [e for e in self.entries if expired(e, now)]
+        if gone:
+            self._record_tombstones(gone)
+            self._save([e for e in self.entries if not expired(e, now)])
+        return len(gone)
 
     def delete(self, entry_id):
         self._record_tombstones(
@@ -399,14 +485,19 @@ class MemoryStore:
         outer_cancelled = cancelled
         cancelled = lambda: outer_cancelled() or generation != self._generation
         self.vectors.mode = "TF-IDF"
-        if not self.enabled or not self.entries or k < 1 or cancelled():
+        now = datetime.now(timezone.utc)
+        # Expired entries are never injected; they stay listed in the
+        # panel until purged, edited, or re-stated.
+        active = [e for e in self.entries if not expired(e, now)]
+        if not self.enabled or not active or k < 1 or cancelled():
             return []
         wanted = tokens(query[:4096])
         if not wanted and not self.semantic:
-            return []
+            return sorted((e for e in active if pinned(e)),
+                          key=lambda e: e["updated"], reverse=True)[:k]
         # Store-local, invalidated on commit so deleted memories aren't retained.
         docs = []
-        for entry in self.entries:
+        for entry in active:
             if cancelled():
                 return []
             key = entry["id"]
@@ -420,16 +511,24 @@ class MemoryStore:
         scores = lexical(wanted, docs)
         if self.semantic:
             scores = self.vectors.rank("memory", query[:4096],
-                                       {e["id"]: e["text"] for e in self.entries},
+                                       {e["id"]: e["text"] for e in active},
                                        scores, cancelled)
         if cancelled():
             return []
-        ranked = [(score, entry) for entry, score in zip(self.entries, scores) if score > 0]
-        ranked.sort(key=lambda pair: (pair[0], pair[1]["updated"]), reverse=True)
+        ranked = [(score, entry) for entry, score in zip(active, scores) if score > 0]
+        # Pinned matches first, then relevance; pinned entries that did
+        # not match still fill leftover slots (that is what pinning
+        # means), after every relevant memory.
+        ranked.sort(key=lambda pair: (pinned(pair[1]), pair[0],
+                                      pair[1]["updated"]), reverse=True)
+        matched = {entry["id"] for _, entry in ranked}
+        ranked += [(0, entry) for entry in sorted(
+            (e for e in active if pinned(e) and e["id"] not in matched),
+            key=lambda e: e["updated"], reverse=True)]
         # Near-duplicates (a summary quoting its own source facts, the same
         # preference rephrased) waste the small context budget. Keep the
         # best-ranked copy and let distinct memories fill the remaining slots.
-        terms_by_id = {entry["id"]: terms for entry, terms in zip(self.entries, docs)}
+        terms_by_id = {entry["id"]: terms for entry, terms in zip(active, docs)}
         selected = []
         for _, entry in ranked:
             terms = terms_by_id.get(entry["id"], set())

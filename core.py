@@ -9,6 +9,13 @@ import tools
 
 BASE = "http://127.0.0.1:11434"
 MAX_REPLY = 4 * 1024 * 1024
+# Search/filter inputs debounce typing by this much; clearing the
+# field restores the full list immediately. Semantics unchanged.
+SEARCH_DEBOUNCE_MS = 200
+
+
+def debounce_immediate(text):
+    return text == ""
 _readers = threading.BoundedSemaphore(4)
 
 

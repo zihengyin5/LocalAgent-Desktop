@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import memory, skills, task_engine, task_history, tools as toolreg
+import generation, memory, skills, task_engine, task_history, tools as toolreg
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, PrivacyPanel, approval_dialog
 from glass_widgets import (
@@ -81,6 +81,7 @@ class Worker(QThread):
         self.thinking = []
         self.buffer_lock = threading.Lock()
         self.cancel_event = threading.Event()
+        self.metrics = generation.GenerationMetrics(time.monotonic())
 
     def cancel(self):
         self.cancel_event.set()
@@ -98,12 +99,16 @@ class Worker(QThread):
     def run(self):
         try:
             if self.kind == "chat":
+                # Measured from request start (prepare included): the
+                # first-token time is what the user actually waited.
+                self.metrics = generation.GenerationMetrics(time.monotonic())
                 if self.prepare:
                     self.prepare(self.cancel_event)
                 if self.cancel_event.is_set():
                     raise core.StreamCancelled
                 total = 0
                 for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
+                    self.metrics.note_event(x)
                     message = x.get("message", {})
                     if not isinstance(message, dict):
                         raise ValueError("Invalid message")
@@ -117,6 +122,7 @@ class Worker(QThread):
                     if not isinstance(content, str) or not isinstance(thinking, str):
                         raise ValueError("Invalid message content")
                     if thinking:
+                        self.metrics.note_text(thinking, time.monotonic())
                         # Reasoning models (qwen3, deepseek-r1) may think
                         # for a long time before any answer token; show it
                         # live instead of a blank chat. It is not saved as
@@ -135,6 +141,7 @@ class Worker(QThread):
                     if total > 1024 * 1024:
                         raise ValueError("Oversized reply")
                     if content:
+                        self.metrics.note_text(content, time.monotonic())
                         content.encode("utf8")
                         # At most one outstanding wake-up while the UI batches tokens.
                         with self.buffer_lock:
@@ -162,6 +169,8 @@ class Worker(QThread):
             self.failed.emit("offline")
         except Exception as e:
             self.failed.emit("cancelled" if self.cancel_event.is_set() else str(e)[:400])
+        finally:
+            self.metrics.finish(time.monotonic())
 
 
 class ToolWorker(QThread):
@@ -413,6 +422,7 @@ class Window(QMainWindow):
         # all see a failed write instead of reporting false success.
         self._save_error = ""
         self._pending_memory = None
+        self._last_metrics = ""
         self.update_manual = False
         self.pending_release = None
         self._bootstrap_locked = False
@@ -550,7 +560,17 @@ class Window(QMainWindow):
         self.historyFilter.setObjectName("historyFilter")
         self.historyFilter.setFixedHeight(28)
         self.historyFilter.setClearButtonEnabled(True)
-        self.historyFilter.textChanged.connect(self.filter_history)
+        # Full-text search over every message: debounce typing, but
+        # clearing restores the full list at once.
+        self._history_filter_timer = QTimer(self)
+        self._history_filter_timer.setSingleShot(True)
+        self._history_filter_timer.setInterval(core.SEARCH_DEBOUNCE_MS)
+        self._history_filter_timer.timeout.connect(
+            lambda: self.filter_history(self.historyFilter.text()))
+        self.historyFilter.textChanged.connect(
+            lambda text: self.filter_history(text)
+            if core.debounce_immediate(text)
+            else self._history_filter_timer.start())
         side.addWidget(self.historyFilter)
         self.history = SmoothListWidget()
         self.history.setMinimumHeight(24)
@@ -1877,8 +1897,10 @@ class Window(QMainWindow):
         except (OSError, ValueError) as exc:
             warnings.append(self.words["failed"] + " · " + str(exc))
         if self.worker is None and not self.closing:
-            self.setStatus(" · ".join(warnings) or self.t[6],
-                           "warning" if warnings else "success")
+            status = " · ".join(warnings) or self.t[6]
+            if self._last_metrics:
+                status += " · " + self._last_metrics
+            self.setStatus(status, "warning" if warnings else "success")
 
     def _save_finished(self):
         if self._save_busy():
@@ -2092,6 +2114,10 @@ class Window(QMainWindow):
         if self.sender() == self.worker and not self.stream_timer.isActive():
             self.stream_timer.start()
 
+    def _metrics_text(self, worker):
+        return generation.format_metrics(
+            worker.metrics.snapshot(time.monotonic()), self.words)
+
     def flush_stream(self):
         if self.worker is None:
             return
@@ -2100,11 +2126,19 @@ class Window(QMainWindow):
         if text := self.worker.take_chunks():
             self.answer_chunks.append(text)
             self.chat.append_stream(text)
+        if self.worker.kind == "chat":
+            # Live, measured-only metrics beside the busy status.
+            metrics = self._metrics_text(self.worker)
+            if metrics:
+                self.setStatus(self.t[14] + " · " + metrics, "busy")
 
     def done(self):
         worker = self.worker
         worker.deleteLater()
         warnings = []
+        if worker.kind == "chat":
+            # Keep this turn's measured metrics for the final status.
+            self._last_metrics = self._metrics_text(worker)
         if (worker.kind == "chat" and isinstance(worker.data, dict)
                 and worker.data.get("tools_unsupported")):
             warnings.append(self.words["tools_unsupported"])
@@ -2242,8 +2276,10 @@ class Window(QMainWindow):
                     self.memory.complete(self.messages, self.states[self.index]["id"])
                 except (OSError, ValueError) as exc:
                     warnings.append(self.words["failed"] + " · " + str(exc))
-            self.setStatus(" · ".join(warnings) or self.t[6],
-                           "warning" if warnings else "success")
+            status = " · ".join(warnings) or self.t[6]
+            if worker.kind == "chat" and self._last_metrics:
+                status += " · " + self._last_metrics
+            self.setStatus(status, "warning" if warnings else "success")
         if self.closing:
             self.closing = False
             self.close()

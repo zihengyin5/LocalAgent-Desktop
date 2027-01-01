@@ -18,7 +18,7 @@ from glass_widgets import (
 from design import GLASS_OPACITY, MOTION, PANEL_SIZE, SPACE, clamp_glass_opacity, motion_enabled
 from PySide6.QtCore import QPropertyAnimation
 from knowledge import KnowledgeIndex
-from memory import normalize
+from memory import expired, normalize, parse_time, pinned
 
 LABELS = {
     "tools_short": ("Tools", "工具", "ツール"),
@@ -183,6 +183,25 @@ LABELS = {
     "catalog_favorite": ("★ Favorite", "★ 收藏", "★ お気に入り"),
     "catalog_unfavorite": ("★ Favorited", "★ 已收藏", "★ お気に入り済み"),
     "catalog_favorites_only": ("Favorites only", "只看收藏", "お気に入りのみ"),
+    "mem_pin": ("Pin (always recall first)", "置顶（优先召回）", "ピン留め（優先的に想起）"),
+    "mem_expiry": ("Expiry", "过期", "有効期限"),
+    "mem_never": ("Never expires", "永不过期", "期限なし"),
+    "mem_days": ("{n} days", "{n} 天后过期", "{n}日で期限切れ"),
+    "mem_expired": ("expired", "已过期", "期限切れ"),
+    "mem_expires_on": ("expires {date}", "{date} 过期", "{date} に期限切れ"),
+    "mem_purge": ("Purge expired", "清理过期", "期限切れを削除"),
+    "mem_source": ("source {source}", "来源 {source}", "出典 {source}"),
+    "mem_created": ("created {date}", "创建 {date}", "作成 {date}"),
+    "mem_updated": ("updated {date}", "更新 {date}", "更新 {date}"),
+    "metric_ttft": ("first token {value:.2f}s", "首字 {value:.2f}s", "初回 {value:.2f}s"),
+    "metric_speed_tok": ("{value:.1f} tok/s", "{value:.1f} tok/s", "{value:.1f} tok/s"),
+    "metric_speed_char": ("≈{value:.0f} chars/s (local timing)",
+                          "≈{value:.0f} 字/s（本地计时）",
+                          "≈{value:.0f} 文字/s（ローカル計測）"),
+    "metric_tokens": ("{value} tok", "{value} tok", "{value} tok"),
+    "metric_chars": ("{value} chars", "{value} 字", "{value} 文字"),
+    "metric_context": ("context {value} tok", "上下文 {value} tok",
+                       "コンテキスト {value} tok"),
 }
 
 
@@ -292,6 +311,21 @@ class MemoryPanel(Panel):
         self.editor = QPlainTextEdit()
         self.editor.setAccessibleName(self.words["memory"])
         self.body.addWidget(self.editor, 1)
+        self.meta = QLabel()
+        self.meta.setObjectName("notice")
+        self.meta.setTextFormat(Qt.PlainText)
+        self.meta.setWordWrap(True)
+        self.body.addWidget(self.meta)
+        self.pin = GlassCheckBox(self.words["mem_pin"])
+        self.pin.toggled.connect(self.toggle_pin)
+        self.expiry = GlassComboBox()
+        self.expiry.setAccessibleName(self.words["mem_expiry"])
+        self.expiry.addItem(self.words["mem_never"], None)
+        for days in (7, 30, 90, 365):
+            self.expiry.addItem(self.words["mem_days"].format(n=days), days)
+        self.expiry.currentIndexChanged.connect(self.change_expiry)
+        self.purge = self.button("mem_purge", self.purge_expired)
+        self.row(self.pin, self.expiry, self.purge)
         self.save = self.button("save", self.update_entry)
         self.delete = self.button("delete", self.remove)
         self.clear = self.button("clear", self.clear_all)
@@ -299,11 +333,12 @@ class MemoryPanel(Panel):
         self.entries.currentItemChanged.connect(self.select)
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
-        self._filter_timer.setInterval(120)
+        self._filter_timer.setInterval(core.SEARCH_DEBOUNCE_MS)
         self._filter_timer.timeout.connect(self.refresh)
         # Clearing the filter restores the full list at once; typing debounces.
         self.query.textChanged.connect(
-            lambda text: self.refresh() if not text else self._filter_timer.start())
+            lambda text: self.refresh() if core.debounce_immediate(text)
+            else self._filter_timer.start())
         self.refresh()
 
     def pull_embed(self):
@@ -332,22 +367,82 @@ class MemoryPanel(Panel):
                             self.store.vectors.file.error or mode)
         self.entries.clear()
         query = normalize(self.query.text())
-        for entry in sorted(self.store.entries, key=lambda e: e["updated"], reverse=True):
+        ordered = sorted(self.store.entries,
+                         key=lambda e: (pinned(e), e["updated"]), reverse=True)
+        for entry in ordered:
             kind = self.words[entry["kind"]]
             if query in normalize(" ".join([kind, entry["text"], *entry["tags"]])):
-                item = QListWidgetItem(kind + " · " + " ".join(entry["text"].split()), self.entries)
+                label = ("★ " if pinned(entry) else "") + kind + " · " \
+                    + " ".join(entry["text"].split())
+                if expired(entry):
+                    label += " · " + self.words["mem_expired"]
+                item = QListWidgetItem(label, self.entries)
                 item.setData(Qt.UserRole, entry)
         if not self.entries.count() and not (self.store.file.error or self.store.settings.error
                                               or self.store.vectors.file.error):
             self.notice.setText(self.words["none" if query else "no_memory"])
         self.clear.setEnabled(bool(self.store.entries))
+        self.purge.setEnabled(any(expired(e) for e in self.store.entries))
         self.entries.setCurrentRow(0)
         self.select(self.entries.currentItem())
 
+    def _date(self, value):
+        parsed = parse_time(value)
+        return parsed.astimezone().strftime("%Y-%m-%d %H:%M") if parsed else "?"
+
     def select(self, item):
-        self.editor.setPlainText(item.data(Qt.UserRole)["text"] if item else "")
-        for widget in (self.save, self.delete, self.editor):
-            widget.setEnabled(item is not None)
+        entry = item.data(Qt.UserRole) if item else None
+        self.editor.setPlainText(entry["text"] if entry else "")
+        for widget in (self.save, self.delete, self.editor, self.pin, self.expiry):
+            widget.setEnabled(entry is not None)
+        if entry is None:
+            self.meta.clear()
+            return
+        with QSignalBlocker(self.pin):
+            self.pin.setChecked(pinned(entry))
+        # Show the nearest remaining bucket; the exact date is in meta.
+        index = 0
+        expires = parse_time(entry.get("expires"))
+        if expires is not None:
+            from datetime import datetime, timezone
+            remaining = (expires - datetime.now(timezone.utc)).days
+            for i in range(1, self.expiry.count()):
+                if remaining <= self.expiry.itemData(i):
+                    index = i
+                    break
+            else:
+                index = self.expiry.count() - 1
+        with QSignalBlocker(self.expiry):
+            self.expiry.setCurrentIndex(index)
+        parts = [
+            self.words["mem_source"].format(source=entry["source"][:8]),
+            self.words["mem_created"].format(date=self._date(entry["created"])),
+            self.words["mem_updated"].format(date=self._date(entry["updated"])),
+        ]
+        if expires is not None:
+            parts.append(self.words["mem_expires_on"].format(
+                date=self._date(entry["expires"])))
+        self.meta.setText(" · ".join(parts))
+
+    def _current(self):
+        item = self.entries.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def toggle_pin(self, value):
+        entry = self._current()
+        if entry and self.commit(
+                lambda: self.store.set_pinned(entry["id"], value)):
+            self.refresh()
+
+    def change_expiry(self, _index):
+        entry = self._current()
+        if entry and self.commit(lambda: self.store.set_expiry(
+                entry["id"], self.expiry.currentData())):
+            self.refresh()
+
+    def purge_expired(self):
+        if self.commit(self.store.purge_expired):
+            self.refresh()
 
     def update_entry(self):
         entry = self.entries.currentItem().data(Qt.UserRole)
@@ -952,11 +1047,12 @@ class ModelCatalogPanel(Panel):
         self.query.setClearButtonEnabled(True)
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
-        self._filter_timer.setInterval(70)
+        self._filter_timer.setInterval(core.SEARCH_DEBOUNCE_MS)
         self._filter_timer.timeout.connect(self.refresh)
         # Clearing the filter restores the full list at once; typing debounces.
         self.query.textChanged.connect(
-            lambda text: self.refresh() if not text else self._filter_timer.start())
+            lambda text: self.refresh() if core.debounce_immediate(text)
+            else self._filter_timer.start())
         self.favorites_only = GlassCheckBox(self.words["catalog_favorites_only"])
         self.favorites_only.toggled.connect(lambda _value: self.refresh())
         self.row(self.query, self.favorites_only)

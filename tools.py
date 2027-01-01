@@ -12,6 +12,7 @@ import json
 
 from privacy import sensitive, visible
 from storage import decode_json
+import calc
 import web
 import desktop
 import re
@@ -136,10 +137,9 @@ def describe(name, args, manager=None):
 
 def _execute(name, args, manager, cancel):
     if name == "calculate":
-        import core
         try:
-            return str(core.calculate(args["expression"]))
-        except (ValueError, SyntaxError, ArithmeticError):
+            return str(calc.calculate(args["expression"]))
+        except (ValueError, SyntaxError, ArithmeticError, RecursionError):
             return "Invalid expression"
     if name == "web_search":
         query = args["query"].strip()

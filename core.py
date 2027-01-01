@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 import json, math, threading, time
-import ast, operator, pathlib, platform, stat, subprocess
+import pathlib, platform, stat, subprocess
 import psutil, requests
 import os, shutil, queue, socket
 from uuid import uuid4
@@ -637,42 +637,7 @@ def trim_messages(messages, budget=24000):
     return head + [note] + kept + tail
 
 
-OPS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.Mod: operator.mod,
-    ast.USub: operator.neg,
-    ast.UAdd: operator.pos,
-}
-
-
-def calculate(s):
-    if len(s) > 200:
-        raise ValueError("Expression too long")
-
-    def ev(n):
-        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
-            return n.value
-        if isinstance(n, ast.BinOp) and type(n.op) in OPS:
-            return OPS[type(n.op)](ev(n.left), ev(n.right))
-        if isinstance(n, ast.UnaryOp) and type(n.op) in OPS:
-            return OPS[type(n.op)](ev(n.operand))
-        raise ValueError("Only arithmetic is supported")
-
-    try:
-        result = ev(ast.parse(s, mode="eval").body)
-    except RecursionError:
-        raise ValueError("Expression too deeply nested") from None
-    try:
-        finite = math.isfinite(result)
-    except OverflowError:
-        finite = False
-    if not finite:
-        raise ValueError("Overflow")
-    return result
-
+from calc import calculate  # re-exported for existing callers
 
 ATTACHMENT_LIMIT = 65536
 

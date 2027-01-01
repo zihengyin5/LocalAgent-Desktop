@@ -12,7 +12,7 @@ QSlider::sub-page:horizontal {border-radius:3px;background:rgba(129,230,207,120)
 QSlider::handle:horizontal {width:20px;height:20px;margin:-8px 0;border-radius:10px;
     background:%(accent)s;border:1px solid %(rim)s;}
 QSlider::handle:horizontal:hover {background:%(accent_hover)s;}
-QSlider:focus {border:1px solid %(accent)s;border-radius:8px;}
+QSlider:focus {border:1px solid %(accent)s;border-radius:%(item_radius)dpx;}
 QMenu::item:selected {background:%(selected)s;}
 QWidget#sidebar,QFrame#composer,QFrame#usage,QTextBrowser {
     background:%(sheet)s;border:1px solid %(edge)s;border-top-color:%(rim)s;border-radius:%(sheet_radius)dpx;}
@@ -35,14 +35,14 @@ QPushButton:enabled:pressed {background:%(pressed)s;}
 QListWidget {background:transparent;border:1px solid transparent;border-radius:%(control_radius)dpx;outline:none;}
 QListWidget#steps::indicator {width:14px;height:14px;border-radius:4px;border:1px solid %(border_strong)s;background:%(field)s;}
 QListWidget#steps::indicator:checked {background:%(accent)s;border:2px solid %(ink)s;}
-QDialog QListWidget,QListWidget#steps {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %(list_top)s,stop:1 %(list_bottom)s);border-color:%(edge)s;border-top-color:%(rim)s;border-radius:14px;padding:5px;}
+QDialog QListWidget,QListWidget#steps {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %(list_top)s,stop:1 %(list_bottom)s);border-color:%(edge)s;border-top-color:%(rim)s;border-radius:%(card)dpx;padding:5px;}
 QListWidget#catalogList::item {padding:0;margin:0;background:transparent;border:0;}
 QListWidget#catalogList::item:selected,QListWidget#catalogList::item:hover {background:transparent;color:%(text)s;}
-QComboBox QAbstractItemView {border:1px solid %(border)s;border-radius:12px;padding:5px;outline:none;}
-QComboBox QAbstractItemView::item {min-height:30px;padding:4px 9px;border-radius:8px;}
+QComboBox QAbstractItemView {border:1px solid %(border)s;border-radius:%(control_radius)dpx;padding:5px;outline:none;}
+QComboBox QAbstractItemView::item {min-height:30px;padding:%(xs)dpx 9px;border-radius:%(item_radius)dpx;}
 QComboBox QAbstractItemView::item:selected {background:%(selected)s;color:%(text)s;}
 QComboBox QAbstractItemView::item:hover:!selected {background:%(hover)s;}
-QListWidget::item {padding:8px 6px;border-radius:8px;margin-bottom:2px;}
+QListWidget::item {padding:%(sm)dpx 6px;border-radius:%(item_radius)dpx;margin-bottom:2px;}
 QListWidget::item:selected {background:%(selected)s;color:%(text)s;}
 QListWidget::item:hover:!selected {background:%(hover)s;}
 QPushButton#newChat {background:rgba(115,236,205,32);color:%(accent_hover)s;border-color:rgba(142,234,206,80);font-weight:600;}
@@ -66,13 +66,13 @@ QLabel#status[level="busy"] {color:%(busy)s;}
 QLabel#status[level="success"] {color:%(success)s;}
 QLabel#status[level="warning"] {color:%(warning)s;}
 QLabel#status[level="error"] {color:%(error)s;}
-QCheckBox {spacing:6px;font-size:%(label)dpx;border:1px solid transparent;padding:3px;border-radius:6px;}
+QCheckBox {spacing:6px;font-size:%(label)dpx;border:1px solid transparent;padding:3px;border-radius:%(item_radius)dpx;}
 QCheckBox:disabled {color:%(disabled_text)s;}
 QCheckBox::indicator {width:28px;height:16px;border:none;background:transparent;}
 QSplitter::handle {background:transparent;width:4px;}
 QLabel#metric {font-size:%(reading)dpx;font-weight:600;}
 QLabel#unit {font-size:%(small)dpx;color:%(muted)s;font-weight:600;}
-QLabel#connected,QLabel#offline {background:%(field)s;border-radius:10px;padding:8px;font-size:%(label)dpx;}
+QLabel#connected,QLabel#offline {background:%(field)s;border-radius:%(control_radius)dpx;padding:%(sm)dpx;font-size:%(label)dpx;}
 QLabel#connected {color:%(success)s;font-weight:600;}
 QLabel#offline {color:%(warning)s;}
 QProgressBar {background:%(pressed)s;border:0;border-radius:5px;min-height:18px;font-size:%(label)dpx;text-align:center;color:%(text)s;}
@@ -94,15 +94,16 @@ QCheckBox:focus,QTextBrowser:focus,QPushButton#nav:focus,QPushButton#copy:focus,
 QPushButton#suggest:focus,QPushButton#newChat:focus {border:1px solid %(accent)s;}
 QPushButton#primary:focus {border:2px solid %(text)s;}
 """ % dict(THEME, **TYPE, **SPACE, fonts=FONTS, sheet_radius=RADIUS["sheet"],
-           card=RADIUS["card"], control_radius=RADIUS["control"])
+           card=RADIUS["card"], control_radius=RADIUS["control"],
+           item_radius=RADIUS["item"])
 
 COMPACT_STYLE = """
 QComboBox {padding:0 20px 0 8px;}
 QPushButton,QPushButton#compactBtn,QPushButton#primary {padding:0 6px;}
-QPushButton#suggest {padding:0 6px;font-size:12px;}
-QLabel#metric {font-size:13px;}
+QPushButton#suggest {padding:0 6px;font-size:%(small)dpx;}
+QLabel#metric {font-size:%(label)dpx;}
 QCheckBox {spacing:3px;padding:1px;}
-"""
+""" % TYPE
 
 SEND_HINT = {
     "中文": "Enter 发送，Shift+Enter 换行",

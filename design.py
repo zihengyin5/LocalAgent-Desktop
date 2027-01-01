@@ -66,12 +66,8 @@ THEMES = {"dark": _DARK, "light": _LIGHT}
 
 def _saved_theme():
     try:
-        # settings.json is DPAPI-encrypted at rest on Windows; reading it
-        # raw would always miss the saved choice there. storage is
-        # standard-library-only, so importing it here cannot cycle.
-        import storage
         path = Path.home() / ".localagent-desktop" / "settings.json"
-        data = storage.read_json(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("theme") in ("dark", "light", "auto"):
             return data["theme"]
     except (OSError, ValueError):
@@ -111,7 +107,7 @@ FONTS = ('"Segoe UI Variable Text","Segoe UI","Noto Sans","Microsoft YaHei UI",'
 MONO = '"Cascadia Mono","Consolas","DejaVu Sans Mono",monospace'
 TYPE = dict(small=12, label=13, body=14, reading=16, heading=20, brand=22)
 SPACE = dict(xs=4, sm=8, md=12, lg=16, xl=20, page=24)
-RADIUS = dict(control=10, card=14, sheet=20)
+RADIUS = dict(item=8, control=10, card=14, sheet=20)
 SHADOW = (24, 5, (2, 9, 20, 72))
 MOTION = dict(hover=130, press=80, panel=190, stream=40, loading=480,
               scroll=300, popup=150, select=170)
@@ -177,20 +173,56 @@ COLLAPSE = 900
 SHORT = 690
 
 _motion = None
+_low_performance = False
+
+
+def set_low_performance(enabled):
+    """Explicit user switch (Settings): solid backdrop, no animation.
+
+    Process-wide like the theme: every widget consults motion_enabled()
+    and GlassBackdrop.activate() at use time, so toggling applies to the
+    running window without a restart. The caller persists the choice.
+    """
+    global _low_performance
+    _low_performance = enabled is True
+    return _low_performance
+
+
+def low_performance():
+    return _low_performance
+
+
+def low_performance_effects(enabled):
+    """What the switch degrades, as data so UI and tests agree."""
+    if enabled:
+        return {"glass": "off", "motion": False, "shadow": False,
+                "stream_ms": 120}
+    return {"glass": "auto", "motion": True, "shadow": True,
+            "stream_ms": MOTION["stream"]}
+
+
+def glass_mode_for(low_perf, override):
+    """Backdrop mode forced by the switch/env, or None to try native.
+
+    Low-performance wins over every override: solid fill, no acrylic
+    blur, no painted lights. Env painted/off keep their old meaning.
+    """
+    if low_perf:
+        return "off"
+    override = (override or "auto").strip().lower()
+    return override if override in ("painted", "off") else None
 
 
 def motion_enabled():
-    """False for painted/off glass, LOCALAGENT_MOTION=off, or when Windows
-    client-area animation is disabled (the OS reduced-motion signal).
-    An explicit LOCALAGENT_MOTION=on overrides both fallbacks, mirroring
-    how LOCALAGENT_THEME overrides the system theme."""
+    """False for low-performance mode, painted/off glass,
+    LOCALAGENT_MOTION=off, or when Windows client-area animation is
+    disabled (the OS reduced-motion signal)."""
     global _motion
-    motion = os.getenv("LOCALAGENT_MOTION", "auto").strip().lower()
-    if motion in ("on", "1", "true"):
-        return True
-    if motion in ("off", "0", "false"):
+    if _low_performance:
         return False
     if os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() in ("off", "painted"):
+        return False
+    if os.getenv("LOCALAGENT_MOTION", "auto").strip().lower() in ("off", "0", "false"):
         return False
     if _motion is not None:
         return _motion

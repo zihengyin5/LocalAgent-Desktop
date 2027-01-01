@@ -1,9 +1,51 @@
 # Changelog
 
-## 0.6.0 · development complete, awaiting release (unreleased)
+## Unreleased · v1.0 in development (version.py remains 0.6.0)
 
-Not published yet. `version.py` now reads `0.6.0`; the latest public release
-is still v0.5.1. Entries below cover the documentation/CI/performance work
+v1.0 is being developed in this tree and is **not released**; no
+1.0.0 or 1.0.0-rc version is claimed. `version.py` stays at `0.6.0`
+until final acceptance, and the latest public release is still
+v0.5.1. Landed so far, all unreleased:
+
+- Chat library: pin/favorite/archive, full-text search with debounce,
+  conversation branches (edit/regenerate with switchable versions),
+  export to Markdown/TXT/JSON with preview, backup and restore.
+- Agent task engine: state machine, event timeline, pause/resume,
+  fingerprint de-duplication, total deadline and call budget, safe
+  retry only for idempotent tools; redacted task history panel.
+- Permissions & privacy center: storage inventory (sizes/counts/
+  switches only), clear controls. Profile files are DPAPI-encrypted
+  at rest on Windows (plaintext JSON elsewhere).
+- Memory: pin, expiry, source/time display, purge of expired entries.
+- Automatic agent planning with a unified tool registry (unknown
+  tools rejected before approval) and a unified model-client layer.
+  The OpenAI-compatible client is a reserved, **not enabled** stub;
+  cloud models stay rejected and nothing is sent off-device by it.
+- Write protection for the app's own export/index writes (preview,
+  backup, atomic replace). There is still **no terminal command tool
+  and no model file-write tool**; desktop actions stay restricted.
+- Knowledge base: multiple libraries, incremental indexing, citation
+  locations, hybrid 70% vector / 30% keyword ranking. Formats: text/
+  Markdown/code/JSON, CSV, Word .docx, Excel .xlsx, and a **PDF
+  text-layer subset only** (no OCR; encrypted/scanned PDFs are
+  reported and skipped, page numbers approximate).
+- Model center: catalog favorites and favorites-only filter, real
+  generation metrics (first token, speed, tokens; unmeasured values
+  are omitted, not invented), two-model side-by-side comparison of
+  installed local models, and opt-in routing *suggestions* that ask
+  before switching and never switch silently or to cloud models.
+- Low-performance / reduced-motion switch in Settings (solid
+  background instead of glass blur, no animation/shadows, slower
+  stream repaint), persisted and applied immediately; the OS
+  reduced-motion signal and `LOCALAGENT_GLASS`/`LOCALAGENT_MOTION`
+  keep working. First-run guidance distinguishes checking / offline /
+  no-model / ready from verified signals only.
+- The Windows build remains **unsigned**.
+
+## 0.6.0 · superseded by v1.0 development (unreleased)
+
+Not published; superseded by the v1.0 development above.
+`version.py` reads `0.6.0`; the latest public release is still v0.5.1. Entries below cover the documentation/CI/performance work
 landed in this tree; feature entries from parallel work belong here too and
 must be added before release rather than reconstructed afterwards.
 

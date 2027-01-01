@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (
     QListWidget, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton, QWidget, QPushButton,
 )
 
-from glass import apply_native_glass, decide_mode
-import design
-from design import LIGHTS, MOTION, RADIUS, SHADOW, THEME, THEME_NAME, motion_enabled
+from glass import apply_native_glass, clear_native_glass, decide_mode
+from design import (LIGHTS, MOTION, RADIUS, SHADOW, THEME, THEME_NAME,
+                    TYPE, glass_mode_for, low_performance, motion_enabled)
 
 class SidebarSplitter(QSplitter):
     def minimumSizeHint(self):
@@ -50,13 +50,20 @@ class GlassBackdrop(QWidget):
 
     def activate(self, hwnd):
         override = os.getenv("LOCALAGENT_GLASS", "auto").strip().lower()
-        if override not in ("painted", "off") and sys.platform == "win32":
-            # Read the live theme name, not the import-time copy: a
-            # set_theme() switch that bypasses Window.apply_theme would
-            # otherwise leave the native dark flag stale.
-            self.native_status = apply_native_glass(
-                hwnd, dark=design.THEME_NAME == "dark")
-        self.mode = decide_mode(sys.platform, override, self.native_status)
+        forced = glass_mode_for(low_performance(), override)
+        if forced == "off":
+            # Solid fill; also stop DWM compositing blur behind it.
+            if sys.platform == "win32":
+                self.native_status = clear_native_glass(hwnd)
+            self.mode = "off"
+            self._background = None
+        elif forced == "painted":
+            self.mode = "painted"
+        else:
+            if sys.platform == "win32":
+                self.native_status = apply_native_glass(
+                    hwnd, dark=THEME_NAME == "dark")
+            self.mode = decide_mode(sys.platform, override, self.native_status)
         self.update()
 
     def _tint_color(self):
@@ -288,7 +295,7 @@ class ModelCardDelegate(QStyledItemDelegate):
             fill, edge = QColor(THEME["card_bg"]), QColor(THEME["card_edge"])
         painter.setBrush(fill)
         painter.setPen(QPen(edge, 1))
-        painter.drawRoundedRect(rect, 13, 13)
+        painter.drawRoundedRect(rect, RADIUS["card"] - 1, RADIUS["card"] - 1)
         if selected:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(THEME["accent"]))
@@ -298,7 +305,7 @@ class ModelCardDelegate(QStyledItemDelegate):
                       "too_big": THEME["error"]}
         fit_color = QColor(fit_colors.get(data.get("fit_key"), THEME["muted"]))
         pill_font = QFont(option.font)
-        pill_font.setPixelSize(11)
+        pill_font.setPixelSize(TYPE["small"])
         pill_font.setBold(True)
         pill_text = str(data.get("fit", ""))
         pill_width = min(150, QFontMetrics(pill_font).horizontalAdvance(pill_text) + 30)
@@ -318,7 +325,7 @@ class ModelCardDelegate(QStyledItemDelegate):
         text_left = rect.left() + 18
         text_right = pill.left() - 12
         name_font = QFont(option.font)
-        name_font.setPixelSize(14)
+        name_font.setPixelSize(TYPE["body"])
         name_font.setBold(True)
         painter.setFont(name_font)
         painter.setPen(QColor(THEME["text"]))
@@ -327,7 +334,7 @@ class ModelCardDelegate(QStyledItemDelegate):
         painter.drawText(QRectF(text_left, rect.top() + 6, text_right - text_left, 22),
                          Qt.AlignVCenter | Qt.AlignLeft, name)
         size_font = QFont(option.font)
-        size_font.setPixelSize(12)
+        size_font.setPixelSize(TYPE["small"])
         size_font.setBold(True)
         painter.setFont(size_font)
         painter.setPen(QColor(THEME["accent"] if selected else THEME["muted"]))
@@ -335,7 +342,7 @@ class ModelCardDelegate(QStyledItemDelegate):
                          Qt.AlignVCenter | Qt.AlignRight, str(data.get("size", "")))
 
         meta_font = QFont(option.font)
-        meta_font.setPixelSize(12)
+        meta_font.setPixelSize(TYPE["small"])
         painter.setFont(meta_font)
         painter.setPen(QColor(THEME["muted"]))
         meta = QFontMetrics(meta_font).elidedText(
@@ -441,17 +448,25 @@ class GlassButton(QPushButton):
         super().__init__(*args)
         self.light = 0
         self.animation = None
-        if motion_enabled():
-            self.animation = QVariantAnimation(self)
-            self.animation.valueChanged.connect(self._highlight)
-            self.pressed.connect(lambda: self._fade(32, "press"))
-            self.released.connect(lambda: self._fade(12 if self.underMouse() else 0))
+        # Connected unconditionally: _fade consults motion_enabled()
+        # live, so the low-performance switch works both ways on
+        # buttons constructed before the toggle.
+        self.pressed.connect(lambda: self._fade(32, "press"))
+        self.released.connect(lambda: self._fade(12 if self.underMouse() else 0))
 
     def _highlight(self, value):
         self.light = value
         self.update()
 
     def _fade(self, value, timing="hover"):
+        if not motion_enabled():
+            if self.animation:
+                self.animation.stop()
+            self._highlight(0)
+            return
+        if self.animation is None:
+            self.animation = QVariantAnimation(self)
+            self.animation.valueChanged.connect(self._highlight)
         if self.animation:
             self.animation.stop()
             self.animation.setDuration(MOTION[timing])

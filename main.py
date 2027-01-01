@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import agent_plan, branches, generation, memory, model_client, skills, task_engine, task_history, tools as toolreg, writeguard
+import agent_plan, branches, generation, memory, model_center, model_client, skills, task_engine, task_history, tools as toolreg, writeguard
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, PrivacyPanel, approval_dialog
 from glass_widgets import (
@@ -432,6 +432,10 @@ class Window(QMainWindow):
         self.directory = STORE.parent
         self.update_state = updater.UpdateState(self.directory)
         self.memory = memory.MemoryStore(self.directory)
+        design.set_low_performance(self.memory.low_performance)
+        self.stream_timer.setInterval(
+            design.low_performance_effects(self.memory.low_performance)
+            ["stream_ms"])
         self.mcp_config = McpConfig(self.directory)
         self.mcp_manager = McpManager(self.mcp_config)
         self.computer = desktop.Desktop(None, self.directory)
@@ -651,7 +655,7 @@ class Window(QMainWindow):
         self.suggest = core.recommend(self.stats)
         self.hasLocalModels = None
         bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar.setSpacing(SPACE["sm"])
         layout.addLayout(bar)
         self.toggleSidebar = QPushButton()
         self.toggleSidebar.setFixedWidth(40)
@@ -675,7 +679,7 @@ class Window(QMainWindow):
         self.catalogButton.clicked.connect(self.open_catalog)
         bar.insertWidget(4, self.catalogButton)
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(SPACE["sm"])
         layout.addLayout(row)
         self.cards = []
         self.rings = []
@@ -718,7 +722,7 @@ class Window(QMainWindow):
         self.cancel.clicked.connect(self.cancelDownload)
         self.retry.clicked.connect(self.retryDownload)
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(SPACE["sm"])
         layout.addLayout(row)
         for widget in (self.transfer, self.cancel, self.retry):
             row.addWidget(widget)
@@ -744,6 +748,7 @@ class Window(QMainWindow):
         layout.addWidget(self.planBar)
         layout.addWidget(self.checklist)
         composer = QFrame()
+        self.composer = composer
         composer.setObjectName("composer")
         shadow(composer)
         compose = QVBoxLayout(composer)
@@ -758,7 +763,7 @@ class Window(QMainWindow):
         self.prompt.textChanged.connect(self.resizePrompt)
         self.prompt.textChanged.connect(self.updateSendState)
         bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar.setSpacing(SPACE["sm"])
         compose.addLayout(bar)
         bar.addSpacing(2)
         self.agent = GlassCheckBox()
@@ -902,6 +907,23 @@ class Window(QMainWindow):
         backdrop = self.centralWidget()
         if isinstance(backdrop, GlassBackdrop):
             backdrop.set_tint(round(percent * .5))
+
+    def apply_low_performance(self, enabled):
+        """Degrade/restore the running window; caller persisted first."""
+        design.set_low_performance(enabled)
+        effects = design.low_performance_effects(enabled)
+        self.stream_timer.setInterval(effects["stream_ms"])
+        if enabled:
+            self.pulse.stop()
+            self.activity.hide()
+            self.composer.setGraphicsEffect(None)
+        elif motion_enabled():
+            shadow(self.composer)
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, GlassBackdrop) \
+                    and widget.window().isVisible():
+                widget.activate(int(widget.window().winId()))
+            widget.update()
 
     def _apply_icons(self):
         """(Re)build every icon pixmap from the current palette.
@@ -1328,15 +1350,20 @@ class Window(QMainWindow):
         self.updateContentLayout()
 
     def updatePlaceholder(self):
-        if self.connected is None:
-            text = self.extra[19]
-        elif not self.connected:
+        state = model_center.onboarding_state(
+            self.connected, self.hasLocalModels)
+        if state == "checking":
+            # Connected but model list not verified yet reads as
+            # checking, never as ready to chat.
+            text = (self.words["guide_checking_models"]
+                    if self.connected else self.extra[19])
+        elif state == "offline":
             text = self.extra[20]
-        elif self.hasLocalModels is False:
+        elif state == "no_model":
             text = self.extra[21]
         else:
-            text = self.extra[22]
-        self.chat.empty_title = self.t[0] if self.connected and self.hasLocalModels is not False else "Ollama"
+            text = self.extra[22] + "\n" + self.words["guide_first_chat"]
+        self.chat.empty_title = self.t[0] if state == "ready" else "Ollama"
         self.chat.setPlaceholderText(text)
         self.chat.setAccessibleDescription(text if not self.messages else "")
 
@@ -1480,19 +1507,26 @@ class Window(QMainWindow):
         self.setStatus(self.words["update_manual"], "success")
 
     def guide(self):
-        # Retry the integrated setup on demand; on platforms without
-        # automatic installation it reports why and the user can still
-        # install manually from ollama.com/download.
-        if sys.platform == "win32":
+        # Connected but no model: the catalog is the honest next step.
+        # Offline: retry integrated setup on Windows; elsewhere the
+        # user installs manually from ollama.com/download.
+        if self.connected and self.hasLocalModels is False:
+            self.open_catalog()
+        elif sys.platform == "win32":
             self.maybe_bootstrap(force=True)
         elif self.confirm(self.extra[9]):
             QDesktopServices.openUrl(QUrl("https://ollama.com/download"))
 
     def updateSetupButton(self):
-        self.install.setVisible(
-            self.connected is False
-            or (sys.platform == "win32" and self.hasLocalModels is False)
-        )
+        state = model_center.onboarding_state(
+            self.connected, self.hasLocalModels)
+        self.install.setVisible(state in ("offline", "no_model"))
+        if hasattr(self, "words"):
+            label = (self.words["guide_get_model"]
+                     if state == "no_model" else self.extra[3])
+            self.install.setText(label)
+            self.install.setToolTip(label)
+            self.install.setAccessibleName(label)
 
     def connection(self, online):
         self.connected = online
@@ -1507,6 +1541,16 @@ class Window(QMainWindow):
         self.check.setVisible(online is False)
         if hasattr(self, "extra"):
             self.updatePlaceholder()
+            # Idle only: never overwrite a busy/error status, and
+            # never claim ready before models are verified.
+            if self.worker is None and self.services.pull is None \
+                    and self.bootstrap_worker is None:
+                state = model_center.onboarding_state(
+                    self.connected, self.hasLocalModels)
+                if state == "offline":
+                    self.setStatus(self.extra[20], "warning")
+                elif state == "no_model":
+                    self.setStatus(self.extra[21], "warning")
 
     def metrics(self, h):
         self.stats = h
@@ -1972,6 +2016,21 @@ class Window(QMainWindow):
         if core.known_non_chat(self.model.currentText()):
             self.setStatus(self.words["local_model"], "warning")
             return True
+        if self.memory.routing_suggestions and not attached:
+            # Suggestion only: ask first, switch only on confirmation.
+            # Candidates are verified installed local models; the
+            # manual selection stands whenever the user declines.
+            suggestion = model_center.suggest_route(
+                s, self.model.currentText().strip(),
+                self.installed_models, core.MODEL_CATALOG,
+                core.catalog_budget(self.stats))
+            if suggestion:
+                reason = self.words.get(
+                    "route_reason_" + suggestion["reason"],
+                    self.words["route_task_" + suggestion["task"]])
+                if self.confirm(self.words["route_suggest"].format(
+                        model=suggestion["model"], reason=reason)):
+                    self.model.setCurrentText(suggestion["model"])
         try:
             self.memory.set_model(self.model.currentText().strip())
         except (OSError, ValueError):
@@ -2384,6 +2443,8 @@ class Window(QMainWindow):
         self.hasLocalModels = bool(chat)
         self.updateSetupButton()
         self.updatePlaceholder()
+        if not chat:
+            self.setStatus(self.extra[21], "warning")
         selected = self.model.currentText().strip()
         self.model.clear()
         self.model.addItems(names)
@@ -2588,6 +2649,11 @@ class Window(QMainWindow):
             status = " · ".join(warnings) or self.t[6]
             if worker.kind == "chat" and self._last_metrics:
                 status += " · " + self._last_metrics
+            if worker.kind in ("refresh", "delete") \
+                    and self.hasLocalModels is False and not warnings:
+                # Verified: connected, but nothing to chat with yet.
+                status = self.extra[21]
+                warnings.append(status)
             self.setStatus(status, "warning" if warnings else "success")
         if self.closing:
             self.closing = False

@@ -1,9 +1,10 @@
 # Roadmap
 
-Version status: **0.6.0 development is complete and awaiting release
-(unpublished)**; `version.py` reads `0.6.0`. The latest public release is
-v0.5.1. Dates are not promised for any item
-below; priorities depend on reproducible issues and maintainer review.
+Version status: **v1.0 is in development in this tree and is not
+released**; `version.py` deliberately remains `0.6.0` (no 1.0.0-rc
+claim) until final acceptance. The latest public release is v0.5.1.
+Dates are not promised for any item below; priorities depend on
+reproducible issues and maintainer review.
 
 ## Released · v0.1.0
 
@@ -29,7 +30,24 @@ Latest public release: liquid-glass settings panel, smoother scrolling, model ca
 
 See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions carried into 0.6.0.
 
-## Development complete, awaiting release · v0.6.0
+## In development · v1.0 (unreleased, version.py 0.6.0)
+
+Landed in tree (see CHANGELOG "Unreleased"): chat library with
+branches/export, agent task engine + history, privacy center, memory
+pin/expiry, automatic planning + tool registry + model-client layer
+(OpenAI-compatible reserved but not enabled), write protection (no
+terminal/file-write tool), multi-library knowledge base (PDF is a
+text-layer subset, no OCR), model favorites/comparison/routing
+suggestions, low-performance mode, first-run guidance states.
+
+Still open before any v1.0 release claim: final independent security
+audit, Windows real-device acceptance (glass/low-performance toggle,
+800×600 panels, IME, F8, desktop clicks), CI confirmation for recent
+batches, screenshot refresh, and code signing (build remains
+unsigned). Voice input/output and phone remote access are deferred
+unless they can meet the same local-first safety bar.
+
+## Superseded · v0.6.0 (unreleased)
 
 - Documentation: consistent version status in all three READMEs, install tutorial, troubleshooting, objective comparison table, screenshot provenance, architecture diagram, [signing evaluation](docs/signing.md).
 - CI: dependency vulnerability scanning (`pip-audit`), coverage reporting, Dependabot for pip and Actions, issue/PR templates. Workflow changes are local until pushed with workflow permission.

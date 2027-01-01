@@ -128,6 +128,8 @@ class MemoryStore:
             directory / "settings.json", {"memory_enabled": True},
             lambda d: isinstance(d, dict) and isinstance(d.get("memory_enabled"), bool)
             and type(d.get("embeddings", False)) is bool
+            and type(d.get("low_performance", False)) is bool
+            and type(d.get("routing_suggestions", False)) is bool
             and (d.get("glass_opacity") is None
                  or type(d.get("glass_opacity")) in (int, float))
             and d.get("language") in (None, "中文", "English", "日本語")
@@ -235,6 +237,34 @@ class MemoryStore:
     def set_theme(self, value):
         if value in ("auto", "dark", "light") and value != self.theme:
             self.settings.commit(dict(self.settings.data, theme=value))
+
+    @property
+    def low_performance(self):
+        """Explicit low-performance / reduced-motion switch; off by
+        default, persisted in settings.json like the theme."""
+        if self.settings.error:
+            return False
+        return self.settings.data.get("low_performance") is True
+
+    def set_low_performance(self, value):
+        value = value is True
+        if value != self.low_performance:
+            self.settings.commit(
+                dict(self.settings.data, low_performance=value))
+
+    @property
+    def routing_suggestions(self):
+        """Suggestion-only model routing; off by default. When on, a
+        send may ask before switching — it never switches silently."""
+        if self.settings.error:
+            return False
+        return self.settings.data.get("routing_suggestions") is True
+
+    def set_routing_suggestions(self, value):
+        value = value is True
+        if value != self.routing_suggestions:
+            self.settings.commit(
+                dict(self.settings.data, routing_suggestions=value))
 
     def set_semantic(self, enabled):
         self.settings.commit(dict(self.settings.data, embeddings=bool(enabled)))

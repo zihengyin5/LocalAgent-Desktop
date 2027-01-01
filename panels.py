@@ -4,6 +4,8 @@ import sys
 import time
 import core
 import embeddings
+import model_center
+import model_client
 import privacy
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker, Signal
@@ -274,6 +276,57 @@ LABELS = {
     "kb_hybrid": ("Hybrid ranking: 70% vector similarity + 30% keyword (TF-IDF); keyword-only without an embedding model.",
                   "混合排序：向量相似度 70% + 关键词（TF-IDF）30%；无向量模型时仅关键词。",
                   "ハイブリッド順位：ベクトル類似度70% + キーワード（TF-IDF）30%。埋め込みモデルがない場合はキーワードのみ。"),
+    "low_performance": ("Low-performance mode · reduce motion",
+                        "低性能模式 · 减少动态效果",
+                        "低性能モード · 動きを減らす"),
+    "low_performance_hint": ("Solid background instead of glass blur, no animations or shadows. Applies immediately; turn it off to restore glass.",
+                             "用纯色背景代替玻璃模糊，关闭动画与阴影。立即生效，关闭后恢复玻璃效果。",
+                             "ガラスのぼかしの代わりに単色背景にし、アニメーションと影を止めます。すぐ適用され、オフでガラスに戻ります。"),
+    "routing_suggestions": ("Model routing suggestions (ask first)",
+                            "模型路由建议（先询问）",
+                            "モデルルーティング提案（確認してから）"),
+    "routing_hint": ("Off by default. When on, sending may suggest a better-fitting installed local model for code, vision, reasoning or very long/short prompts. It never switches without your confirmation and never uses cloud models.",
+                     "默认关闭。开启后，发送代码、看图、推理或超长/超短内容时可能建议更合适的已安装本地模型。未经你确认绝不切换，也绝不用云端模型。",
+                     "初期状態はオフ。オンにすると、コード・画像・推論・長文/短文の送信時に、導入済みローカルモデルの提案が出ることがあります。確認なしに切り替えず、クラウドモデルは使いません。"),
+    "guide_get_model": ("Get a model", "获取模型", "モデルを取得"),
+    "guide_checking_models": ("Ollama connected. Checking installed models…",
+                              "Ollama 已连接，正在确认已安装模型…",
+                              "Ollama 接続済み。導入済みモデルを確認中…"),
+    "guide_first_chat": ("Try asking: Explain quantum computing in one sentence.",
+                         "可以先试着问：用一句话解释量子计算。",
+                         "試しに聞いてみてください：量子コンピュータを一文で説明して。"),
+    "compare": ("Compare models", "模型对比", "モデル比較"),
+    "compare_hint": ("Pick two installed local models; the same prompt runs on each in turn and answers show side by side. Your selected chat model does not change. Cancel takes effect between models (a running request finishes or times out).",
+                     "选择两个已安装的本地模型，同一问题依次运行，回答并排展示。当前聊天模型不会被切换。取消在两个模型之间生效（正在运行的请求会完成或超时）。",
+                     "導入済みローカルモデルを2つ選び、同じ質問を順に実行して回答を並べて表示します。選択中のチャットモデルは変わりません。中止はモデル間でのみ効きます（実行中のリクエストは完了かタイムアウトまで続きます）。"),
+    "compare_prompt": ("Prompt for both models", "给两个模型的问题", "両モデルへの質問"),
+    "compare_run": ("Run comparison", "开始对比", "比較を実行"),
+    "compare_cancel": ("Cancel", "取消", "中止"),
+    "compare_need_two": ("Install at least two local chat models to compare.",
+                         "至少安装两个本地聊天模型才能对比。",
+                         "比較にはローカルチャットモデルが2つ以上必要です。"),
+    "compare_running": ("Running {model}…", "正在运行 {model}…", "{model} を実行中…"),
+    "compare_failed": ("Failed: {error}", "失败：{error}", "失敗：{error}"),
+    "compare_cancelled": ("Cancelled before this model ran.",
+                          "在运行此模型前已取消。",
+                          "このモデルの実行前に中止しました。"),
+    "compare_done": ("Done in {seconds}s · {chars} chars",
+                     "完成 · {seconds}s · {chars} 字",
+                     "完了 · {seconds}s · {chars} 文字"),
+    "route_suggest": ("{model} may fit better ({reason}). Switch to it?",
+                      "{model} 可能更合适（{reason}）。要切换到它吗？",
+                      "{model} が向いているかもしれません（{reason}）。切り替えますか？"),
+    "route_task_code": ("code", "代码", "コード"),
+    "route_task_vision": ("vision", "看图", "画像"),
+    "route_task_reasoning": ("reasoning", "推理", "推論"),
+    "route_task_general": ("", "", ""),
+    "route_reason_fit": ("the current model may not fit this machine's memory",
+                         "当前模型可能超出本机内存",
+                         "現在のモデルはこのPCのメモリに収まらない可能性があります"),
+    "route_reason_long": ("long prompt", "长内容", "長文"),
+    "route_reason_short": ("short prompt, a smaller model answers faster",
+                           "短内容，小模型回答更快",
+                           "短文のため小さいモデルの方が速く答えます"),
     "index_replace": ("Replace the current index ({count} files from {root}) with {folder}? Source files are not modified. If indexing fails, the previous index is kept.",
                       "用 {folder} 替换当前索引（{root} 的 {count} 个文件）？源文件不会被修改。索引失败时保留原索引。",
                       "現在の索引（{root} の {count} ファイル）を {folder} に置換しますか？元ファイルは変更されません。失敗時は元の索引を保持します。"),
@@ -1170,6 +1223,22 @@ class SettingsPanel(Panel):
         theme_hint = QLabel(self.words["theme_hint"])
         theme_hint.setObjectName("notice")
         self.body.addWidget(theme_hint)
+        self.low_performance = GlassCheckBox(self.words["low_performance"])
+        self.low_performance.setChecked(self.window.memory.low_performance)
+        self.low_performance.toggled.connect(self.change_low_performance)
+        self.body.addWidget(self.low_performance)
+        low_hint = QLabel(self.words["low_performance_hint"])
+        low_hint.setObjectName("notice")
+        low_hint.setWordWrap(True)
+        self.body.addWidget(low_hint)
+        self.routing = GlassCheckBox(self.words["routing_suggestions"])
+        self.routing.setChecked(self.window.memory.routing_suggestions)
+        self.routing.toggled.connect(self.change_routing)
+        self.body.addWidget(self.routing)
+        routing_hint = QLabel(self.words["routing_hint"])
+        routing_hint.setObjectName("notice")
+        routing_hint.setWordWrap(True)
+        self.body.addWidget(routing_hint)
         self.body.addStretch(1)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -1224,9 +1293,213 @@ class SettingsPanel(Panel):
         if apply is not None:
             apply(choice)
 
+    def change_low_performance(self, checked):
+        if not self.commit(
+                lambda: self.window.memory.set_low_performance(checked)):
+            with QSignalBlocker(self.low_performance):
+                self.low_performance.setChecked(
+                    self.window.memory.low_performance)
+            return
+        # Persisted; now degrade/restore the running window at once.
+        apply = getattr(self.window, "apply_low_performance", None)
+        if apply is not None:
+            apply(checked)
+        self.backdrop.activate(int(self.winId()))
+
+    def change_routing(self, checked):
+        if not self.commit(
+                lambda: self.window.memory.set_routing_suggestions(checked)):
+            with QSignalBlocker(self.routing):
+                self.routing.setChecked(
+                    self.window.memory.routing_suggestions)
+
     def reset_opacity(self):
         self.slider.setValue(GLASS_OPACITY["default"])
         self.save_opacity()
+
+
+class CompareWorker(QThread):
+    """Sequential same-prompt runs on two installed local models.
+
+    chat_once has no mid-request cancel, so cancellation is checked
+    between models and a result that lands after cancel is reported
+    as cancelled, never shown as a fresh answer. The manually
+    selected chat model is untouched: models run by name only.
+    """
+
+    progress = Signal(str)
+    done = Signal(list)
+
+    def __init__(self, models, prompt):
+        super().__init__()
+        self.models = models
+        self.prompt = prompt
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        results = []
+        for model in self.models:
+            if self.cancel_event.is_set():
+                results.append({"model": model, "status": "cancelled"})
+                continue
+            self.progress.emit(model)
+            started = time.monotonic()
+            try:
+                text = model_client.select_client().chat_once(
+                    model, [{"role": "user", "content": self.prompt}],
+                    timeout=(2, 120))
+            except Exception as exc:
+                status = "cancelled" if self.cancel_event.is_set() else "error"
+                results.append({"model": model, "status": status,
+                                "error": str(exc)[:400],
+                                "elapsed": time.monotonic() - started})
+                continue
+            if self.cancel_event.is_set():
+                results.append({"model": model, "status": "cancelled",
+                                "elapsed": time.monotonic() - started})
+            else:
+                results.append({"model": model, "status": "ok", "text": text,
+                                "elapsed": time.monotonic() - started})
+        self.done.emit(model_center.compare_rows(results))
+
+
+class ComparePanel(Panel):
+    """Two installed models, one prompt, side-by-side answers."""
+
+    def __init__(self, window, installed):
+        super().__init__(window, "compare")
+        self.installed = [name for name in installed
+                          if not core.known_non_chat(name)
+                          and not core.cloud_model(name)]
+        self.worker = None
+        self.notice.setText(self.words["compare_hint"]
+                            if len(self.installed) >= 2
+                            else self.words["compare_need_two"])
+        self.pickers = []
+        picker_row = QHBoxLayout()
+        picker_row.setSpacing(SPACE["sm"])
+        for index in range(2):
+            picker = GlassComboBox()
+            picker.addItems(self.installed)
+            if len(self.installed) > index:
+                picker.setCurrentIndex(index)
+            picker.setAccessibleName(self.words["compare"])
+            self.pickers.append(picker)
+            picker_row.addWidget(picker, 1)
+        self.body.addLayout(picker_row)
+        self.prompt = QPlainTextEdit()
+        self.prompt.setPlaceholderText(self.words["compare_prompt"])
+        self.prompt.setAccessibleName(self.words["compare_prompt"])
+        self.prompt.setMaximumHeight(72)
+        self.body.addWidget(self.prompt)
+        self.run_button = self.button("compare_run", self.run_compare)
+        self.run_button.setObjectName("primary")
+        self.cancel_button = self.button("compare_cancel", self.cancel_compare)
+        self.cancel_button.setEnabled(False)
+        self.row(self.run_button, self.cancel_button)
+        columns = QHBoxLayout()
+        columns.setSpacing(SPACE["sm"])
+        self.outputs = []
+        self.output_labels = []
+        for _index in range(2):
+            column = QVBoxLayout()
+            label = QLabel()
+            label.setObjectName("sectionTitle")
+            output = QPlainTextEdit()
+            output.setReadOnly(True)
+            column.addWidget(label)
+            column.addWidget(output, 1)
+            self.output_labels.append(label)
+            self.outputs.append(output)
+            columns.addLayout(column, 1)
+        self.body.addLayout(columns, 1)
+        self.prompt.textChanged.connect(self._refresh_enabled)
+        self._refresh_enabled()
+
+    def _refresh_enabled(self):
+        running = self.worker is not None
+        self.run_button.setEnabled(
+            not running and len(self.installed) >= 2
+            and bool(self.prompt.toPlainText().strip()))
+        self.cancel_button.setEnabled(running)
+        for picker in self.pickers:
+            picker.setEnabled(not running)
+        self.prompt.setEnabled(not running)
+
+    def run_compare(self):
+        prompt = self.prompt.toPlainText().strip()
+        if not prompt or self.worker is not None:
+            return
+        try:
+            pair = model_center.validate_compare(
+                [picker.currentText() for picker in self.pickers],
+                self.installed)
+        except ValueError as exc:
+            self.notice.setText(self.words["compare_need_two"]
+                                if len(self.installed) < 2 else str(exc))
+            return
+        for label, output, model in zip(
+                self.output_labels, self.outputs, pair):
+            label.setText(model)
+            output.clear()
+        self.worker = CompareWorker(pair, prompt)
+        self.worker.progress.connect(
+            lambda model: self.notice.setText(
+                self.words["compare_running"].format(model=model)))
+        self.worker.done.connect(self.compare_done)
+        self.worker.finished.connect(self._worker_finished)
+        self._refresh_enabled()
+        self.worker.start()
+
+    def cancel_compare(self):
+        if self.worker is not None:
+            self.worker.cancel()
+            self.cancel_button.setEnabled(False)
+
+    def compare_done(self, rows):
+        for label, output, row in zip(
+                self.output_labels, self.outputs, rows):
+            label.setText(row["model"])
+            if row["status"] == "ok":
+                output.setPlainText(row["text"])
+                self.notice.setText(self.words["compare_done"].format(
+                    seconds=row["elapsed"], chars=row["chars"]))
+            elif row["status"] == "cancelled":
+                output.setPlainText(self.words["compare_cancelled"])
+            else:
+                output.setPlainText(self.words["compare_failed"].format(
+                    error=row["error"] or row["status"]))
+
+    def _worker_finished(self):
+        worker, self.worker = self.worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self._refresh_enabled()
+
+    def done(self, result):
+        # Closing mid-run cancels between models. A request already
+        # in flight can outlive the dialog (chat_once timeout 120s),
+        # so hand the worker to the main window instead of letting
+        # it be destroyed while running; its signals are detached.
+        if self.worker is not None:
+            worker = self.worker
+            worker.cancel()
+            if not worker.wait(3000):
+                for signal in (worker.progress, worker.done,
+                               worker.finished):
+                    try:
+                        signal.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+                self.window._compare_worker = worker
+                worker.finished.connect(
+                    lambda: setattr(self.window, "_compare_worker", None))
+                worker.finished.connect(worker.deleteLater)
+            self.worker = None
+        super().done(result)
 
 
 class ModelCatalogPanel(Panel):
@@ -1265,9 +1538,10 @@ class ModelCatalogPanel(Panel):
         self.download = self.button("catalog_download", self.choose)
         self.download.setObjectName("primary")
         self.favorite = self.button("catalog_favorite", self.toggle_favorite)
+        self.compare = self.button("compare", self.open_compare)
         self.entries.currentItemChanged.connect(
             lambda item, _old: self._selection_changed(item))
-        self.row(self.download, self.favorite)
+        self.row(self.download, self.favorite, self.compare)
         self.refresh()
 
     def _selection_changed(self, item):
@@ -1331,6 +1605,14 @@ class ModelCatalogPanel(Panel):
         bar.setValue(min(scroll, bar.maximum()))
         self.entries._scroll_target = bar.value()
         self._selection_changed(self.entries.currentItem())
+
+    def open_compare(self):
+        # Verified installs only; the catalog itself lists downloads.
+        panel = ComparePanel(self.window, list(self.window.installed_models))
+        try:
+            panel.exec()
+        finally:
+            panel.deleteLater()
 
     def choose(self):
         item = self.entries.currentItem()

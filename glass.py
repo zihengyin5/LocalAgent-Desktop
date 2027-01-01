@@ -9,9 +9,11 @@ DWMWA_BORDER_COLOR = 34
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMWCP_ROUND = 2
 DWMWA_COLOR_NONE = 0xFFFFFFFE
+DWMSBT_NONE = 1
 DWMSBT_MAINWINDOW = 2
 DWMSBT_TRANSIENTWINDOW = 3
 WCA_ACCENT_POLICY = 19
+ACCENT_DISABLED = 0
 ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 
 
@@ -106,3 +108,39 @@ def apply_native_glass(hwnd: int, *, dark: bool, backdrop: str = "acrylic",
         return "unavailable: Windows rejected both backdrops"
     except Exception as exc:
         return f"unavailable: {exc}"
+
+
+def clear_native_glass(hwnd: int) -> str:
+    """Best-effort removal of a previously applied native backdrop.
+
+    Used when low-performance mode turns on mid-session: the solid
+    fill would hide acrylic anyway, but DWM should stop compositing
+    the blur behind it. Failure is harmless and reported, not raised.
+    """
+    if sys.platform != "win32":
+        return "unavailable: not Windows"
+    if not hwnd:
+        return "unavailable: invalid HWND"
+    cleared = False
+    try:
+        dwm = ct.WinDLL("dwmapi")
+        attribute = dwm.DwmSetWindowAttribute
+        attribute.argtypes = [ct.c_void_p, ct.c_uint32, ct.c_void_p, ct.c_uint32]
+        attribute.restype = ct.c_int32
+        data = ct.c_uint32(DWMSBT_NONE)
+        cleared = attribute(
+            hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ct.byref(data),
+            ct.sizeof(data)) >= 0
+    except (AttributeError, OSError):
+        pass
+    try:
+        apply = ct.WinDLL("user32").SetWindowCompositionAttribute
+        apply.argtypes = [ct.c_void_p, ct.POINTER(WINDOWCOMPOSITIONATTRIBDATA)]
+        apply.restype = ct.c_int32
+        policy = ACCENT_POLICY(ACCENT_DISABLED, 0, 0, 0)
+        data = WINDOWCOMPOSITIONATTRIBDATA(
+            WCA_ACCENT_POLICY, ct.pointer(policy), ct.sizeof(policy))
+        cleared = bool(apply(hwnd, ct.byref(data))) or cleared
+    except (AttributeError, OSError):
+        pass
+    return "cleared" if cleared else "unavailable: Windows rejected clear"

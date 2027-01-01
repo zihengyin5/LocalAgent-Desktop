@@ -48,6 +48,8 @@ python main.py
 
 Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Open **Model catalog** to browse 39 downloadable models (general / reasoning / vision / code / embedding) as smooth-scrolling cards with approximate sizes and a fit check against this machine's memory, or click **Pull model** for a typed tag, confirm the download, then **Refresh**, select the model and press Enter to send or Shift+Enter for a new line. Downloads require internet and disk space. If memory runs low, use a smaller model.
 
+**Appearance:** The main window and panels (including the model catalog) use liquid glass — native Windows acrylic where available, painted glass elsewhere. Sidebar **Settings** adjusts glass opacity (30–95%) with live preview; the choice persists in `settings.json`.
+
 **Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. When a newer release exists it shows the release notes and, after you confirm, downloads `LocalAgent.exe`, verifies the SHA-256 digest GitHub publishes for the asset, then closes, replaces itself and reopens — no manual delete/re-download. Source/dev copies and protected install folders get the verified file opened instead of an automatic replace.
 
 ## Control and privacy

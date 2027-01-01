@@ -33,6 +33,17 @@ LIGHTS = (
     (0.35, 1.08, .72, .64, -15, "#283f5d"),
     (1.03, 1.05, .54, .64, -20, "#195159"),
 )
+GLASS_OPACITY = dict(default=62, minimum=30, maximum=95)
+
+
+def clamp_glass_opacity(value):
+    """Panel glass opacity percent; anything unusable falls back to default."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return GLASS_OPACITY["default"]
+    return max(GLASS_OPACITY["minimum"],
+               min(GLASS_OPACITY["maximum"], round(value)))
+
+
 SIDEBAR = (212, 244, 312)
 PANEL_SIZE = (620, 490)
 COMPACT = 980

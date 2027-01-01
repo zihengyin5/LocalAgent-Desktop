@@ -4,7 +4,9 @@ import os
 import sys
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QRectF, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QGraphicsDropShadowEffect, QListView,
@@ -24,12 +26,26 @@ class SidebarSplitter(QSplitter):
 
 
 class GlassBackdrop(QWidget):
-    def __init__(self):
+    """Liquid-glass surface: native acrylic, painted lights, or solid.
+
+    ``tint`` is the dark-glass opacity percent painted over the backdrop
+    (None keeps the surface fully clear over native acrylic). ``rounded``
+    clips to a sheet radius with a bright rim, for floating panels.
+    """
+
+    def __init__(self, tint=None, rounded=False):
         super().__init__()
         self.mode = "off"
+        self.tint = tint
+        self.rounded = rounded
         self._background = None
         self.native_status = "not requested"
         self.setAutoFillBackground(False)
+
+    def set_tint(self, tint):
+        if tint != self.tint:
+            self.tint = tint
+            self.update()
 
     def activate(self, hwnd):
         override = os.getenv("LOCALAGENT_GLASS", "auto").strip().lower()
@@ -38,24 +54,46 @@ class GlassBackdrop(QWidget):
         self.mode = decide_mode(sys.platform, override, self.native_status)
         self.update()
 
+    def _tint_color(self):
+        return QColor(13, 22, 34, round(255 * self.tint / 100))
+
     def paintEvent(self, event):
-        if self.mode == "native":
-            return
         with QPainter(self) as target:
+            target.setRenderHint(QPainter.Antialiasing)
+            path = None
+            if self.rounded:
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5),
+                                    RADIUS["sheet"], RADIUS["sheet"])
+                target.setClipPath(path)
             if self.mode == "off":
                 self._background = None
                 target.fillRect(event.rect(), QColor(THEME["window"]))
-                return
-            ratio = self.devicePixelRatioF()
-            size = self.size() * ratio
-            if (self._background is None or self._background.size() != size
-                    or self._background.devicePixelRatio() != ratio):
-                self._background = QPixmap(size)
-                self._background.setDevicePixelRatio(ratio)
-                self._background.fill(QColor(THEME["window"]))
-                with QPainter(self._background) as painter:
-                    self._paint_lights(painter)
-            target.drawPixmap(0, 0, self._background)
+            elif self.mode == "native":
+                if self.tint is not None:
+                    target.fillRect(event.rect(), self._tint_color())
+            else:
+                ratio = self.devicePixelRatioF()
+                size = self.size() * ratio
+                if (self._background is None or self._background.size() != size
+                        or self._background.devicePixelRatio() != ratio):
+                    self._background = QPixmap(size)
+                    self._background.setDevicePixelRatio(ratio)
+                    self._background.fill(QColor(THEME["window"]))
+                    with QPainter(self._background) as painter:
+                        self._paint_lights(painter)
+                target.drawPixmap(0, 0, self._background)
+                if self.tint is not None:
+                    # Painted lights already carry the window color; a gentler
+                    # wash keeps the opacity slider visible without going flat.
+                    wash = self._tint_color()
+                    wash.setAlpha(round(wash.alpha() * .45))
+                    target.fillRect(event.rect(), wash)
+            if path is not None:
+                target.setClipping(False)
+                target.setPen(QPen(QColor(233, 246, 255, 79), 1))
+                target.setBrush(Qt.NoBrush)
+                target.drawPath(path)
 
     def _paint_lights(self, painter):
         for x, y, rx, ry, angle, color in LIGHTS:

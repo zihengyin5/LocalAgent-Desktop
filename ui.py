@@ -5,7 +5,14 @@ QWidget {color:%(text)s; font-family:%(fonts)s; font-size:%(body)dpx;}
 QMainWindow,QWidget#workspace,QLabel,QCheckBox,QSplitter {background:transparent;}
 QDialog,QMessageBox,QMenu,QComboBox QAbstractItemView,QToolTip {
     background:%(surface)s;color:%(text)s;selection-background-color:%(selected)s;selection-color:white;}
+QDialog#glassPanel,QWidget#glassBackdrop {background:transparent;}
 QToolTip {padding:5px;border:1px solid %(border)s;}
+QSlider::groove:horizontal {height:6px;border-radius:3px;background:%(field)s;border:1px solid %(edge)s;}
+QSlider::sub-page:horizontal {border-radius:3px;background:rgba(129,230,207,120);}
+QSlider::handle:horizontal {width:20px;height:20px;margin:-8px 0;border-radius:10px;
+    background:%(accent)s;border:1px solid %(rim)s;}
+QSlider::handle:horizontal:hover {background:%(accent_hover)s;}
+QSlider:focus {border:1px solid %(accent)s;border-radius:8px;}
 QMenu::item:selected {background:%(selected)s;}
 QWidget#sidebar,QFrame#composer,QFrame#usage,QTextBrowser {
     background:%(sheet)s;border:1px solid %(edge)s;border-top-color:%(rim)s;border-radius:%(sheet_radius)dpx;}
@@ -27,7 +34,7 @@ QPushButton:enabled:pressed {background:%(pressed)s;}
 QListWidget {background:transparent;border:1px solid transparent;border-radius:%(control_radius)dpx;outline:none;}
 QListWidget#steps::indicator {width:14px;height:14px;border-radius:4px;border:1px solid %(border_strong)s;background:%(field)s;}
 QListWidget#steps::indicator:checked {background:%(accent)s;border:2px solid %(ink)s;}
-QDialog QListWidget,QListWidget#steps {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(24,40,60,128),stop:1 %(field)s);border-color:%(edge)s;border-radius:14px;padding:5px;}
+QDialog QListWidget,QListWidget#steps {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,16),stop:1 rgba(8,19,34,72));border-color:%(edge)s;border-top-color:%(rim)s;border-radius:14px;padding:5px;}
 QListWidget#catalogList::item {padding:0;margin:0;background:transparent;border:0;}
 QListWidget#catalogList::item:selected,QListWidget#catalogList::item:hover {background:transparent;color:%(text)s;}
 QComboBox QAbstractItemView {border:1px solid %(border)s;border-radius:12px;padding:5px;outline:none;}

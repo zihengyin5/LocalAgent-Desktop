@@ -7,10 +7,13 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QListWidgetItem, QPlainTextEdit, QVBoxLayout,
+    QListWidgetItem, QPlainTextEdit, QSlider, QVBoxLayout,
 )
-from glass_widgets import GlassCheckBox, GlassButton as QPushButton, MODEL_CARD_ROLE, ModelCardDelegate, SmoothListWidget
-from design import MOTION, PANEL_SIZE, SPACE, motion_enabled
+from glass_widgets import (
+    GlassBackdrop, GlassCheckBox, GlassButton as QPushButton, MODEL_CARD_ROLE,
+    ModelCardDelegate, SmoothListWidget,
+)
+from design import GLASS_OPACITY, MOTION, PANEL_SIZE, SPACE, clamp_glass_opacity, motion_enabled
 from PySide6.QtCore import QPropertyAnimation
 from knowledge import KnowledgeIndex
 from memory import normalize
@@ -82,6 +85,12 @@ LABELS = {
                           "当前模型不支持工具，已不联网直接回答。要联网搜索请换支持工具的模型，如 qwen2.5:7b。",
                           "このモデルはツール非対応のため、Webなしで回答しました。Web検索には qwen2.5:7b など対応モデルを選んでください。"),
     "catalog": ("Model catalog", "模型目录", "モデルカタログ"),
+    "settings": ("Settings", "设置", "設定"),
+    "glass_opacity": ("Glass opacity", "玻璃不透明度", "ガラスの不透明度"),
+    "glass_opacity_hint": ("Lower is clearer and more see-through; higher is easier to read. Applies to the main window and panels such as the model catalog.",
+                           "越低越通透，越高越清晰。作用于主窗口和模型目录等面板，拖动即时预览。",
+                           "低いほど透け感が強く、高いほど読みやすくなります。メイン画面とモデルカタログなどのパネルに適用されます。"),
+    "glass_reset": ("Reset to default", "恢复默认", "デフォルトに戻す"),
     "update_check": ("Check for updates", "检查更新", "更新を確認"),
     "update_checking": ("Checking for updates…", "正在检查更新…", "更新を確認中…"),
     "update_latest": ("You are on the latest version", "已是最新版本", "最新バージョンです"),
@@ -127,14 +136,24 @@ def labels(language):
 
 
 class Panel(QDialog):
+    """Floating liquid-glass sheet: native acrylic on Windows, painted
+    lights elsewhere, tinted by the user's glass-opacity setting."""
+
     def __init__(self, window, title):
         super().__init__(window)
         self.window = window
         self.words = window.words
         self.setWindowTitle(self.words[title])
+        self.setObjectName("glassPanel")
+        self.setAttribute(Qt.WA_TranslucentBackground)
         area = window.screen().availableGeometry()
         self.resize(min(PANEL_SIZE[0], area.width()), min(PANEL_SIZE[1], area.height()))
-        self.body = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.backdrop = GlassBackdrop(tint=self.glass_opacity(), rounded=True)
+        self.backdrop.setObjectName("glassBackdrop")
+        outer.addWidget(self.backdrop)
+        self.body = QVBoxLayout(self.backdrop)
         self.body.setContentsMargins(*([SPACE["xl"]] * 4))
         self.body.setSpacing(SPACE["md"])
         heading = QLabel(self.words[title])
@@ -153,6 +172,14 @@ class Panel(QDialog):
         self.notice.setTextFormat(Qt.PlainText)
         self.notice.setWordWrap(True)
         self.body.addWidget(self.notice)
+
+    def glass_opacity(self):
+        store = getattr(self.window, "memory", None)
+        return clamp_glass_opacity(getattr(store, "glass_opacity", None))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.backdrop.activate(int(self.winId()))
 
     def row(self, *widgets):
         layout = QHBoxLayout()
@@ -617,6 +644,56 @@ class DesktopPanel(Panel):
     def clear(self):
         if self.commit(lambda: self.computer.log.commit([])):
             self.entries.clear()
+
+
+class SettingsPanel(Panel):
+    """Appearance settings. The slider previews live on this panel and the
+    main window, then persists to settings.json (debounced)."""
+
+    def __init__(self, window):
+        super().__init__(window, "settings")
+        self.notice.setText(self.words["glass_opacity_hint"])
+        self.value = QLabel()
+        self.value.setObjectName("metric")
+        heading = QLabel(self.words["glass_opacity"])
+        heading.setObjectName("sectionTitle")
+        self.row(heading, self.value)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setObjectName("glassOpacity")
+        self.slider.setRange(GLASS_OPACITY["minimum"], GLASS_OPACITY["maximum"])
+        self.slider.setSingleStep(1)
+        self.slider.setPageStep(5)
+        self.slider.setAccessibleName(self.words["glass_opacity"])
+        self.slider.setValue(self.glass_opacity())
+        self.body.addWidget(self.slider)
+        self.reset = self.button("glass_reset", self.reset_opacity)
+        self.body.addWidget(self.reset)
+        self.body.addStretch(1)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(250)
+        self._save_timer.timeout.connect(self.save_opacity)
+        self.slider.valueChanged.connect(self.preview)
+        self.slider.sliderReleased.connect(self.save_opacity)
+        self.preview(self.slider.value())
+
+    def preview(self, value):
+        value = clamp_glass_opacity(value)
+        self.value.setText(f"{value}%")
+        self.backdrop.set_tint(value)
+        apply = getattr(self.window, "apply_glass_opacity", None)
+        if apply is not None:
+            apply(value)
+        if value != self.glass_opacity():
+            self._save_timer.start()
+
+    def save_opacity(self):
+        self._save_timer.stop()
+        self.commit(lambda: self.window.memory.set_glass_opacity(self.slider.value()))
+
+    def reset_opacity(self):
+        self.slider.setValue(GLASS_OPACITY["default"])
+        self.save_opacity()
 
 
 class ModelCatalogPanel(Panel):

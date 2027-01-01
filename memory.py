@@ -6,6 +6,7 @@ from embeddings import lexical, VectorIndex
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from design import clamp_glass_opacity
 from privacy import sensitive
 from storage import JsonFile, PROFILE, valid_text
 
@@ -88,7 +89,9 @@ class MemoryStore:
         self.settings = JsonFile(
             directory / "settings.json", {"memory_enabled": True},
             lambda d: isinstance(d, dict) and isinstance(d.get("memory_enabled"), bool)
-            and type(d.get("embeddings", False)) is bool,
+            and type(d.get("embeddings", False)) is bool
+            and (d.get("glass_opacity") is None
+                 or type(d.get("glass_opacity")) in (int, float)),
         )
 
     @property
@@ -105,6 +108,16 @@ class MemoryStore:
     @property
     def semantic(self):
         return self.enabled and self.settings.data.get("embeddings", False)
+
+    @property
+    def glass_opacity(self):
+        if self.settings.error:
+            return clamp_glass_opacity(None)
+        return clamp_glass_opacity(self.settings.data.get("glass_opacity"))
+
+    def set_glass_opacity(self, value):
+        self.settings.commit(
+            dict(self.settings.data, glass_opacity=clamp_glass_opacity(value)))
 
     def set_semantic(self, enabled):
         self.settings.commit(dict(self.settings.data, embeddings=bool(enabled)))

@@ -128,9 +128,11 @@ class GlassWindowTests(unittest.TestCase):
             api.assert_called_once_with(int(window.winId()), dark=True)
             self.assertEqual(window.centralWidget().mode, "native")
             image = window.grab().toImage()
-            self.assertEqual(image.pixelColor(1, 1).alpha(), 0)
+            # Native acrylic shows through a gentle tint wash (half the
+            # panel glass opacity); it must stay clearly translucent.
+            self.assertIn(image.pixelColor(1, 1).alpha(), range(40, 120))
             self.assertIn(image.pixelColor(image.width() // 2, image.height() // 2).alpha(),
-                          range(70, 160))
+                          range(120, 240))
 
             window.hide()
             os.environ["LOCALAGENT_GLASS"] = "painted"

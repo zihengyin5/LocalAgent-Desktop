@@ -21,7 +21,7 @@ import bootstrap, core, desktop, embeddings, updater
 from html import escape
 import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
-from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
+from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
 from glass_widgets import (
     GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, SmoothListWidget, line_icon, shadow,
 )
@@ -385,7 +385,7 @@ class Window(QMainWindow):
         self.drafts = [""] * len(self.chats)
         self.index = 0
         self.messages = self.chats[0]
-        root = GlassBackdrop()
+        root = GlassBackdrop(tint=round(self.memory.glass_opacity * .5))
         root.setObjectName("workspace")
         self.setCentralWidget(root)
         body = QHBoxLayout(root)
@@ -506,6 +506,13 @@ class Window(QMainWindow):
         self.check = QPushButton()
         self.check.clicked.connect(self.services.probe)
         side.addWidget(self.check)
+        self.settingsButton = QPushButton()
+        self.settingsButton.setObjectName("nav")
+        self.settingsButton.setIcon(line_icon(
+            "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M12 3v3 M12 18v3 M3 12h3 M18 12h3 "
+            "M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M18.4 5.6l-2.1 2.1 M7.7 16.3l-2.1 2.1"))
+        self.settingsButton.clicked.connect(lambda: self.panel(SettingsPanel))
+        side.addWidget(self.settingsButton)
         self.updateButton = QPushButton()
         self.updateButton.setObjectName("compactBtn")
         self.updateButton.clicked.connect(lambda: self.check_updates(manual=True))
@@ -737,6 +744,13 @@ class Window(QMainWindow):
 
     def advance_activity(self):
         self.activity.setText("●" if self.activity.text() == "◦" else "◦")
+
+    def apply_glass_opacity(self, percent):
+        """Live-preview the glass setting; panels take the full tint, the
+        main window a gentler wash so native acrylic stays visible."""
+        backdrop = self.centralWidget()
+        if isinstance(backdrop, GlassBackdrop):
+            backdrop.set_tint(round(percent * .5))
 
     def panel(self, panel_type):
         dialog = panel_type(self)
@@ -1285,6 +1299,8 @@ class Window(QMainWindow):
         self.memoryButton.setText(self.words["memory"] + (
             " · " + self.memory.vectors.mode if self.memory.semantic else ""))
         self.filesButton.setText(self.words["files"])
+        self.settingsButton.setText(self.words["settings"])
+        self.settingsButton.setToolTip(self.words["settings"])
         self.catalogButton.setText(self.words["catalog"])
         self.catalogButton.setToolTip(self.words["catalog"])
         self.mcpButton.setText("MCP")

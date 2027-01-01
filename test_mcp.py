@@ -150,20 +150,36 @@ class McpTests(unittest.TestCase):
     def test_start_isolates_process_group_and_close_terminates_it(self):
         client = mcp.McpClient("fake", self.cfg)
         client.review()
+        # Popen is mocked, so proc._handle is a Mock whose int() is 1:
+        # handing that to AssignProcessToJobObject fails Win32 6
+        # (invalid handle) and the fail-closed start refuses. Mock
+        # the job layer instead and assert its lifecycle; the real
+        # assignment is covered by the live-server tests below.
+        job_handle = 0x1234 if mcp.os.name == "nt" else None
+        kernel = Mock()
         with patch.object(mcp.subprocess, "Popen") as launch, patch.object(
             client, "_request", return_value={"protocolVersion": mcp.PROTOCOL}
         ), patch.object(client, "_notify"), patch.object(client, "_list_tools", return_value=[]), \
+                patch.object(mcp, "_apply_job_limits",
+                             return_value=job_handle) as apply_job, \
+                patch.object(mcp, "_configure_job_api",
+                             return_value=kernel), \
                 patch.object(mcp, "_kill_tree") as kill:
             client.start()
+            apply_job.assert_called_once_with(launch.return_value)
             options = launch.call_args.kwargs
             self.assertEqual(client._request.call_args.args[1]["clientInfo"]["version"], __version__)
             if mcp.os.name == "nt":
                 self.assertTrue(options["creationflags"] & mcp.subprocess.CREATE_NEW_PROCESS_GROUP)
             else:
                 self.assertTrue(options["start_new_session"])
+            reaper = client.close()
             client.close()
-            client.close()
+            if reaper is not None:
+                reaper.join(2)
             kill.assert_called_once_with(launch.return_value)
+            if job_handle is not None:
+                kernel.CloseHandle.assert_called_once_with(job_handle)
 
     def test_tree_termination_and_fallback(self):
         proc = Mock(pid=1234)

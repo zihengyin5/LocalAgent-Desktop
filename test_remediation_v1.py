@@ -231,6 +231,7 @@ class I18nConsistencyTests(unittest.TestCase):
 
 class MirrorFallbackTests(unittest.TestCase):
     def test_corrupt_mirror_falls_back_to_libraries(self):
+        import copy
         import json
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "docs"
@@ -239,9 +240,13 @@ class MirrorFallbackTests(unittest.TestCase):
             index = knowledge.KnowledgeIndex(Path(folder))
             index.rebuild(str(root))
             path = Path(folder) / "knowledge.json"
-            data = json.loads(path.read_text())
-            # Simulate an older build / partial edit corrupting only
-            # the derived top-level mirror.
+            # Take the plaintext document from memory, not the file:
+            # on Windows the file is a DPAPI envelope, and grafting
+            # mirror keys onto the envelope is corruption the loader
+            # rightly rejects, not a damaged mirror. Writing the
+            # document back as plaintext simulates the legacy file
+            # an older build / partial edit could leave behind.
+            data = copy.deepcopy(index.file.data)
             data["root"] = "/nonexistent"
             data["files"] = {"ghost.md": 3}
             data["limited"] = True
@@ -252,11 +257,14 @@ class MirrorFallbackTests(unittest.TestCase):
                              if str(root) != reopened.root else str(root))
             self.assertTrue(reopened.search("alpha"))
             self.assertTrue(reopened._needs_persist)
-            # Next commit persists the repaired mirror.
+            # Next commit persists the repaired mirror. Verify by
+            # reopening (the file itself may be a DPAPI envelope).
             reopened.select_library(reopened.active_id)
-            repaired = json.loads(path.read_text())
-            self.assertEqual(repaired["root"], reopened.root)
-            self.assertNotIn("ghost.md", repaired["files"])
+            repaired = knowledge.KnowledgeIndex(Path(folder))
+            self.assertEqual(repaired.file.error, "")
+            self.assertEqual(repaired.root, reopened.root)
+            self.assertNotIn("ghost.md", repaired.file.data["files"])
+            self.assertFalse(repaired._needs_persist)
 
     def test_corrupt_libraries_still_rejected(self):
         self.assertFalse(knowledge.valid_index(

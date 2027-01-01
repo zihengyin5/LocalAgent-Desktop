@@ -94,8 +94,23 @@ MODEL_CATALOG = (
     ("llama3.2:1b", 1.3, 2.0, "general", ("tools",)),
     ("llama3.2:3b", 2.0, 3.5, "general", ("tools",)),
     ("llama3.1:8b", 4.9, 7.0, "general", ("tools",)),
+    ("gemma3:270m", 0.3, 0.6, "general", ("general",)),
+    ("gemma3:1b", 0.8, 1.2, "general", ("general",)),
     ("gemma3:4b", 3.3, 5.0, "general", ("vision",)),
     ("gemma3:12b", 8.1, 11.0, "general", ("vision",)),
+    ("gemma3:27b", 17.0, 19.0, "general", ("vision",)),
+    ("gemma2:2b", 1.6, 2.4, "general", ("general",)),
+    ("gemma2:9b", 5.4, 6.5, "general", ("general",)),
+    ("gemma2:27b", 16.0, 18.0, "general", ("general",)),
+    # OpenAI open-weight reasoning models (not ChatGPT; runs fully local).
+    ("gpt-oss:20b", 14.0, 15.0, "reasoning", ("reasoning", "tools")),
+    ("gpt-oss:120b", 65.0, 72.0, "reasoning", ("reasoning", "tools")),
+    # Apple OpenELM has no official Ollama tag; this is a community GGUF
+    # conversion of OpenELM-3B-Instruct (research licence, 2K context).
+    ("tomasmcm/openelm:3b-intruct-q5_K_M", 2.2, 3.0, "general", ("general",)),
+    ("llama3.3:70b", 43.0, 48.0, "general", ("tools",)),
+    ("phi4-mini:3.8b", 2.5, 3.5, "reasoning", ("reasoning", "tools")),
+    ("mistral-small3.1:24b", 15.0, 17.0, "general", ("vision", "tools")),
     ("phi4:14b", 9.1, 12.0, "general", ("reasoning",)),
     ("mistral:7b", 4.1, 6.0, "general", ("tools",)),
     ("deepseek-r1:7b", 4.7, 6.5, "reasoning", ("reasoning",)),
@@ -114,12 +129,26 @@ MODEL_CATALOG = (
 CATALOG_CATEGORIES = ("general", "reasoning", "vision", "code", "embedding")
 
 
+def catalog_budget(h):
+    """Memory a downloaded model can actually use on this machine.
+
+    Ollama splits a model across VRAM and system RAM (partial offload), so
+    the pools add up; judging by max(RAM, VRAM) marked almost everything
+    "too big" on a 16 GiB + 8 GiB laptop. Use total RAM, not the momentary
+    free amount -- other apps can be closed, and a busy desktop should not
+    make every model look impossible. Keep headroom for the OS/context.
+    """
+    usable_ram = h["ram"] * 0.70
+    usable_vram = h.get("vram", 0) * 0.85
+    return usable_ram + usable_vram
+
+
 def catalog_fit(entry, h):
     """'fits', 'tight' or 'too_big' for a catalog entry on this hardware."""
-    budget = memory_budget(h)
+    budget = catalog_budget(h)
     if budget >= entry[2]:
         return "fits"
-    if budget >= entry[2] * 0.75:
+    if budget >= entry[2] * 0.80:
         return "tight"
     return "too_big"
 

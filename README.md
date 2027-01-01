@@ -46,7 +46,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Open **Model catalog** to browse 27 downloadable models (general / reasoning / vision / code / embedding) with approximate sizes and a fit check against this machine's memory, or click **Pull model** for a typed tag, confirm the download, then **Refresh**, select the model and press Enter to send or Shift+Enter for a new line. Downloads require internet and disk space. If memory runs low, use a smaller model.
+Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Open **Model catalog** to browse 39 downloadable models (general / reasoning / vision / code / embedding) with approximate sizes and a fit check against this machine's memory, or click **Pull model** for a typed tag, confirm the download, then **Refresh**, select the model and press Enter to send or Shift+Enter for a new line. Downloads require internet and disk space. If memory runs low, use a smaller model.
 
 ## Control and privacy
 

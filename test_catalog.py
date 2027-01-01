@@ -16,6 +16,13 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(category, core.CATALOG_CATEGORIES)
             self.assertTrue(caps, tag)
 
+    def test_catalog_has_openai_google_apple_families(self):
+        tags = {entry[0] for entry in core.MODEL_CATALOG}
+        for tag in ("gpt-oss:20b", "gpt-oss:120b", "gemma3:1b",
+                    "gemma3:27b", "gemma2:9b",
+                    "tomasmcm/openelm:3b-intruct-q5_K_M"):
+            self.assertIn(tag, tags)
+
     def test_catalog_covers_each_category(self):
         categories = {entry[3] for entry in core.MODEL_CATALOG}
         self.assertEqual(categories, set(core.CATALOG_CATEGORIES))
@@ -26,6 +33,14 @@ class CatalogTests(unittest.TestCase):
         laptop = {"ram": 16, "available": 10, "vram": 8, "free_vram": 7}
         self.assertEqual(core.catalog_fit(small, laptop), "fits")
         self.assertEqual(core.catalog_fit(big, laptop), "too_big")
+        # Regression: a busy 16 GiB + 8 GiB laptop (RAM 92% used) must not
+        # mark ordinary 7B/14B models too big; RAM+VRAM pools add up.
+        busy = {"ram": 16, "available": 1.3, "vram": 8, "free_vram": 5.7}
+        for tag in ("qwen2.5:7b", "qwen2.5:14b", "gpt-oss:20b", "gemma3:12b"):
+            entry = next(e for e in core.MODEL_CATALOG if e[0] == tag)
+            self.assertEqual(core.catalog_fit(entry, busy), "fits", tag)
+        huge = next(e for e in core.MODEL_CATALOG if e[0] == "gpt-oss:120b")
+        self.assertEqual(core.catalog_fit(huge, busy), "too_big")
         workstation = {"ram": 64, "available": 48, "vram": 24, "free_vram": 22}
         self.assertEqual(core.catalog_fit(big, workstation), "fits")
 

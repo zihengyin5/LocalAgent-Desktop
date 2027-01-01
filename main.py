@@ -147,7 +147,12 @@ class Worker(QThread):
                 ):
                     pass
             elif self.kind == "refresh":
-                self.result.emit(core.models())
+                names = core.models()
+                # Probe capabilities here, off the UI thread, so the
+                # result handler can tell a custom embedding model
+                # (unknown name, embedding-only) from a chat model.
+                core.chat_models(names)
+                self.result.emit(names)
         except core.StreamCancelled:
             self.failed.emit("cancelled")
         except core.LocalModelError:
@@ -251,7 +256,7 @@ class BootstrapWorker(QThread):
                 return
             if not reason:
                 models = self.models
-                chat = [n for n in models if not core.embedding_model(n)]
+                chat = [n for n in models if not core.known_non_chat(n)]
                 model = (
                     bootstrap.DEFAULT_MODEL
                     if bootstrap.DEFAULT_MODEL in chat
@@ -387,6 +392,11 @@ class Window(QMainWindow):
         self._save_pending = None
         self._save_writing = False
         self._save_thread = None
+        # Last async write outcome.  Queued is not saved: flush_save,
+        # deferred close and the turn-end success/memory commit must
+        # all see a failed write instead of reporting false success.
+        self._save_error = ""
+        self._pending_memory = None
         self.update_manual = False
         self.pending_release = None
         self._bootstrap_locked = False
@@ -1257,7 +1267,10 @@ class Window(QMainWindow):
             if self.confirm(self.words["update_restart"]):
                 # quit() below bypasses the deferred closeEvent, so
                 # land any queued history write before restarting.
-                self.flush_save()
+                if not self.flush_save():
+                    self.setStatus(
+                        self.t[16] + " · " + self._save_error, "error")
+                    return
                 try:
                     updater.install_and_restart(path, target)
                 except (OSError, ValueError) as exc:
@@ -1368,7 +1381,7 @@ class Window(QMainWindow):
                 self.installed_models.append(self.lastModel)
             if self.model.findText(self.lastModel) < 0:
                 self.model.addItem(self.lastModel)
-        if not error and not cancelled and not core.embedding_model(self.lastModel):
+        if not error and not cancelled and not core.known_non_chat(self.lastModel):
             self.hasLocalModels = True
             self.updateSetupButton()
             self.updatePlaceholder()
@@ -1582,10 +1595,17 @@ class Window(QMainWindow):
                 self._save_condition.wait()
         try:
             core.save(STORE, chats, states)
-            return True
         except (OSError, ValueError, RecursionError) as e:
+            with self._save_condition:
+                self._save_error = str(e)
             self.setStatus(self.t[16] + " · " + str(e), "error")
             return False
+        with self._save_condition:
+            self._save_error = ""
+        # A synchronous commit also lands any turn whose memory commit
+        # was waiting on an earlier queued write it superseded.
+        self._land_pending_memory()
+        return True
 
     def _save_loop(self):
         while True:
@@ -1602,6 +1622,10 @@ class Window(QMainWindow):
                 error = str(e)
             with self._save_condition:
                 self._save_writing = False
+                # Record before notifying: flush_save waiters and the
+                # deferred-close handler must see this outcome, and a
+                # newer queued write overwrites it with its own.
+                self._save_error = error
                 self._save_condition.notify_all()
             if error:
                 self.save_failed.emit(error)
@@ -1612,16 +1636,41 @@ class Window(QMainWindow):
             return self._save_pending is not None or self._save_writing
 
     def flush_save(self, timeout=None):
-        """Wait for queued history writes (tests, orderly shutdown)."""
+        """Wait for queued history writes; True only if they landed."""
         with self._save_condition:
-            return self._save_condition.wait_for(
+            idle = self._save_condition.wait_for(
                 lambda: self._save_pending is None and not self._save_writing,
                 timeout)
+            return idle and not self._save_error
 
     def _save_failed(self, error):
         self.setStatus(self.t[16] + " · " + error, "error")
 
+    def _land_pending_memory(self):
+        pending, self._pending_memory = self._pending_memory, None
+        if pending is None:
+            return
+        messages, source, warnings = pending
+        try:
+            self.memory.complete(messages, source)
+        except (OSError, ValueError) as exc:
+            warnings.append(self.words["failed"] + " · " + str(exc))
+        if self.worker is None and not self.closing:
+            self.setStatus(" · ".join(warnings) or self.t[6],
+                           "warning" if warnings else "success")
+
     def _save_finished(self):
+        if self._save_busy():
+            return  # a newer write is queued; its outcome decides
+        if self._save_error:
+            # History did not land: drop the deferred memory commit,
+            # cancel any deferred close and stay open so the user can
+            # fix the cause and retry instead of losing the chat.
+            self._pending_memory = None
+            self.closing = False
+            self._save_failed(self._save_error)
+            return
+        self._land_pending_memory()
         if self.closing:
             self.close()
 
@@ -1753,8 +1802,8 @@ class Window(QMainWindow):
 
     def result(self, names):
         self.installed_models = list(names)
-        names = sorted(names, key=lambda name: core.embedding_model(name))
-        chat = [name for name in names if not core.embedding_model(name)]
+        names = sorted(names, key=lambda name: core.known_non_chat(name))
+        chat = [name for name in names if not core.known_non_chat(name)]
         self.hasLocalModels = bool(chat)
         self.updateSetupButton()
         self.updatePlaceholder()
@@ -1799,7 +1848,7 @@ class Window(QMainWindow):
                 if core.model_tag(self.model.itemText(i)) == core.model_tag(worker.data):
                     self.model.removeItem(i)
             remaining = [self.model.itemText(i) for i in range(self.model.count())]
-            chat = [n for n in remaining if not core.embedding_model(n)]
+            chat = [n for n in remaining if not core.known_non_chat(n)]
             self.hasLocalModels = bool(chat)
             if chat:
                 self.model.setCurrentIndex(remaining.index(chat[0]))
@@ -1895,7 +1944,15 @@ class Window(QMainWindow):
         self.stop.setEnabled(True)
         self.unlock()
         saved = self.save() if worker.kind == "chat" else True
-        if not self.error and saved:
+        if not self.error and saved and worker.kind == "chat" and self._save_busy():
+            # Queued is not saved.  Defer the memory commit and the
+            # success status until the writer lands; _save_finished
+            # drops both if the write fails.
+            self._pending_memory = (
+                copy.deepcopy(self.messages),
+                self.states[self.index]["id"], warnings)
+            self.setStatus(self.t[14], "busy")
+        elif not self.error and saved:
             if worker.kind == "chat":
                 try:
                     self.memory.complete(self.messages, self.states[self.index]["id"])
@@ -1932,7 +1989,7 @@ class Window(QMainWindow):
             self.setStatus(self.words["local_only"], "warning")
             return
         if m and self.confirm(self.t[20] + "\n" + m):
-            if not core.embedding_model(m):
+            if not core.known_non_chat(m):
                 self.model.setCurrentText(m)
             self.lastModel = m
             self.lock()
@@ -2104,7 +2161,7 @@ class Window(QMainWindow):
         if core.cloud_model(self.model.currentText()):
             self.setStatus(self.words["local_only"], "warning")
             return
-        if core.embedding_model(self.model.currentText()):
+        if core.known_non_chat(self.model.currentText()):
             self.setStatus(self.words["local_model"], "warning")
             return
         try:
@@ -2182,6 +2239,14 @@ class Window(QMainWindow):
             self.tool_worker.cancel()
         if self.update_worker is not None:
             self.update_worker.cancel()
+        if self._save_error and not self._save_busy() and not self.readonly:
+            # The last write failed and nothing is queued: retry once
+            # before closing, and stay open if it still cannot land
+            # instead of silently discarding unsaved history.
+            if not self.save():
+                self.closing = False
+                e.ignore()
+                return
         if (self.bootstrap_worker is not None or self.worker is not None
                 or self.tool_worker is not None
                 or self.update_worker is not None

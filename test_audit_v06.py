@@ -182,6 +182,51 @@ class MemoryClearTests(unittest.TestCase):
         self.assertTrue(any("coffee" in t for t in texts))
         self.assertFalse(any("oolong" in t or "Kyoto" in t for t in texts))
 
+    def test_clear_long_text_summary_not_resurrected(self):  # residual 1
+        # Excerpts longer than the 200-char summary bullet: clearing
+        # tombstones only the truncation, which used to let the full
+        # excerpt back in and slide the summary to later old turns.
+        messages = []
+        for i in range(7):
+            content = ("secretlong " + "x" * 500) if i == 0 \
+                else f"topic {i} " + "y" * 300
+            messages += [dict(role="user", content=content),
+                         dict(role="assistant", content="ok")]
+        messages += [dict(role="user", content="latest " + "z" * 300),
+                     dict(role="assistant", content="ok")]
+        self.store.complete(messages, "a")
+        self.assertTrue(self.store.entries)
+        self.store.clear()
+        self.store.complete(messages, "a")
+        self.assertEqual(self.store.entries, [])
+        # A new turn forms a summary of itself only, no old excerpts.
+        self.store.complete(messages + [dict(role="user",
+                                            content="I like coffee"),
+                                       dict(role="assistant", content="ok")],
+                            "a")
+        texts = [e["text"] for e in self.store.entries]
+        self.assertTrue(any("coffee" in t for t in texts))
+        self.assertFalse(any("secretlong" in t or "topic" in t
+                             or "latest" in t for t in texts))
+
+    def test_clear_long_declaration_not_relearned(self):  # residual 1
+        declaration = "我叫" + "明" * 500
+        messages = []
+        for i in range(7):
+            messages += [dict(role="user",
+                              content=declaration if i == 0 else f"hi {i}"),
+                         dict(role="assistant", content="ok")]
+        messages += [dict(role="user", content="hello"),
+                     dict(role="assistant", content="ok")]
+        self.store.complete(messages, "a")
+        self.store.clear()
+        # Repeating the cleared long declaration must not relearn it
+        # from beyond the summary bullet that was tombstoned.
+        self.store.complete(messages + [dict(role="user", content=declaration),
+                                        dict(role="assistant", content="ok")],
+                            "a")
+        self.assertFalse(any("明明" in e["text"] for e in self.store.entries))
+
     def test_clear_during_semantic_retrieve_writes_nothing_back(self):  # 4
         store = memory.MemoryStore(self.dir, lambda texts: [[1, 0]] * len(texts))
         store.remember("bus station", "a")
@@ -294,6 +339,29 @@ class EmbeddingTests(WindowCase):
         self.assertTrue(self.w.error)
         self.assertEqual(self.w.prompt.toPlainText(), "hello")
 
+    def test_custom_embedding_first_setup_not_ready(self):  # residual 3
+        # Only a custom-named embedding model installed: first-run
+        # setup must still ask to provision a chat model, and the
+        # model list must not present it as one.
+        caps = {"custom1": frozenset({"embedding"})}
+        with patch.object(core, "models", return_value=["custom1"]), \
+                patch.object(core, "model_capabilities",
+                             side_effect=lambda n, installed=None: caps.get(n)):
+            self.assertEqual(bootstrap.installed_models(), [])
+            with patch.object(bootstrap, "is_online", return_value=True):
+                self.assertEqual(bootstrap.needs_setup(), "model")
+        # Unknown capabilities (older Ollama) still count as chat.
+        with patch.object(core, "model_capabilities", return_value=None):
+            self.assertEqual(core.chat_models(["custom1"]), ["custom1"])
+        core._capabilities["custom1:latest"] = frozenset({"embedding"})
+        self.addCleanup(core.forget_capabilities, "custom1")
+        self.w.result(["custom1"])
+        self.assertFalse(self.w.hasLocalModels)
+        self.assertNotEqual(self.w.model.currentText(), "custom1")
+        self.w.result(["custom1", "qwen2.5:7b"])
+        self.assertTrue(self.w.hasLocalModels)
+        self.assertEqual(self.w.model.currentText(), "qwen2.5:7b")
+
 
 class AsyncSaveTests(WindowCase):
     def test_large_save_off_ui_thread_with_snapshot(self):  # item 8
@@ -341,6 +409,87 @@ class AsyncSaveTests(WindowCase):
             self.assertTrue(self.w.isVisible())
             release.set()
             self.until(lambda: not self.w.isVisible())
+
+
+    def test_failed_async_save_flush_false_and_close_stays(self):  # residual 2
+        self.w.SAVE_ASYNC_CHARS = 10
+        self.w.chats = [[dict(role="user", content="x" * 100)]]
+        self.w.show()
+        with patch.object(core, "save", side_effect=OSError("disk full")):
+            self.assertTrue(self.w.save())  # queued, not yet landed
+            self.assertFalse(self.w.flush_save(5))
+            app.processEvents()
+            # Closing retries the write; it still fails, so the window
+            # must stay open instead of discarding unsaved history.
+            self.assertFalse(self.w.close())
+            self.assertTrue(self.w.isVisible())
+            self.assertIn("disk full", self.w.status.text())
+        # Once the write can land, close succeeds.
+        self.assertFalse(self.w.close())  # deferred to the retry write
+        self.until(lambda: not self.w.isVisible())
+        self.assertTrue(self.w.flush_save(5))
+
+    def test_turn_memory_waits_for_async_save(self):  # residual 2
+        self.w.SAVE_ASYNC_CHARS = 10
+        self.w.chats = [[dict(role="user", content="x" * 500)]]
+        self.w.states = [core.conversation()]
+        self.w.index = 0
+        self.w.messages = self.w.chats[0]
+        self.w.drafts = [""]
+        self.w.model.setCurrentText("demo")
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real_save = core.save
+
+        def blocking_save(path, chats, states=None):
+            entered.set()
+            release.wait(10)
+            real_save(path, chats, states)
+
+        with patch.object(core, "save", side_effect=blocking_save), \
+                patch.object(core, "models", return_value=["demo"]), \
+                patch.object(core, "model_capabilities",
+                             return_value=frozenset({"completion"})), \
+                patch.object(core, "_stream",
+                             return_value=[{"message": {"content": "OK"}}]):
+            self.w.prompt.setDraft("I like oolong tea")
+            self.w.send()
+            self.until(lambda: entered.is_set())
+            self.until(lambda: self.w.worker is None)
+            app.processEvents()
+            # Save still in flight: no memory commit, no success claim.
+            self.assertEqual(self.w.memory.entries, [])
+            self.assertNotEqual(self.w.status.text(), self.w.t[6])
+            release.set()
+            self.assertTrue(self.w.flush_save(5))
+            app.processEvents()
+        self.assertTrue(any("oolong" in e["text"]
+                            for e in self.w.memory.entries))
+        self.assertEqual(self.w.status.text(), self.w.t[6])
+
+    def test_turn_memory_dropped_when_async_save_fails(self):  # residual 2
+        self.w.SAVE_ASYNC_CHARS = 10
+        self.w.chats = [[dict(role="user", content="x" * 500)]]
+        self.w.states = [core.conversation()]
+        self.w.index = 0
+        self.w.messages = self.w.chats[0]
+        self.w.drafts = [""]
+        self.w.model.setCurrentText("demo")
+        with patch.object(core, "save", side_effect=OSError("disk full")), \
+                patch.object(core, "models", return_value=["demo"]), \
+                patch.object(core, "model_capabilities",
+                             return_value=frozenset({"completion"})), \
+                patch.object(core, "_stream",
+                             return_value=[{"message": {"content": "OK"}}]):
+            self.w.prompt.setDraft("I like oolong tea")
+            self.w.send()
+            self.until(lambda: self.w.worker is None)
+            self.assertFalse(self.w.flush_save(5))
+            app.processEvents()
+        self.assertEqual(self.w.memory.entries, [])
+        self.assertIn("disk full", self.w.status.text())
+        self.assertTrue(self.w.save(sync=True))  # land it for cleanup
 
 
 class McpCloseTests(unittest.TestCase):
@@ -473,6 +622,16 @@ class QuestionFactTests(unittest.TestCase):
             self.assertEqual(memory.extract(text), [], text)
         for text in ("我叫小明", "私の名前は小明です", "My name is Ada"):
             self.assertEqual(memory.extract(text), [(text, "fact")], text)
+
+    def test_declaration_shaped_question_not_a_fact(self):  # residual 4
+        # The ？ delimiter itself is the question mark; no interrogative
+        # word is present to catch these.
+        for text in ("我叫小明？", "我住在京都？", "我喜欢乌龙茶？",
+                     "私の名前は小明ですか？", "My name is Ada? Really"):
+            self.assertEqual(memory.extract(text), [], text)
+        # A declaration before a separate question is still learned.
+        self.assertEqual(memory.extract("我叫小明。你叫什么？"),
+                         [("我叫小明", "fact")])
 
 
 if __name__ == "__main__":

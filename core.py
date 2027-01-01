@@ -298,7 +298,47 @@ def forget_capabilities(name=None):
         _capabilities_unknown_until.pop(key, None)
 
 
-def model_capabilities(name):
+def cached_capabilities(name):
+    """Capabilities already probed, or None; never touches the network.
+
+    UI-thread callers use this so a custom embedding model whose
+    capabilities were probed on a worker thread is not presented as a
+    chat model just because its name matches no known embedding tag.
+    """
+    if not isinstance(name, str):
+        return None
+    return _capabilities.get(model_tag(name))
+
+
+def known_non_chat(name):
+    """True when name or probed capabilities prove it cannot chat."""
+    caps = cached_capabilities(name)
+    return embedding_model(name) or (caps is not None and "completion" not in caps)
+
+
+def chat_models(names):
+    """Installed models that can chat, probing capabilities.
+
+    Name heuristics miss custom embedding models (e.g. a locally built
+    "custom1" with only the embedding capability), which first-run
+    setup then mistook for a chat model and skipped provisioning.
+    Unknown capabilities (older Ollama) keep the model: absence of
+    evidence is not proof it cannot chat.  Call off the UI thread.
+    """
+    chat = []
+    for name in names:
+        if embedding_model(name):
+            continue
+        try:
+            caps = model_capabilities(name, installed=names)
+        except Exception:
+            caps = None
+        if caps is None or "completion" in caps:
+            chat.append(name)
+    return chat
+
+
+def model_capabilities(name, installed=None):
     """Capabilities from /api/show, or None when Ollama does not report them.
 
     Vision models such as qwen2.5vl report no "tools" capability and Ollama
@@ -314,7 +354,7 @@ def model_capabilities(name):
         # /api/show round trip on every turn; retry after the TTL in case
         # Ollama was upgraded or the model was replaced meanwhile.
         return None
-    require_local_model(name)
+    require_local_model(name, installed)
     try:
         with local_request("POST", "/api/show", json={"model": name}, timeout=5) as r:
             data = r.json()

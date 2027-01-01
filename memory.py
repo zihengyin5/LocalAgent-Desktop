@@ -49,9 +49,13 @@ def extract(text):
     if command:
         return [(command, "preference" if PREFERENCE.match(command) else "fact")]
     candidates = []
-    for sentence in re.split(r"(?<=[.!?])\s+|[。！？；;\n]+", text[:4096]):
+    # Keep the delimiter: splitting on ？ alone would turn the question
+    # "我叫小明？" into the declaration "我叫小明" and learn it as a fact.
+    parts = re.split(r"([。！？；;\n]+|(?<=[.!?])\s+)", text[:4096])
+    for sentence, delimiter in zip(parts[::2], parts[1::2] + [""]):
         sentence = sentence.strip()
-        if not sentence or sentence.endswith(("?", "？")) or QUESTION.search(sentence):
+        if (not sentence or "？" in delimiter or "?" in delimiter
+                or sentence.endswith(("?", "？")) or QUESTION.search(sentence)):
             continue
         if PREFERENCE.match(sentence):
             candidates.append((sentence[:MAX_TEXT], "preference"))
@@ -104,7 +108,7 @@ class MemoryStore:
             and (d.get("model") is None or valid_text(d["model"], 512))
             and (d.get("memory_tombstones") is None
                  or (isinstance(d["memory_tombstones"], list)
-                     and len(d["memory_tombstones"]) <= 1000
+                     and len(d["memory_tombstones"]) <= 10000
                      and all(isinstance(t, str) and len(t) == 64
                              and all(c in "0123456789abcdef" for c in t)
                              for t in d["memory_tombstones"]))),
@@ -194,20 +198,44 @@ class MemoryStore:
     def _tombstones(self):
         return set(self.settings.data.get("memory_tombstones") or [])
 
+    @staticmethod
+    def _summary_forms(text):
+        """The truncated forms complete() stores for a long text.
+
+        A summary keeps only an 80-char title and a 200-char bullet of
+        each excerpt, so clearing it tombstones those truncations, not
+        the full source text.  Checking only the full text would let
+        the excerpt back in (and then block the whole regenerated
+        summary on its tombstoned bullet).  Matching a form fails
+        closed: a new text sharing the cleared prefix is also held.
+        """
+        forms = (" ".join(text.split())[:200],
+                 text[:80].partition("\n")[0])
+        return [form for form in forms if len(form.strip()) >= 8]
+
+    def _all_tombstone_hashes(self, text):
+        hashes = self._tombstone_hashes(text)
+        for form in self._summary_forms(text):
+            hashes |= self._tombstone_hashes(form)
+        return hashes
+
     def _record_tombstones(self, entries):
         hashes = set()
         for entry in entries:
             hashes |= self._tombstone_hashes(entry["text"])
-        merged = sorted(self._tombstones() | hashes)
-        if merged != sorted(self._tombstones()):
+        existing = list(self.settings.data.get("memory_tombstones") or [])
+        # Keep insertion order so the cap drops the oldest deletions,
+        # not an arbitrary hash-sorted slice of a long-text clear.
+        merged = existing + sorted(hashes - set(existing))
+        if merged != existing:
             if self.settings.error:
                 raise ValueError(self.settings.error)
             self.settings.commit(dict(
-                self.settings.data, memory_tombstones=merged[-1000:]))
+                self.settings.data, memory_tombstones=merged[-10000:]))
 
     def _forget_tombstone(self, text):
         # An explicit re-remember/edit overrides an earlier deletion.
-        hashes = self._tombstone_hashes(text)
+        hashes = self._all_tombstone_hashes(text)
         kept = [t for t in (self.settings.data.get("memory_tombstones") or [])
                 if t not in hashes]
         if len(kept) != len(self.settings.data.get("memory_tombstones") or []):
@@ -216,7 +244,7 @@ class MemoryStore:
             self.settings.commit(dict(self.settings.data, memory_tombstones=kept))
 
     def _tombstoned(self, text):
-        return bool(self._tombstone_hashes(text) & self._tombstones())
+        return bool(self._all_tombstone_hashes(text) & self._tombstones())
 
     def _save(self, entries):
         if self.file.error:
@@ -276,13 +304,16 @@ class MemoryStore:
             if not self._tombstoned(text):
                 self._put(entries, text, kind, source, ["auto"])
         if len(messages) > SUMMARY_AFTER:
-            # The rolling excerpt only needs the first three eligible turns
-            # and the latest. Avoid rescanning every past turn for secrets.
+            # The rolling excerpt only needs the first three user turns
+            # and the latest.  The slots are fixed, not "first three
+            # eligible": after a clear, sliding to later old turns would
+            # resurrect a summary of the same conversation with
+            # excerpts that were never tombstoned.  Fixed slots also
+            # avoid rescanning every past turn for secrets.
             excerpts = []
-            for i, message in enumerate(messages):
-                if i == last or len(excerpts) == 3:
-                    break
-                if (message["role"] == "user" and not message.get("no_memory")
+            slots = [m for m in messages[:last] if m["role"] == "user"][:3]
+            for message in slots:
+                if (not message.get("no_memory")
                         and not message.get("attachment") and not sensitive(message["content"])
                         and not self._tombstoned(message["content"])):
                     excerpts.append(message["content"])

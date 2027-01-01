@@ -103,7 +103,9 @@ def installed_models():
 
     A failed probe is not consent to download a multi-GB model.
     """
-    return [n for n in core.models() if not core.embedding_model(n)]
+    # Capability-aware: a custom embedding model with an unknown name
+    # must not count as the chat model first-run setup is looking for.
+    return core.chat_models(core.models())
 
 
 def needs_setup(models_out=None):

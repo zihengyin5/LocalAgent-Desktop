@@ -154,12 +154,17 @@ def _section(role, title, text):
 
 def transcript(messages, roles):
     sections = []
-    for message in messages:
+    for index, message in enumerate(messages):
         role = message["role"]
         title = roles[role]
         if role == "tool" and message.get("tool_name"):
             title += "  ·  " + message["tool_name"]
-        sections.append(_section(role, title, message["content"]))
+        # Anchor per message so the context menu can map a cursor
+        # position back to a message index (edit / regenerate).
+        # Model content cannot forge these: markdown html is off and
+        # links carry hrefs, not anchor names.
+        sections.append(f'<a name="la-msg-{index}"></a>'
+                        + _section(role, title, message["content"]))
     return "".join(sections)
 
 
@@ -240,6 +245,39 @@ class Conversation(SmoothScrolling, QTextBrowser):
             bounds.setTop(center + 5)
             painter.drawText(bounds, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
                              self.placeholderText())
+
+    def message_at(self, position):
+        """Message index owning a document position, or None.
+
+        Walks blocks up to the position tracking the last la-msg-*
+        anchor; transient stream text after the last message maps to
+        that message, which callers treat as busy anyway."""
+        found = None
+        headings = 0
+        titles = set(self._roles.values())
+        block = self.document().begin()
+        while block.isValid() and block.position() <= position:
+            fragment = block.begin()
+            while not fragment.atEnd():
+                names = fragment.fragment().charFormat().anchorNames()
+                for name in names:
+                    if name.startswith("la-msg-"):
+                        try:
+                            found = int(name[7:])
+                        except ValueError:
+                            pass
+                fragment += 1
+            # Fallback if a Qt build drops empty anchors: our section
+            # headings are h4 blocks whose text is a role title.
+            if block.blockFormat().headingLevel() == 4 and (
+                    block.text() in titles
+                    or any(block.text().startswith(title + "  ·  ")
+                           for title in titles)):
+                headings += 1
+            block = block.next()
+        if found is not None:
+            return found
+        return headings - 1 if headings else None
 
     def loadResource(self, kind, url):
         return None

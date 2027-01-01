@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import agent_plan, generation, memory, model_client, skills, task_engine, task_history, tools as toolreg
+import agent_plan, branches, generation, memory, model_client, skills, task_engine, task_history, tools as toolreg, writeguard
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, PrivacyPanel, approval_dialog
 from glass_widgets import (
@@ -427,6 +427,7 @@ class Window(QMainWindow):
         self._bootstrap_locked = False
         self._bootstrap_busy = False
         self._retry_text = ""
+        self._last_export = None
         self.readonly = False
         self.directory = STORE.parent
         self.update_state = updater.UpdateState(self.directory)
@@ -819,6 +820,28 @@ class Window(QMainWindow):
         self.pulse.timeout.connect(self.advance_activity)
         footer.addWidget(self.activity)
         footer.addWidget(self.status, 1)
+        # Branch controls share the footer row: no extra height, so
+        # the 800x600 minimum stays reachable. Hidden until relevant.
+        self.branchPrev = QPushButton("‹")
+        self.branchPrev.setObjectName("copy")
+        self.branchPrev.clicked.connect(lambda: self.switch_branch(-1))
+        self.branchCount = QLabel()
+        self.branchCount.setObjectName("notice")
+        self.branchNext = QPushButton("›")
+        self.branchNext.setObjectName("copy")
+        self.branchNext.clicked.connect(lambda: self.switch_branch(1))
+        self.editButton = QPushButton()
+        self.editButton.setObjectName("copy")
+        self.editButton.clicked.connect(lambda: self.edit_message())
+        self.regenButton = QPushButton()
+        self.regenButton.setObjectName("copy")
+        self.regenButton.clicked.connect(lambda: self.regenerate_message())
+        for widget in (self.branchPrev, self.branchCount, self.branchNext,
+                       self.editButton, self.regenButton):
+            widget.hide()
+            footer.addWidget(widget)
+        self.chat.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.chat.customContextMenuRequested.connect(self.chat_menu)
         self.copyButton = QPushButton()
         self.copyButton.setObjectName("copy")
         self.copyButton.clicked.connect(self.copy_chat)
@@ -1635,6 +1658,17 @@ class Window(QMainWindow):
         self.stop.setText(self.extra[13])
         self.stop.setShortcut("Escape")
         self.retryChat.setText(self.extra[16])
+        self.editButton.setText(self.words["edit_message"])
+        self.editButton.setToolTip(self.words["edit_message_hint"])
+        self.editButton.setAccessibleName(self.words["edit_message_hint"])
+        self.regenButton.setText(self.words["regenerate"])
+        self.regenButton.setToolTip(self.words["regenerate_hint"])
+        self.regenButton.setAccessibleName(self.words["regenerate_hint"])
+        self.branchPrev.setToolTip(self.words["branch_prev"])
+        self.branchPrev.setAccessibleName(self.words["branch_prev"])
+        self.branchNext.setToolTip(self.words["branch_next"])
+        self.branchNext.setAccessibleName(self.words["branch_next"])
+        self.update_branch_controls()
         self.toggleSidebar.setToolTip(self.extra[17])
         self.toggleSidebar.setAccessibleName(self.extra[17])
         self.historyLabel.setText(t[25])
@@ -1713,6 +1747,7 @@ class Window(QMainWindow):
         self.filter_history(self.historyFilter.text())
         roles = dict(zip(("user", "assistant", "tool"), self.t[11:14]))
         self.chat.sync(self.messages, roles)
+        self.update_branch_controls()
         self.chat.setAccessibleDescription("" if self.messages else self.chat.placeholderText())
         self.update_copy(self.chat.textCursor().hasSelection())
         if preserve_scroll and not follow:
@@ -1755,6 +1790,8 @@ class Window(QMainWindow):
                 actions[menu.addAction(label)] = flag
             menu.addSeparator()
         export = menu.addAction(self.words["chat_export"])
+        restore = menu.addAction(self.words["export_restore"]) \
+            if self._last_export and self._last_export[1] else None
         chosen = menu.exec(self.history.mapToGlobal(pos))
         if chosen in actions:
             flag = actions[chosen]
@@ -1765,6 +1802,8 @@ class Window(QMainWindow):
                 state[flag] = not state[flag]
         elif chosen is export:
             self.export_chat(row)
+        elif restore is not None and chosen is restore:
+            self.restore_export()
 
     def export_chat(self, row):
         title = core.chat_title(self.chats[row], self.states[row], self.t[0])
@@ -1780,13 +1819,223 @@ class Window(QMainWindow):
                else "txt" if "Text" in selected else "md")
         if not path.lower().endswith("." + fmt):
             path += "." + fmt
+        content = core.export_chat(self.chats[row], fmt, title)
         try:
-            pathlib.Path(path).write_text(
-                core.export_chat(self.chats[row], fmt, title),
-                encoding="utf-8", newline="\n")
-            self.setStatus(path, "normal")
-        except OSError as error:
+            # Preview before anything changes: diff/summary of what
+            # replacing the chosen file would do. The write itself
+            # backs the old file up beside it and publishes
+            # atomically, so a failure leaves it byte-identical.
+            old, size = writeguard.read_existing(path)
+            info = writeguard.preview(old, content, old_size=size)
+            if not info["exists"]:
+                summary = self.words["export_new_file"].format(
+                    bytes=info["new_bytes"], lines=info["added"])
+            elif info["identical"]:
+                summary = self.words["export_identical"]
+            elif info["binary"]:
+                summary = self.words["export_binary"]
+            elif old is None:
+                summary = self.words["export_too_large"].format(
+                    old=info["old_bytes"])
+            else:
+                summary = self.words["export_overwrite"].format(
+                    old=info["old_bytes"], new=info["new_bytes"],
+                    added=info["added"], removed=info["removed"])
+            text = path + "\n" + summary
+            if info["diff"]:
+                text += "\n\n" + info["diff"]
+            if info["truncated"]:
+                text += "\n" + self.words["export_diff_truncated"]
+            if not approval_dialog(
+                    self, text, title=self.words["export_preview"]):
+                return
+            result = writeguard.write_text(path, content)
+        except (OSError, ValueError) as error:
             self.setStatus(self.words["failed"] + " · " + str(error), "warning")
+            return
+        self._last_export = (result["path"], result["backup"])
+        if result["backup"]:
+            self.setStatus(self.words["export_done_backup"].format(
+                name=pathlib.Path(result["backup"]).name), "success")
+        else:
+            self.setStatus(result["path"], "normal")
+
+    def restore_export(self):
+        if not self._last_export or not self._last_export[1]:
+            return
+        path, backup = self._last_export
+        if not self.confirm(self.words["export_restore_confirm"].format(
+                backup=backup, path=path)):
+            return
+        try:
+            result = writeguard.restore(path, backup)
+        except (OSError, ValueError) as error:
+            self.setStatus(self.words["failed"] + " · " + str(error), "warning")
+            return
+        # Restore backed the replaced file up too: restoring again
+        # toggles back, so keep pointing at the newest backup.
+        self._last_export = (result["path"], result["backup"])
+        self.setStatus(self.words["export_restored"], "success")
+
+    # -- conversation branches: edit / regenerate / switch ----------
+    def update_branch_controls(self):
+        if not hasattr(self, "branchPrev"):
+            return
+        busy = self.worker is not None or self.tool_worker is not None
+        usable = not busy and not self.readonly
+        points = branches.points_info(self.states[self.index]) \
+            if self.states else []
+        latest = points[-1] if points else None
+        for widget in (self.branchPrev, self.branchCount, self.branchNext):
+            widget.setVisible(latest is not None)
+        if latest is not None:
+            self.branchCount.setText(
+                f"{latest['active'] + 1}/{latest['count']}")
+            label = self.words["branch_of"].format(
+                active=latest["active"] + 1, count=latest["count"],
+                at=latest["at"] + 1)
+            self.branchCount.setToolTip(label)
+            self.branchCount.setAccessibleName(label)
+        self.branchPrev.setEnabled(usable)
+        self.branchNext.setEnabled(usable)
+        self.editButton.setVisible(
+            any(m.get("role") == "user" for m in self.messages))
+        self.editButton.setEnabled(usable)
+        self.regenButton.setVisible(any(
+            m.get("role") == "assistant" for m in self.messages))
+        self.regenButton.setEnabled(usable)
+
+    def chat_menu(self, pos):
+        index = self.chat.message_at(
+            self.chat.cursorForPosition(pos).position())
+        menu = QMenu(self)
+        copy = menu.addAction(self.words[
+            "copy_selection" if self.chat.textCursor().hasSelection()
+            else "copy_reply"])
+        busy = self.worker is not None or self.tool_worker is not None \
+            or self.readonly
+        edit = regen = prev = next_ = None
+        if index is not None and 0 <= index < len(self.messages) and not busy:
+            role = self.messages[index].get("role")
+            if role == "user":
+                edit = menu.addAction(self.words["edit_message"])
+            elif role == "assistant":
+                regen = menu.addAction(self.words["regenerate"])
+            points = [info for info in branches.points_info(
+                self.states[self.index]) if info["at"] == index]
+            if points:
+                prev = menu.addAction(self.words["branch_prev"])
+                next_ = menu.addAction(self.words["branch_next"])
+        chosen = menu.exec(self.chat.mapToGlobal(pos))
+        if chosen is copy:
+            self.copy_chat()
+        elif edit is not None and chosen is edit:
+            self.edit_message(index)
+        elif regen is not None and chosen is regen:
+            self.regenerate_message(index)
+        elif prev is not None and chosen is prev:
+            self.switch_branch(-1, points[-1]["path"])
+        elif next_ is not None and chosen is next_:
+            self.switch_branch(1, points[-1]["path"])
+
+    def _branch_apply(self, mutate):
+        """Run a branch mutation, persist it, roll back on failure."""
+        messages = copy.deepcopy(self.messages)
+        state = copy.deepcopy(self.states[self.index])
+        try:
+            mutate(self.messages, self.states[self.index])
+        except branches.BranchError as error:
+            self.setStatus(self.words["branch_failed"] + " · "
+                           + str(error), "warning")
+            return False
+        if not self.save(sync=True):
+            self.messages[:] = messages
+            self.states[self.index].clear()
+            self.states[self.index].update(state)
+            self.render()
+            return False
+        self.render()
+        return True
+
+    def _turn_blocked(self):
+        if self.readonly or self.worker is not None \
+                or self.tool_worker is not None \
+                or self.services.pull is not None \
+                or self.bootstrap_worker is not None:
+            return True
+        if not self.model.currentText().strip():
+            self.setStatus(self.t[22], "warning")
+            return True
+        if core.cloud_model(self.model.currentText()):
+            self.setStatus(self.words["local_only"], "warning")
+            return True
+        if core.known_non_chat(self.model.currentText()):
+            self.setStatus(self.words["local_model"], "warning")
+            return True
+        try:
+            self.memory.set_model(self.model.currentText().strip())
+        except (OSError, ValueError):
+            pass
+        return False
+
+    def edit_message(self, index=None):
+        if index is None:
+            index = next((i for i in range(len(self.messages) - 1, -1, -1)
+                          if self.messages[i].get("role") == "user"), None)
+        if index is None or self._turn_blocked():
+            return
+        text, ok = QInputDialog.getMultiLineText(
+            self, self.words["edit_prompt"], self.words["edit_prompt"],
+            self.messages[index]["content"])
+        if not ok or not text.strip():
+            return
+        if self._branch_apply(
+                lambda chat, state: branches.edit_user(
+                    chat, state, index, text)):
+            self._begin_turn(text.strip())
+
+    def regenerate_message(self, index=None):
+        if index is None:
+            index = next((i for i in range(len(self.messages) - 1, -1, -1)
+                          if self.messages[i].get("role") == "assistant"),
+                         None)
+        if index is None or self._turn_blocked():
+            return
+        query = next((m["content"] for m in reversed(self.messages[:index])
+                      if m.get("role") == "user"), "")
+        if not query:
+            return
+        if self._branch_apply(
+                lambda chat, state: branches.regenerate(chat, state, index)):
+            self._begin_turn(query)
+
+    def switch_branch(self, delta, path=None):
+        if self.worker is not None or self.tool_worker is not None \
+                or self.readonly:
+            return
+        if path is None:
+            points = branches.points_info(self.states[self.index])
+            if not points:
+                return
+            path = points[-1]["path"]
+        self._branch_apply(
+            lambda chat, state: branches.switch(chat, state, path,
+                                                delta=delta))
+
+    def _begin_turn(self, query):
+        self.planning = self.planToggle.isChecked() \
+            or skills.wants_plan(query)
+        self.tool_rounds = 0
+        # Any engine left over from an abnormal turn end is recorded
+        # as partial instead of leaking into the new turn's budget.
+        self._finish_task(ok=False, partial=True)
+        self.task_engine = None
+        self.task_recorded = True
+        self.agent_plan = None
+        self._plan_events = []
+        self._plan_warning = ""
+        self.show_plan()
+        self.request(self.agent.isChecked() and not self.planning)
 
     def select(self, i):
         if i < 0:
@@ -1825,6 +2074,10 @@ class Window(QMainWindow):
         for state in states or []:
             total += sum(len(step.get("text", "")) + 40
                          for step in state.get("plan", []))
+            if state.get("branches"):
+                total += len(str(state["branches"]))
+                if total > self.SAVE_ASYNC_CHARS:
+                    return total
         return total
 
     def save(self, chats=None, states=None, sync=False):
@@ -2037,6 +2290,10 @@ class Window(QMainWindow):
             self.planToggle,
             self.checklist,
             self.retryChat,
+            self.branchPrev,
+            self.branchNext,
+            self.editButton,
+            self.regenButton,
         ]
         for b in self.controls:
             b.setEnabled(False)
@@ -2047,6 +2304,7 @@ class Window(QMainWindow):
         for b in self.controls:
             b.setEnabled(True)
         self.remove.setEnabled(not self.readonly)
+        self.update_branch_controls()
         self.update_tool_switches()
         self.metrics(self.stats)
         self.updateSendState()
@@ -2611,17 +2869,7 @@ class Window(QMainWindow):
         self.attachments.discard(source)
         self.prompt.clear()
         self.render()
-        self.tool_rounds = 0
-        # Any engine left over from an abnormal turn end is recorded
-        # as partial instead of leaking into the new turn's budget.
-        self._finish_task(ok=False, partial=True)
-        self.task_engine = None
-        self.task_recorded = True
-        self.agent_plan = None
-        self._plan_events = []
-        self._plan_warning = ""
-        self.show_plan()
-        self.request(self.agent.isChecked() and not self.planning)
+        self._begin_turn(s)
 
     def file(self):
         p, _ = QFileDialog.getOpenFileName(

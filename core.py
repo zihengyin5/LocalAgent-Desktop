@@ -5,6 +5,7 @@ import psutil, requests
 import os, shutil, queue, socket
 from uuid import uuid4
 from storage import decode_json, read_json, regular_file_info, valid_text, write_json
+import branches
 import tools
 
 BASE = "http://127.0.0.1:11434"
@@ -696,7 +697,7 @@ def tool_result(call, approve):
 
 def conversation():
     return {"id": uuid4().hex, "plan": [], "pinned": False,
-            "archived": False, "favorite": False}
+            "archived": False, "favorite": False, "branches": []}
 
 
 def valid_state(state):
@@ -710,6 +711,8 @@ def valid_state(state):
         and all(type(state.get(key, False)) is bool
                 for key in ("pinned", "archived", "favorite"))
         and ("title" not in state or valid_text(state["title"], 256))
+        # Branch points (v1.0); absent in pre-branch histories.
+        and branches.valid_branches(state.get("branches", []))
     )
 
 
@@ -752,7 +755,11 @@ def chat_matches(chat, state, needle, view="all"):
         return view != "all" or not (state and state.get("archived"))
     if needle in chat_title(chat, state, "").casefold():
         return True
-    return any(needle in str(m.get("content", "")).casefold() for m in chat)
+    if any(needle in str(m.get("content", "")).casefold() for m in chat):
+        return True
+    # Preserved branch variants are part of the conversation too.
+    return any(needle in text.casefold()
+               for text in branches.variant_texts(state or {}))
 
 
 def export_chat(chat, fmt="md", title="LocalAgent chat"):
@@ -823,6 +830,17 @@ def load(path, states=None):
     metadata = data.get("states") if isinstance(data, dict) else None
     if metadata is None:
         metadata = [conversation() for _ in chats]
+    if isinstance(metadata, list):
+        for state in metadata:
+            if isinstance(state, dict) and "branches" in state:
+                # Branches are auxiliary: malformed branch data (or a
+                # preserved tool call that no longer parses) drops
+                # the branches, never the whole history.
+                if branches.sanitize(state) and not branches.sanitize_tool_calls(
+                        state,
+                        lambda call: tools.history_call(
+                            *tools.parse_call(call))):
+                    del state["branches"]
     if (not isinstance(metadata, list) or len(metadata) != len(chats)
             or not all(map(valid_state, metadata))
             or len({c["id"] for c in metadata}) != len(chats)):

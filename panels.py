@@ -205,6 +205,53 @@ LABELS = {
     "metric_chars": ("{value} chars", "{value} 字", "{value} 文字"),
     "metric_context": ("context {value} tok", "上下文 {value} tok",
                        "コンテキスト {value} tok"),
+    "edit_message": ("Edit", "编辑", "編集"),
+    "edit_message_hint": ("Edit the last question and regenerate; the old branch stays switchable",
+                          "编辑最后一个问题并重新生成，旧分支可切换回来",
+                          "最後の質問を編集して再生成します。旧ブランチに戻れます"),
+    "regenerate": ("Regenerate", "重新生成", "再生成"),
+    "regenerate_hint": ("Regenerate the last answer; the old version stays switchable",
+                        "重新生成最后一个回答，旧版本可切换回来",
+                        "最後の回答を再生成します。旧バージョンに戻れます"),
+    "branch_prev": ("Previous version", "上一个版本", "前のバージョン"),
+    "branch_next": ("Next version", "下一个版本", "次のバージョン"),
+    "branch_of": ("Version {active} of {count} at message {at}",
+                  "第 {at} 条消息的版本 {active}/{count}",
+                  "メッセージ {at} のバージョン {active}/{count}"),
+    "edit_prompt": ("Edit message", "编辑消息", "メッセージを編集"),
+    "branch_failed": ("Branch change failed", "分支切换失败", "ブランチ変更に失敗"),
+    "export_preview": ("Export preview", "导出预览", "書き出しプレビュー"),
+    "export_new_file": ("New file · {bytes} bytes · {lines} lines",
+                        "新文件 · {bytes} 字节 · {lines} 行",
+                        "新規ファイル · {bytes} バイト · {lines} 行"),
+    "export_overwrite": ("Replace existing file ({old} bytes) with {new} bytes · +{added} / -{removed} lines. A backup copy is kept beside it.",
+                         "将现有文件（{old} 字节）替换为 {new} 字节 · +{added} / -{removed} 行。原文件备份保留在同目录。",
+                         "既存ファイル（{old} バイト）を {new} バイトに置換 · +{added} / -{removed} 行。バックアップを同じフォルダーに残します。"),
+    "export_identical": ("The existing file is already identical; exporting only refreshes the backup.",
+                         "现有文件内容相同，导出只会刷新备份。",
+                         "既存ファイルと同一内容です。バックアップのみ更新します。"),
+    "export_binary": ("The existing file is not UTF-8 text, so no diff is shown. It will be backed up before replacing.",
+                      "现有文件不是 UTF-8 文本，无法显示差异。替换前会先备份。",
+                      "既存ファイルは UTF-8 テキストではないため差分を表示できません。置換前にバックアップします。"),
+    "export_too_large": ("The existing file is too large to diff ({old} bytes). It will be backed up before replacing.",
+                         "现有文件过大（{old} 字节），无法显示差异。替换前会先备份。",
+                         "既存ファイルが大きすぎるため（{old} バイト）差分を表示できません。置換前にバックアップします。"),
+    "export_diff_truncated": ("(diff truncated)", "（差异已截断）", "（差分を省略）"),
+    "export_done_backup": ("Exported · backup {name}", "已导出 · 备份 {name}",
+                           "書き出し完了 · バックアップ {name}"),
+    "export_restore": ("Restore last export backup", "恢复上次导出备份",
+                       "前回の書き出しバックアップを復元"),
+    "export_restore_confirm": ("Restore {backup} over {path}? The current file is backed up first.",
+                               "用 {backup} 恢复覆盖 {path}？当前文件会先备份。",
+                               "{backup} で {path} を復元しますか？現在のファイルは先にバックアップされます。"),
+    "export_restored": ("Restored from backup", "已从备份恢复", "バックアップから復元しました"),
+    "terminal_tool": ("Terminal command tool", "终端命令工具", "ターミナルコマンドツール"),
+    "file_write_tool": ("File-write tool (model)", "文件写入工具（模型）",
+                        "ファイル書き込みツール（モデル）"),
+    "not_enabled": ("not enabled", "未启用", "未有効"),
+    "index_replace": ("Replace the current index ({count} files from {root}) with {folder}? Source files are not modified. If indexing fails, the previous index is kept.",
+                      "用 {folder} 替换当前索引（{root} 的 {count} 个文件）？源文件不会被修改。索引失败时保留原索引。",
+                      "現在の索引（{root} の {count} ファイル）を {folder} に置換しますか？元ファイルは変更されません。失敗時は元の索引を保持します。"),
 }
 
 
@@ -561,6 +608,20 @@ class SearchPanel(Panel):
     def start(self, folder=None, query=None):
         if self.worker:
             return
+        if query is None:
+            # Rebuilding replaces the stored index. Preview-confirm
+            # when an index already exists; the first indexing of a
+            # folder the user just picked needs no second question.
+            # Source files are never modified, and rebuild commits
+            # only at the end, so a failure keeps the previous index.
+            data = self.index.file.data
+            count = len(data.get("files", {}))
+            target = folder or self.index.root
+            if count and target and not self.window.confirm(
+                    self.words["index_replace"].format(
+                        count=count, root=self.index.root, folder=target)):
+                self.refresh()
+                return
         self.reset_results()
         for widget in (self.choose, self.rebuild, self.query, self.search):
             widget.setEnabled(False)
@@ -741,10 +802,10 @@ class McpPanel(Panel):
             super().reject()
 
 
-def approval_dialog(window, text, preview=None):
+def approval_dialog(window, text, preview=None, title=None):
     """Scrollable plain text preserves the complete target. Escape always rejects."""
     box = QDialog(window)
-    box.setWindowTitle(window.words["approve_tool"])
+    box.setWindowTitle(title or window.words["approve_tool"])
     layout = QVBoxLayout(box)
     layout.setContentsMargins(*([SPACE["lg"]] * 4))
     layout.setSpacing(SPACE["md"])
@@ -757,7 +818,7 @@ def approval_dialog(window, text, preview=None):
         image.setPixmap(pixmap.scaled(660, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         layout.addWidget(image)
     details = QPlainTextEdit()
-    details.setAccessibleName(window.words["approve_tool"])
+    details.setAccessibleName(title or window.words["approve_tool"])
     details.setReadOnly(True)
     details.setPlainText(text)
     layout.addWidget(details)
@@ -912,6 +973,11 @@ class PrivacyPanel(Panel):
             state = words["switch_on" if report["switches"].get(key)
                           else "switch_off"]
             rows.append(f"  {label} · {state}")
+        # No terminal or model file-write tool exists to enable:
+        # say so plainly instead of implying a switch is merely off.
+        # (MCP servers and desktop launch are separate, above.)
+        rows.append(f"  {words['terminal_tool']} · {words['not_enabled']}")
+        rows.append(f"  {words['file_write_tool']} · {words['not_enabled']}")
         rows.append(words["privacy_counts"])
         for key in ("chats", "memories", "tasks", "skills", "servers"):
             rows.append(f"  {words['count_' + key]} · "

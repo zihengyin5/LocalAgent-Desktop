@@ -48,6 +48,8 @@ python main.py
 
 Choose English in the sidebar. Accept the suggested model or type `qwen2.5:0.5b` for a small first test. Open **Model catalog** to browse 39 downloadable models (general / reasoning / vision / code / embedding) with approximate sizes and a fit check against this machine's memory, or click **Pull model** for a typed tag, confirm the download, then **Refresh**, select the model and press Enter to send or Shift+Enter for a new line. Downloads require internet and disk space. If memory runs low, use a smaller model.
 
+**Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. When a newer release exists it shows the release notes and, after you confirm, downloads `LocalAgent.exe`, verifies the SHA-256 digest GitHub publishes for the asset, then closes, replaces itself and reopens — no manual delete/re-download. Source/dev copies and protected install folders get the verified file opened instead of an automatic replace.
+
 ## Control and privacy
 
 The client calls `127.0.0.1:11434`. If offline, start Ollama or run `ollama serve` and refresh. The loopback API is unauthenticated. Before every chat request the client checks the model against Ollama’s reported local list. A local impostor can lie. Back up the plaintext `~/.localagent-desktop/` folder privately before upgrading. Legacy history migrates on save. Each JSON file, including `chat.json`, is limited to 32 MiB. A failed save preserves the last saved file. Repair damaged or oversized history offline and restart. Delete chat also removes memories linked to that conversation. Separate writes can fail partway and backups remain.

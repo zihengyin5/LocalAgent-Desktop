@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QInputDialog,
 )
-import bootstrap, core, desktop, embeddings
+import bootstrap, core, desktop, embeddings, updater
 from html import escape
 import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
@@ -171,6 +171,30 @@ class ToolWorker(QThread):
                                             self.cancel_event, self.manager, self.computer)
         except toolreg.ToolError:
             self.cancel_event.set()
+
+
+class UpdateWorker(QThread):
+    """GitHub Release check / verified download, off the UI thread."""
+
+    done = Signal(object, str)
+
+    def __init__(self, release=None):
+        super().__init__()
+        self.release = release  # None = check only
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            if self.release is None:
+                self.done.emit(updater.fetch_latest(), "")
+            else:
+                path = updater.download(self.release, cancel=self.cancel_event)
+                self.done.emit(path, "")
+        except Exception as exc:
+            self.done.emit(None, str(exc)[:300])
 
 
 class BootstrapWorker(QThread):
@@ -327,11 +351,15 @@ class Window(QMainWindow):
         self.stream_timer.setInterval(MOTION["stream"])
         self.stream_timer.timeout.connect(self.flush_stream)
         self.bootstrap_worker = None
+        self.update_worker = None
+        self.update_manual = False
+        self.pending_release = None
         self._bootstrap_locked = False
         self._bootstrap_busy = False
         self._retry_text = ""
         self.readonly = False
         self.directory = STORE.parent
+        self.update_state = updater.UpdateState(self.directory)
         self.memory = memory.MemoryStore(self.directory)
         self.mcp_config = McpConfig(self.directory)
         self.mcp_manager = McpManager(self.mcp_config)
@@ -479,6 +507,10 @@ class Window(QMainWindow):
         self.check = QPushButton()
         self.check.clicked.connect(self.services.probe)
         side.addWidget(self.check)
+        self.updateButton = QPushButton()
+        self.updateButton.setObjectName("compactBtn")
+        self.updateButton.clicked.connect(lambda: self.check_updates(manual=True))
+        side.addWidget(self.updateButton)
         self.stats = core.hardware(False)
         self.suggest = core.recommend(self.stats)
         self.hasLocalModels = None
@@ -774,6 +806,7 @@ class Window(QMainWindow):
             self.closing = False
             if "--smoke" not in sys.argv:
                 self.services.start()
+                QTimer.singleShot(3000, self.maybe_auto_update)
             if sys.platform == "win32" and "--smoke" not in sys.argv and not os.environ.get(
                 "LOCALAGENT_NO_BOOTSTRAP"
             ):
@@ -861,6 +894,9 @@ class Window(QMainWindow):
         models = self.bootstrap_worker.models
         self.bootstrap_worker.deleteLater()
         self.bootstrap_worker = None
+        self.update_worker = None
+        self.update_manual = False
+        self.pending_release = None
         busy = self._bootstrap_busy
         self._bootstrap_busy = False
         locked = self._bootstrap_locked
@@ -1021,6 +1057,113 @@ class Window(QMainWindow):
         else:
             self.services.cancel()
 
+    def maybe_auto_update(self):
+        if not self.closing and self.update_state.due():
+            self.check_updates(manual=False)
+
+    def check_updates(self, manual=True):
+        if self.update_worker is not None or self.closing:
+            return
+        self.update_manual = manual
+        self.updateButton.setEnabled(False)
+        self.updateButton.setText(self.words["update_checking"])
+        worker = UpdateWorker()
+        worker.done.connect(self.update_checked)
+        worker.finished.connect(self.update_finished)
+        self.update_worker = worker
+        worker.start()
+
+    def update_finished(self):
+        worker, self.update_worker = self.update_worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.updateButton.setEnabled(True)
+        self.updateButton.setText(
+            self.words["update_check"] + "  ·  v" + __version__)
+
+    def update_checked(self, release, error):
+        manual = self.update_manual
+        self.update_state.record()
+        if error or release is None:
+            if manual:
+                self.setStatus(self.words["update_failed"] + " · " + error, "warning")
+            return
+        if not updater.is_newer(release.version):
+            if manual:
+                self.setStatus(
+                    self.words["update_latest"] + "  ·  v" + __version__, "success")
+            return
+        if not manual and self.update_state.skipped(release.version):
+            return
+        self.prompt_update(release)
+
+    def prompt_update(self, release):
+        box = QMessageBox(self)
+        box.setWindowTitle(self.words["update_available"])
+        box.setTextFormat(Qt.PlainText)
+        notes = release.notes.strip()
+        box.setText(
+            f"LocalAgent Desktop v{release.version}"
+            f"  (v{__version__} → v{release.version})"
+            + ("\n\n" + notes[:1200] if notes else ""))
+        install = None
+        if release.asset_url and release.sha256:
+            install = box.addButton(
+                self.words["update_install"], QMessageBox.AcceptRole)
+        page = box.addButton(self.words["update_page"], QMessageBox.ActionRole)
+        skip = box.addButton(self.words["update_skip"], QMessageBox.DestructiveRole)
+        later = box.addButton(self.words["update_later"], QMessageBox.RejectRole)
+        box.setDefaultButton(later)
+        try:
+            box.exec()
+            clicked = box.clickedButton()
+        finally:
+            box.deleteLater()
+        if clicked is skip:
+            self.update_state.record(skipped=release.version)
+        elif clicked is page:
+            QDesktopServices.openUrl(QUrl(release.page_url))
+        elif install is not None and clicked is install:
+            self.download_update(release)
+
+    def download_update(self, release):
+        if self.update_worker is not None:
+            return
+        self.pending_release = release
+        self.updateButton.setEnabled(False)
+        self.updateButton.setText(self.words["update_downloading"])
+        self.setStatus(self.words["update_downloading"], "busy")
+        worker = UpdateWorker(release)
+        worker.done.connect(self.update_downloaded)
+        worker.finished.connect(self.update_finished)
+        self.update_worker = worker
+        worker.start()
+
+    def update_downloaded(self, path, error):
+        if error or path is None:
+            if error != "cancelled":
+                self.setStatus(self.words["update_failed"] + " · " + error, "error")
+            return
+        frozen = getattr(sys, "frozen", False)
+        target = pathlib.Path(sys.executable)
+        if (sys.platform == "win32" and frozen
+                and os.access(target.parent, os.W_OK)):
+            if self.confirm(self.words["update_restart"]):
+                try:
+                    updater.install_and_restart(path, target)
+                except (OSError, ValueError) as exc:
+                    self.setStatus(
+                        self.words["update_failed"] + " · " + str(exc), "error")
+                    return
+                self.close()
+                QApplication.quit()
+            else:
+                self.setStatus(str(path), "success")
+            return
+        # Source/dev copy or protected folder: hand over the verified file.
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(pathlib.Path(path).parent)))
+        self.setStatus(self.words["update_manual"], "success")
+
     def guide(self):
         # Retry the integrated setup on demand; on platforms without
         # automatic installation it reports why and the user can still
@@ -1170,6 +1313,9 @@ class Window(QMainWindow):
         self.setup = SETUP[l].split("|")
         self.install.setText(self.extra[3])
         self.check.setText(self.extra[4])
+        if self.update_worker is None:
+            self.updateButton.setText(
+                self.words["update_check"] + "  ·  v" + __version__)
         self.cancel.setText(self.extra[5])
         self.stop.setText(self.extra[13])
         self.stop.setShortcut("Escape")
@@ -1348,6 +1494,7 @@ class Window(QMainWindow):
             self.mcpButton,
             self.desktopButton,
             self.install,
+            self.updateButton,
             self.webToggle,
             self.mcpToggle,
             self.skill,
@@ -1744,6 +1891,8 @@ class Window(QMainWindow):
             self.setStatus(self.t[7], "warning")
         if self.tool_worker is not None:
             self.tool_worker.cancel()
+        if self.update_worker is not None:
+            self.update_worker.cancel()
         if (self.bootstrap_worker is not None or self.worker is not None
                 or self.tool_worker is not None):
             e.ignore()

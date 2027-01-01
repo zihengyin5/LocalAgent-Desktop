@@ -424,9 +424,10 @@ class AsyncSaveTests(WindowCase):
             self.assertFalse(self.w.close())
             self.assertTrue(self.w.isVisible())
             self.assertIn("disk full", self.w.status.text())
-        # Once the write can land, close succeeds.
-        self.assertFalse(self.w.close())  # deferred to the retry write
-        self.until(lambda: not self.w.isVisible())
+        # Once the write can land, the synchronous close retry
+        # succeeds and the window closes immediately.
+        self.assertTrue(self.w.close())
+        self.assertFalse(self.w.isVisible())
         self.assertTrue(self.w.flush_save(5))
 
     def test_turn_memory_waits_for_async_save(self):  # residual 2

@@ -30,12 +30,13 @@ Tests use an ephemeral loopback port. For the optional real chat test, start Oll
 
 ## Coverage and dependency scanning
 
-CI runs both; you can reproduce them locally in the same virtual environment:
+CI runs both; you can reproduce them locally in the same virtual environment. The coverage command below is CI's exact invocation (`--source`/`--omit` included — omitting them measures the test files themselves and inflates the number; on Windows PowerShell set `$env:QT_QPA_PLATFORM='offscreen'` first and drop the prefix):
 
 ```sh
 python -m pip install "coverage==7.18.1" "pip-audit==2.10.1"
-QT_QPA_PLATFORM=offscreen python -m coverage run -m unittest discover -s . -p 'test_*.py'
+QT_QPA_PLATFORM=offscreen python -m coverage run --source=. --omit="test_*.py,shot.py,shot2.py,benchmark.py,build.py,qt_test_support.py" -m unittest discover -s . -p 'test_*.py'
 python -m coverage report -m
+python -m coverage xml -o coverage.xml
 python -m pip_audit -r requirements.txt
 ```
 

@@ -7,6 +7,20 @@ v1.0 is being developed in this tree and is **not released**; no
 until final acceptance, and the latest public release is still
 v0.5.1. Landed so far, all unreleased:
 
+- Independent-acceptance remediation (85/100 review): the 3600s
+  hard cap now wakes paused/approval waits and desktop side
+  effects check the deadline immediately before executing (timeout,
+  never a silent hang or late execution); structured planning is
+  reachable end to end (plan approval gate, plan injected for
+  execution, VERIFYING checks real tool results before COMPLETED);
+  in-app update download/install is disabled until signed builds
+  with Authenticode publisher verification exist (remind + official
+  Release page only); MCP launches are SHA-256 anchored with
+  package-runner pinning warnings and a dedicated working
+  directory; DPAPI purpose limits (no same-file rollback
+  protection) are documented honestly; requirements are
+  hash-locked for Windows x64 + Linux x86_64; coverage gate raised
+  to 90% (753 tests, 90.02% locally).
 - Final polish, third batch (final-audit fixes): the first-run
   confirmation names the actual hardware-sized model and download
   size that will be pulled; approval-dialog timer expiry is recorded

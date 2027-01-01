@@ -82,7 +82,10 @@ class Tests(unittest.TestCase):
         w = main.Window()
         self.addCleanup(w.close)
         w.create()
-        w.agent.setChecked(True)
+        # Legacy checklist plan = plan on, agent off.  With agent on
+        # this now runs the structured plan + approval loop instead
+        # (covered by test_plan_loop.py).
+        w.agent.setChecked(False)
         w.prompt.setDraft("计划去东京")
         with mock_chat(w, return_value=[{"message": {"content": "1. Book\n2. Go"}}]) as api:
             w.send()

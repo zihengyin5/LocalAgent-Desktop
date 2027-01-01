@@ -135,27 +135,18 @@ class UpdaterTagBindingTests(unittest.TestCase):
             }],
         }
 
-    def test_old_asset_under_new_tag_rejected(self):
+    def test_assets_ignored_until_signed(self):
         release = updater.parse_release(self.payload())
-        self.assertEqual(release.asset_url, "")
-        self.assertEqual(release.sha256, "")
+        self.assertFalse(hasattr(release, "asset_url"))
+        self.assertFalse(hasattr(updater, "download"))
 
     def test_wrong_page_tag_falls_back(self):
         release = updater.parse_release(
             self.payload(asset_version="9.9.9", page_version="0.5.1"))
         self.assertEqual(release.page_url, updater.RELEASES_URL)
-        self.assertIn("/download/v9.9.9/", release.asset_url)
 
-    def test_download_rechecks_tag(self):
-        release = updater.parse_release(
-            self.payload(version="0.5.1", asset_version="0.5.1"))
-        forged = updater.Release(
-            version="9.9.9", tag="v9.9.9", name="", notes="",
-            page_url=release.page_url, asset_name=release.asset_name,
-            asset_url=release.asset_url, asset_size=release.asset_size,
-            sha256=release.sha256)
-        with self.assertRaises(updater.UpdateError):
-            updater.download(forged, get=lambda *a, **k: None)
+    def test_no_in_app_install_api(self):
+        self.assertFalse(hasattr(updater, "install_and_restart"))
 
 
 class FinishTests(unittest.TestCase):

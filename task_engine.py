@@ -18,7 +18,7 @@ TERMINAL = frozenset({"COMPLETED", "PARTIAL", "FAILED", "CANCELLED",
 _TRANSITIONS = {
     "QUEUED": {"PLANNING", "RUNNING", "CANCELLING", "FAILED"},
     "PLANNING": {"RUNNING", "WAITING_APPROVAL", "PAUSED", "CANCELLING",
-                 "FAILED"},
+                 "VERIFYING", "FAILED"},
     "RUNNING": {"WAITING_APPROVAL", "PAUSED", "VERIFYING", "CANCELLING",
                 "COMPLETED", "PARTIAL", "FAILED", "INTERRUPTED"},
     "WAITING_APPROVAL": {"RUNNING", "PAUSED", "CANCELLING", "FAILED",
@@ -96,6 +96,8 @@ class TaskEngine:
 
     def pause(self):
         with self._lock:
+            if self.expired():
+                return False  # no pausing past the deadline/hard cap
             if self.state not in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
                 return False
             self.pause_event.clear()
@@ -105,6 +107,11 @@ class TaskEngine:
 
     def resume(self):
         with self._lock:
+            if self._clock() - self._started >= HARD_CAP_SECONDS:
+                # Hard cap passed while paused: wake waiters so they
+                # exit as expired; never re-enter RUNNING.
+                self.pause_event.set()
+                return False
             if self._paused_at is not None:
                 # Paused time does not consume the task deadline:
                 # shift it by the paused duration on resume, but
@@ -118,12 +125,25 @@ class TaskEngine:
                 self.transition("RUNNING")
             return True
 
+    def hard_remaining(self):
+        return max(0.0, self._started + HARD_CAP_SECONDS - self._clock())
+
     def wait_if_paused(self, cancel=None, timeout=0.2):
-        """Cooperative pause: block between steps until resumed/cancelled."""
-        while not self.pause_event.wait(timeout):
+        """Cooperative pause: block between steps until resumed,
+        cancelled, or expired.  The hard cap is a wake-up condition,
+        not just a predicate checked at entry points: a task paused
+        past 3600s must release its waiting thread (callers classify
+        the False return via expired() as timeout, not denial)."""
+        while True:
             if cancel is not None and cancel.is_set():
                 return False
-        return cancel is None or not cancel.is_set()
+            if self.expired():
+                return False
+            wait = min(timeout, 0.2, max(0.01, self.hard_remaining()))
+            if self.pause_event.wait(wait):
+                if cancel is not None and cancel.is_set():
+                    return False
+                return not self.expired()
 
     def expired(self):
         if self._clock() - self._started >= HARD_CAP_SECONDS:
@@ -239,7 +259,19 @@ class TaskEngine:
             if self.state in ("QUEUED", "PLANNING"):
                 self.transition("RUNNING")
             if self.state == "PAUSED":
-                self.resume()
+                if self.expired():
+                    # Settle without resume(): transition via
+                    # CANCELLING so PARTIAL/FAILED is reachable and
+                    # waiters are woken.
+                    self.pause_event.set()
+                    self._paused_at = None
+                    self.transition("CANCELLING")
+                    if target == "COMPLETED":
+                        target = "PARTIAL" if self.successes else "FAILED"
+                    if target not in ("PARTIAL", "CANCELLED", "FAILED"):
+                        target = "PARTIAL" if self.successes else "FAILED"
+                else:
+                    self.resume()
             if self.state == "WAITING_APPROVAL":
                 self.transition("RUNNING")
             if self.expired() and target == "COMPLETED":
@@ -248,8 +280,8 @@ class TaskEngine:
                 target = "PARTIAL" if partial else "CANCELLED"
             if target in ("CANCELLED", "PARTIAL") and cancelled and self.state not in ("CANCELLING",):
                 self.transition("CANCELLING")
-            if target == "INTERRUPTED" and self.state in ("QUEUED", "PLANNING"):
-                target = "FAILED"  # no INTERRUPTED edge from pre-run states
+            # INTERRUPTED from QUEUED/PLANNING already routed via
+            # RUNNING above, so no special case is needed here.
             return self.transition(target)
 
     def record(self):

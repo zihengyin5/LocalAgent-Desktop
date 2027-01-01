@@ -170,6 +170,9 @@ class ToolWorker(QThread):
         self.approval_timed_out = False
         if self.cancel_event.is_set():
             return False
+        if self.engine.expired():
+            self.approval_timed_out = True
+            return False
         try:
             self.engine.transition("WAITING_APPROVAL")
         except task_engine.TaskError:
@@ -211,7 +214,12 @@ class ToolWorker(QThread):
             # Paused during the approval dialog: do not execute
             # until resumed (or cancelled).
             if not self.engine.wait_if_paused(self.cancel_event):
+                if self.engine.expired() and not self.cancel_event.is_set():
+                    self.approval_timed_out = True
                 return False
+        if self.approved and self.engine.expired():
+            self.approval_timed_out = True
+            return False
         return self.approved and not self.cancel_event.is_set()
 
     def run(self):
@@ -231,13 +239,15 @@ class ToolWorker(QThread):
             self.error = str(exc)[:400] or type(exc).__name__
 
 class UpdateWorker(QThread):
-    """GitHub Release check / verified download, off the UI thread."""
+    """GitHub Release check only, off the UI thread.
+
+    No in-app download/install until signed builds exist: the UI
+    only reminds and opens the official Release page."""
 
     done = Signal(object, str)
 
-    def __init__(self, release=None):
+    def __init__(self):
         super().__init__()
-        self.release = release  # None = check only
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -245,11 +255,7 @@ class UpdateWorker(QThread):
 
     def run(self):
         try:
-            if self.release is None:
-                self.done.emit(updater.fetch_latest(), "")
-            else:
-                path = updater.download(self.release, cancel=self.cancel_event)
-                self.done.emit(path, "")
+            self.done.emit(updater.fetch_latest(), "")
         except Exception as exc:
             self.done.emit(None, str(exc)[:300])
 

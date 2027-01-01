@@ -178,11 +178,12 @@ class InterfaceTests(unittest.TestCase):
         w.webToggle.setChecked(True)
         self.assertTrue(w.agent.isChecked())
         self.assertTrue(w.webToggle.isChecked())
-        # Plan mode does not strand the switch: re-enabling web exits it.
+        # Plan + agent is the structured plan loop: enabling web
+        # (a tool the plan may use) must not cancel planning.
         w.planToggle.setChecked(True)
         w.webToggle.setChecked(False)
         w.webToggle.setChecked(True)
-        self.assertFalse(w.planToggle.isChecked())
+        self.assertTrue(w.planToggle.isChecked())
         self.assertTrue(w.agent.isChecked())
         # A running task still locks every switch, then releases them.
         w.lock()

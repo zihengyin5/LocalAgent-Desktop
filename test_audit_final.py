@@ -316,25 +316,11 @@ class ToolAuditTests(unittest.TestCase):
 
 
 class UpdaterAuditTests(unittest.TestCase):
-    def test_07_install_rejects_swapped_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            downloaded = Path(tmp) / "LocalAgent-1.0.0.exe"
-            downloaded.write_bytes(b"swapped")
-            with self.assertRaises(updater.UpdateError):
-                updater.install_and_restart(
-                    downloaded, target=Path(tmp) / "LocalAgent.exe",
-                    pid=4242, spawn=lambda *a, **k: None,
-                    sha256=hashlib.sha256(b"genuine").hexdigest())
-
-    def test_07_install_requires_digest(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            downloaded = Path(tmp) / "LocalAgent-1.0.0.exe"
-            downloaded.write_bytes(b"new")
-            with self.assertRaises(updater.UpdateError):
-                updater.install_and_restart(
-                    downloaded, target=Path(tmp) / "LocalAgent.exe",
-                    pid=4242, spawn=lambda *a, **k: None)
-
+    def test_07_no_in_app_download_or_install(self):
+        # Unsigned builds must not self-download/install; only the
+        # official Release page is offered (docs/signing.md).
+        self.assertFalse(hasattr(updater, "download"))
+        self.assertFalse(hasattr(updater, "install_and_restart"))
 
 if __name__ == "__main__":
     unittest.main()

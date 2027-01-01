@@ -38,6 +38,35 @@ from workers import BootstrapWorker, ToolWorker, UpdateWorker, Worker
 STORE = pathlib.Path.home() / ".localagent-desktop" / "chat.json"
 
 
+class _ChatWorker(Worker):
+    """Chat worker that can ask the UI to approve a structured plan.
+
+    workers.Worker has no approval channel and is owned elsewhere;
+    the plan gate lives here: prepare() runs on this thread, emits
+    plan_needs and blocks on the gate until the UI decides (or the
+    turn is cancelled / the task deadline expires).
+    """
+
+    plan_needs = Signal(object)
+
+
+class _PlanGate:
+    """One plan-approval decision shared by worker and UI threads.
+
+    ``consumed`` is set by the worker when it stops waiting; a
+    dialog answer that arrives after that (deadline, stop, close)
+    is stale and must never approve a later plan.
+    """
+
+    def __init__(self, text):
+        self.text = text
+        self.event = threading.Event()
+        self.lock = threading.Lock()
+        self.approved = False
+        self.timed_out = False
+        self.consumed = False
+
+
 class Composer(QPlainTextEdit):
     sendRequested = Signal()
     compositionChanged = Signal()
@@ -161,7 +190,6 @@ class Window(QMainWindow):
         self._pending_memory = []  # queue: slow saves must not drop turns
         self._last_metrics = ""
         self.update_manual = False
-        self.pending_release = None
         self._bootstrap_locked = False
         self._bootstrap_busy = False
         self._retry_text = ""
@@ -191,8 +219,21 @@ class Window(QMainWindow):
         self.task_started_at = None
         self.task_recorded = True
         self.agent_plan = None
+        # Plan events are recorded directly on the task engine;
+        # this stays empty (kept for older readers of the field).
         self._plan_events = []
         self._plan_warning = ""
+        # Planning split: _legacy_plan is the old numbered checklist
+        # (plan on, agent off); _structured_plan is the approved
+        # agent plan loop (plan on, agent on).  Neither is set when
+        # planning is off.
+        self._legacy_plan = False
+        self._structured_plan = False
+        self._plan_prompt = ""
+        self._plan_gate = None
+        self._plan_outcome = ""  # "", "rejected" or "timeout"
+        self._plan_invalid = False
+        self._plan_partial = False
         self.pending_answer = ""
         self.pending_calls = []
         self.skills = skills.Registry(self.directory)
@@ -617,11 +658,11 @@ class Window(QMainWindow):
         self.mcpToggle.setEnabled(available)
 
     def _tool_dependency(self, checked):
-        if checked:
-            if self.planToggle.isChecked():
-                self.planToggle.setChecked(False)
-            if not self.agent.isChecked():
-                self.agent.setChecked(True)
+        # Web/MCP imply the agent switch, never cancel planning:
+        # plan + agent is the structured plan loop, and its tools
+        # may well be the web/MCP ones just enabled.
+        if checked and not self.agent.isChecked():
+            self.agent.setChecked(True)
         self.update_tool_switches()
 
     def _agent_toggled(self, checked):
@@ -1210,10 +1251,9 @@ class Window(QMainWindow):
             f"LocalAgent Desktop v{release.version}"
             f"  (v{__version__} → v{release.version})"
             + ("\n\n" + notes[:1200] if notes else ""))
-        install = None
-        if release.asset_url and release.sha256:
-            install = box.addButton(
-                self.words["update_install"], QMessageBox.AcceptRole)
+        # Unsigned builds: remind + official Release page only.
+        # In-app download/install returns after Authenticode
+        # publisher verification exists (docs/signing.md).
         page = box.addButton(self.words["update_page"], QMessageBox.ActionRole)
         skip = box.addButton(self.words["update_skip"], QMessageBox.DestructiveRole)
         later = box.addButton(self.words["update_later"], QMessageBox.RejectRole)
@@ -1227,60 +1267,6 @@ class Window(QMainWindow):
             self.update_state.record(skipped=release.version)
         elif clicked is page:
             QDesktopServices.openUrl(QUrl(release.page_url))
-        elif install is not None and clicked is install:
-            self.download_update(release)
-
-    def download_update(self, release):
-        if self.update_worker is not None or self.closing:
-            return
-        self.pending_release = release
-        self.updateButton.setEnabled(False)
-        self.updateButton.setText(self.words["update_downloading"])
-        self.setStatus(self.words["update_downloading"], "busy")
-        worker = UpdateWorker(release)
-        worker.done.connect(self.update_downloaded)
-        worker.finished.connect(self.update_finished)
-        self.update_worker = worker
-        worker.start()
-
-    def update_downloaded(self, path, error):
-        if self.closing:
-            return
-        if error or path is None:
-            if error != "cancelled":
-                self.setStatus(self.words["update_failed"] + " · " + error, "error")
-            return
-        frozen = getattr(sys, "frozen", False)
-        target = pathlib.Path(sys.executable)
-        if (sys.platform == "win32" and frozen
-                and os.access(target.parent, os.W_OK)):
-            if self.confirm(self.words["update_restart"]):
-                # quit() below bypasses the deferred closeEvent, so
-                # land any queued history write before restarting.
-                if not self.flush_save():
-                    self.setStatus(
-                        self.t["save_failed"] + " · " + self._save_error, "error")
-                    return
-                try:
-                    updater.install_and_restart(
-                        path, target,
-                        sha256=self.pending_release.sha256
-                        if self.pending_release else "")
-                except (OSError, ValueError) as exc:
-                    self.setStatus(
-                        self.words["update_failed"] + " · " + str(exc), "error")
-                    return
-                # quit() bypasses a deferred closeEvent; settle
-                # the task record first (idempotent).
-                self._finish_task(partial=True, cancelled=True)
-                self.close()
-                QApplication.quit()
-            else:
-                self.setStatus(str(path), "success")
-            return
-        # Source/dev copy or protected folder: hand over the verified file.
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(pathlib.Path(path).parent)))
-        self.setStatus(self.words["update_manual"], "success")
 
     def guide(self):
         # Connected but no model: the catalog is the honest next step.
@@ -1935,17 +1921,43 @@ class Window(QMainWindow):
     def _begin_turn(self, query):
         self.planning = self.planToggle.isChecked() \
             or skills.wants_plan(query)
+        agent_on = self.agent.isChecked()
+        # Two different features shared one flag: plan without the
+        # agent is the legacy numbered checklist; plan with the
+        # agent is the structured plan -> approval -> tools ->
+        # verify loop.  A text-triggered plan ("计划…") with the
+        # agent on also takes the structured path; the approval
+        # gate is what protects a user who only wanted a checklist.
+        legacy_plan = self.planning and not agent_on
+        structured_plan = self.planning and agent_on
         self.tool_rounds = 0
         # Any engine left over from an abnormal turn end is recorded
         # as partial instead of leaking into the new turn's budget.
+        # Finished before the new turn's flags replace the old ones,
+        # so its partial judgement uses the old turn's semantics.
         self._finish_task(ok=False, partial=True)
+        self._legacy_plan = legacy_plan
+        self._structured_plan = structured_plan
         self.task_engine = None
         self.task_recorded = True
         self.agent_plan = None
         self._plan_events = []
         self._plan_warning = ""
+        self._plan_prompt = ""
+        self._plan_gate = None
+        self._plan_outcome = ""
+        self._plan_invalid = False
+        self._plan_partial = False
+        if self._structured_plan:
+            # The engine exists from the start of the turn so plan,
+            # approval and verification events land on its timeline
+            # in order, even if no tool ever runs.
+            self.task_engine = task_engine.TaskEngine()
+            self.task_started_at = time.time()
+            self.task_recorded = False
+            self.task_engine.transition("PLANNING")
         self.show_plan()
-        self.request(self.agent.isChecked() and not self.planning)
+        self.request(agent_on)
 
     def select(self, i):
         if i < 0:
@@ -2285,9 +2297,12 @@ class Window(QMainWindow):
         self.error = False
         self._thinking_seen = False
         self.answer_chunks = []
-        self.worker = Worker(k, d, prepare)
+        self.worker = _ChatWorker(k, d, prepare) if k == "chat" \
+            else Worker(k, d, prepare)
         self.worker.chunk.connect(self.chunk)
         self.worker.plan_ready.connect(self._plan_ready)
+        if isinstance(self.worker, _ChatWorker):
+            self.worker.plan_needs.connect(self._approve_plan)
         self.worker.failed.connect(self.fail)
         self.worker.result.connect(self.result)
         self.worker.finished.connect(self.done)
@@ -2380,7 +2395,14 @@ class Window(QMainWindow):
         engine = self.task_engine
         if engine is None or self.task_recorded:
             return
-        partial = partial and engine.successes > 0
+        # A partial verdict normally needs a successful tool behind
+        # it (otherwise the honest state is FAILED/CANCELLED), but a
+        # structured-plan turn can be partial with zero tool calls:
+        # an invalid plan, or an approved plan the model never
+        # executed, still produced a final answer.  That must not
+        # be upgraded to COMPLETED by stripping the partial flag.
+        partial = partial and (engine.successes > 0
+                               or self._plan_partial)
         self.task_recorded = True
         try:
             if cancelled and engine.state not in task_engine.TERMINAL:
@@ -2409,8 +2431,14 @@ class Window(QMainWindow):
 
     def stopGeneration(self):
         self.computer.stop.set()
-        if (self.tool_worker or self.emergency.isActive()) and hasattr(QApplication.activeModalWidget(), "reject"):
+        if (self.tool_worker or self._plan_gate is not None
+                or self.emergency.isActive()) and hasattr(QApplication.activeModalWidget(), "reject"):
             QApplication.activeModalWidget().reject()
+        if self._plan_gate is not None:
+            # Wake the worker blocked on plan approval even if the
+            # dialog itself could not be rejected; its answer is
+            # stale once the worker stops waiting (gate.consumed).
+            self._plan_gate.event.set()
         if self.tool_worker is not None:
             self.tool_worker.cancel()
         if self.worker and self.worker.kind == "chat":
@@ -2475,6 +2503,44 @@ class Window(QMainWindow):
             if metrics:
                 self.setStatus(stage + " · " + metrics, "busy")
 
+    def _verify_plan(self, warnings):
+        """VERIFYING gate before a structured turn's final answer.
+
+        The answer existing settles no-tool steps only; planned tool
+        steps that never ran (including a model that called no tool
+        at all) or an invalid plan make the turn partial, never
+        COMPLETED.  Runs before the answer is appended so the
+        timeline order is verify, then the terminal state.
+        """
+        engine = self.task_engine
+        if not self._structured_plan or engine is None \
+                or self.task_recorded:
+            return
+        tracker = self.agent_plan
+        if tracker is not None:
+            tracker.finish_synthesis()
+            self.show_plan()
+        try:
+            if engine.state == "PAUSED":
+                engine.resume()
+            if engine.state == "WAITING_APPROVAL":
+                engine.transition("RUNNING")
+            if engine.state in ("PLANNING", "RUNNING"):
+                engine.transition("VERIFYING")
+        except task_engine.TaskError:
+            pass
+        if tracker is not None:
+            engine.note("plan", "verify" + tracker.event_detail())
+            complete = tracker.verify()[3]
+        else:
+            # No tracker on a structured turn means the plan was
+            # invalid/unavailable/no-tools and execution degraded.
+            engine.note("plan", "verify0of0")
+            complete = False
+        self._plan_partial = self._plan_invalid or not complete
+        if self._plan_partial and not self._plan_invalid:
+            warnings.append(self.words["plan_partial"])
+
     def done(self):
         worker = self.worker
         worker.deleteLater()
@@ -2485,7 +2551,10 @@ class Window(QMainWindow):
         if (worker.kind == "chat" and isinstance(worker.data, dict)
                 and worker.data.get("tools_unsupported")):
             warnings.append(self.words["tools_unsupported"])
-        if worker.kind == "chat" and self._plan_warning:
+        if worker.kind == "chat" and self._plan_warning \
+                and not worker.calls:
+            # Held across tool rounds: consuming it on a round that
+            # returns into ToolWorker would drop the warning unseen.
             warnings.append(self._plan_warning)
             self._plan_warning = ""
         if worker.kind == "delete" and not self.error:
@@ -2530,13 +2599,18 @@ class Window(QMainWindow):
                         self._regen_snapshot = None
                         self.pending_answer = answer
                         self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
-                        if self.tool_rounds == 0 or self.task_engine is None:
+                        if self.task_engine is None:
+                            # Plain agent turn: the engine starts with
+                            # the first tool round.  A structured-plan
+                            # turn already created it in _begin_turn
+                            # and recorded plan events directly.
                             self.task_engine = task_engine.TaskEngine()
                             self.task_started_at = time.time()
                             self.task_recorded = False
-                            for kind, detail in self._plan_events:
-                                self.task_engine.note(kind, detail)
-                            self._plan_events = []
+                        elif self.task_engine.state == "PLANNING":
+                            # Plan invalid/unavailable degraded to
+                            # direct execution; admit() needs RUNNING.
+                            self.task_engine.transition("RUNNING")
                         self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
                                                       self.mcp_manager, self.computer,
                                                       engine=self.task_engine)
@@ -2553,8 +2627,9 @@ class Window(QMainWindow):
                     if not answer.strip():
                         raise ValueError("Empty response")
                     self._regen_snapshot = None
+                    self._verify_plan(warnings)
                     self.messages.append(dict(role="assistant", content=answer))
-                    if self.planning:
+                    if self._legacy_plan:
                         steps = skills.parse_plan(answer)
                         if steps:
                             self.states[self.index]["plan"] = steps
@@ -2609,11 +2684,22 @@ class Window(QMainWindow):
             self.finish_turn()
             # A tool-using turn ends here (final answer, cancel or
             # error after tool rounds): close + record the task.
+            # A rejected plan is a user cancellation (CANCELLED,
+            # zero tools); an approval timeout is a failure.  A
+            # verified-incomplete plan stays partial even with no
+            # tool call behind it (see _finish_task).
             self._finish_task(
-                ok=not self.error,
-                partial=bool(self.error and self.task_engine is not None
-                             and self.task_engine.calls_made),
-                cancelled=worker.cancel_event.is_set())
+                ok=not self.error and not self._plan_outcome,
+                partial=self._plan_partial or bool(
+                    self.error and self.task_engine is not None
+                    and self.task_engine.calls_made),
+                cancelled=worker.cancel_event.is_set()
+                or self._plan_outcome == "rejected")
+            if self._plan_outcome:
+                self.setStatus(
+                    self.words["plan_rejected"
+                               if self._plan_outcome == "rejected"
+                               else "plan_timeout"], "warning")
             if self.mcp_manager.errors:
                 warnings.append("MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"])
             if getattr(self.mcp_manager, "warnings", None):
@@ -2839,7 +2925,10 @@ class Window(QMainWindow):
                          if m["role"] == "user")
         query = last_user["content"]
         query_untrusted = bool(last_user.get("attachment"))
-        prefix = self.skills.prefix(self.skill.currentData(), self.planning)
+        # Only the legacy checklist gets the numbered-steps prompt;
+        # a structured plan is injected separately once approved.
+        prefix = self.skills.prefix(self.skill.currentData(),
+                                    self._legacy_plan)
         payload = dict(model=self.model.currentText().strip(), stream=True)
         approved_servers = []
         web_on = self.webToggle.isChecked()
@@ -2853,6 +2942,7 @@ class Window(QMainWindow):
                     self.computer.platform = Windows(int(self.winId()))
                 except (KeyError, AttributeError, OSError):
                     self.computer.platform = None
+                    self._finish_task(ok=False, partial=True)
                     self.fail(self.words["desktop"] + " · " + self.words["failed"])
                     return
                 self.emergency.start(50)
@@ -2880,24 +2970,37 @@ class Window(QMainWindow):
                     self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
             if cancel.is_set():
                 raise core.StreamCancelled
-            payload["messages"] = core.trim_messages(
-                toolreg.chat_messages(self.messages, prefix, self.turn_context))
             if tools:
                 if caps is not None and "tools" not in caps:
                     # e.g. qwen2.5vl vision models: Ollama 400s on tools.
                     # Answer as plain chat and warn, never fail the turn.
-                    # No plan either: planning needs reliable tool use.
                     payload["tools_unsupported"] = True
+                    if first and self._structured_plan:
+                        # Planning was requested but this model can
+                        # offer no tools to plan with: record it as
+                        # plan_invalid/no_tools instead of silently
+                        # dropping the plan loop.
+                        self._note_plan_invalid("no_tools")
                 else:
                     payload["tools"] = self.turn_specs
-                    if first and self.planning:
-                        # Plan toggle off: no structured plan, no
-                        # plan steps, no plan_invalid timeline event
-                        # -- the user did not ask for a plan.
+                    if first and self._structured_plan:
+                        # Structured plan + user approval happen
+                        # before the execution request is built, so
+                        # the approved plan can be injected into it.
+                        # Plan off / legacy: no structured plan, no
+                        # plan_invalid timeline event.
                         self._make_agent_plan(payload["model"], query,
                                               cancel, query_untrusted)
+            if cancel.is_set():
+                raise core.StreamCancelled
+            effective = "\n\n".join(
+                part for part in (prefix, self._plan_prompt) if part)
+            payload["messages"] = core.trim_messages(
+                toolreg.chat_messages(self.messages, effective,
+                                      self.turn_context))
 
         if self.computer.stop.is_set():
+            self._finish_task(partial=True, cancelled=True)
             self.finish_turn()
             self.fail("cancelled")
             return
@@ -2909,15 +3012,130 @@ class Window(QMainWindow):
                 stage += "  ·  " + self.words["trim_overflow"]
             self.setStatus(stage + "  ·  " + self.t["working"], "busy")
 
+    def _note_plan_invalid(self, reason):
+        """Record a degraded plan directly on the engine timeline."""
+        self._plan_invalid = True
+        self._plan_warning = self.words["plan_invalid"]
+        if self.task_engine is not None:
+            self.task_engine.note("plan_invalid", reason)
+
+    def _approve_plan(self, gate):
+        """UI side of the plan gate: show the plan, decide, wake.
+
+        Runs on the UI thread (queued signal from the worker).  The
+        dialog auto-rejects at the task deadline, pause-aware, like
+        tool approval; a decision that lands after the worker
+        stopped waiting is stale and discarded.
+        """
+        if gate is not self._plan_gate or gate.consumed:
+            return
+        worker = self.worker
+        engine = self.task_engine
+        if worker is None or worker.cancel_event.is_set() \
+                or self.closing:
+            gate.event.set()
+            return
+        if engine is not None and engine.state == "PLANNING":
+            try:
+                engine.transition("WAITING_APPROVAL")
+            except task_engine.TaskError:
+                pass
+        self.planProgress.setChecked(True)
+        self.show_plan()
+        self.setStatus(self.words["plan"] + "  ·  "
+                       + self.t["working"], "busy")
+        timed_out = []
+        result = False
+        try:
+            result = approval_dialog(
+                self, gate.text, title=self.words["plan"],
+                timeout_ms=(max(0, int(engine.remaining() * 1000))
+                            if engine is not None else None),
+                paused=(lambda: engine.state == "PAUSED")
+                if engine is not None else None,
+                timed_out=timed_out)
+        finally:
+            with gate.lock:
+                if not gate.consumed:
+                    gate.approved = bool(result)
+                    gate.timed_out = bool(timed_out)
+            gate.event.set()
+
+    def _await_plan_approval(self, tracker, cancel):
+        """Worker side of the plan gate: block until UI decides.
+
+        Polls instead of waiting forever so cancel, window close
+        and the task deadline (engine.remaining, pause-aware via
+        engine.expired) all wake the worker.  Rejection/timeout
+        raise StreamCancelled with _plan_outcome set, so done()
+        records CANCELLED/FAILED and no tool ever runs.
+        """
+        engine = self.task_engine
+        lines = [self.words["approve_plan"], ""]
+        for number, step in enumerate(tracker.steps, 1):
+            suffix = " · " + step["tool"] if step["tool"] else ""
+            lines.append(f"{number}. {step['title']}{suffix}")
+        gate = _PlanGate("\n".join(lines))
+        self._plan_gate = gate
+        worker = self.worker
+        if worker is None or not hasattr(worker, "plan_needs"):
+            # No UI channel to ask on: fail closed, never execute
+            # an unapproved plan.
+            self._plan_gate = None
+            self._plan_outcome = "rejected"
+            if engine is not None:
+                engine.note("approval", "plan_denied")
+            raise core.StreamCancelled
+        worker.plan_needs.emit(gate)
+        while not gate.event.wait(0.05):
+            if cancel.is_set() or self.closing:
+                break
+            if engine is not None and engine.expired():
+                with gate.lock:
+                    if not gate.consumed:
+                        gate.timed_out = True
+                break
+        with gate.lock:
+            gate.consumed = True
+            approved = gate.approved and gate.event.is_set()
+            timed_out = gate.timed_out
+        if self._plan_gate is gate:
+            self._plan_gate = None
+        if cancel.is_set() or self.closing:
+            raise core.StreamCancelled
+        if timed_out or (engine is not None and engine.expired()
+                         and not approved):
+            self._plan_outcome = "timeout"
+            if engine is not None:
+                engine.note("approval", "plan_timeout")
+            raise core.StreamCancelled
+        if not approved:
+            self._plan_outcome = "rejected"
+            if engine is not None:
+                engine.note("approval", "plan_denied")
+            raise core.StreamCancelled
+        if engine is not None:
+            engine.note("approval", "plan_approved")
+            if engine.state in ("PLANNING", "WAITING_APPROVAL"):
+                try:
+                    engine.transition("RUNNING")
+                except task_engine.TaskError:
+                    pass
+
     def _make_agent_plan(self, model, query, cancel, untrusted=False):
-        """Best-effort structured plan before any tool execution.
+        """Structured plan + approval before any tool execution.
 
         Runs on the worker thread against the user's selected local
-        model only. Any failure degrades to direct execution: the
-        reason category is recorded for the task timeline and a
-        warning is shown, but the turn never fails over a plan.
+        model only.  An invalid/unavailable plan degrades to direct
+        execution (reason recorded on the engine timeline, warning
+        shown, turn ends partial); a valid plan blocks on user
+        approval and, once approved, is injected into the execution
+        request as framed untrusted checklist text.
         """
         allowed = toolreg.registry(self.turn_specs, self.mcp_manager)
+        if not allowed:
+            self._note_plan_invalid("no_tools")
+            return
         # Attachment/knowledge text keeps its untrusted-data framing
         # in the planning call too, exactly as in the real request;
         # it must not arrive as a first-party instruction.
@@ -2937,20 +3155,21 @@ class Window(QMainWindow):
         except core.StreamCancelled:
             raise
         except agent_plan.PlanError as exc:
-            self._plan_events = [("plan_invalid", exc.reason)]
-            self._plan_warning = self.words["plan_invalid"]
+            self._note_plan_invalid(exc.reason)
             return
         except Exception:
-            self._plan_events = [("plan_invalid", "unavailable")]
-            self._plan_warning = self.words["plan_invalid"]
+            self._note_plan_invalid("unavailable")
             return
         tracker = agent_plan.PlanTracker(
             steps, chat_id=self.states[self.index]["id"])
         self.agent_plan = tracker
-        self._plan_events = [("plan", tracker.event_detail())]
+        if self.task_engine is not None:
+            self.task_engine.note("plan", tracker.event_detail())
         worker = self.worker
         if worker is not None and hasattr(worker, "plan_ready"):
             worker.plan_ready.emit()
+        self._await_plan_approval(tracker, cancel)
+        self._plan_prompt = agent_plan.execution_prompt(steps)
 
     def insert_attachment(self, text, truncated=False):
         self.prompt.appendPlainText(text)

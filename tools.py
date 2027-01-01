@@ -321,6 +321,15 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         if cancel.is_set():
             break
         if engine is not None and not engine.wait_if_paused(cancel):
+            if engine.expired() and not cancel.is_set():
+                # Paused past the hard cap: record a timeout for
+                # the remaining calls instead of silently breaking
+                # (which finish() could read as a clean stop).
+                engine.note_blocked(name)
+                results.append(dict(
+                    role="tool", tool_name=name,
+                    content="Permission denied: task deadline exceeded",
+                    _status="timeout"))
             break
         result = "Permission denied by user"
         status = "denied"
@@ -346,8 +355,18 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                         emit(name, "begin")
                         if getattr(type(computer), "run_with_status",
                                    None) is not None:
-                            result, status = computer.run_with_status(
-                                name[8:], args, approve, cancel)
+                            kwargs = {}
+                            if engine is not None:
+                                kwargs = {"expired": engine.expired,
+                                          "remaining": engine.remaining}
+                            try:
+                                result, status = computer.run_with_status(
+                                    name[8:], args, approve, cancel, **kwargs)
+                            except TypeError:
+                                if not kwargs:
+                                    raise
+                                result, status = computer.run_with_status(
+                                    name[8:], args, approve, cancel)
                         else:
                             result = computer.run(name[8:], args,
                                                   approve, cancel)
@@ -391,6 +410,9 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                                 raise
                             result, status = _execute(
                                 name, args, manager, cancel)
+        except desktop.DeadlineExceeded as exc:
+            result = "Permission denied: " + str(exc)
+            status = "timeout"
         except (desktop.Denied, ToolError) as exc:
             result = "Permission denied: " + str(exc)
             status = "denied"

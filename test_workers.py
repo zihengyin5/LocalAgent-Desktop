@@ -126,7 +126,7 @@ class ToolWorkerTests(unittest.TestCase):
 
 
 class UpdateAndBootstrapWorkerTests(unittest.TestCase):
-    def test_update_check_download_and_failure(self):
+    def test_update_check_only_and_failure(self):
         worker = workers.UpdateWorker()
         done = []
         worker.done.connect(lambda value, error: done.append((value, error)))
@@ -134,12 +134,8 @@ class UpdateAndBootstrapWorkerTests(unittest.TestCase):
             worker.run()
         self.assertEqual(done, [({"tag": "v9"}, "")])
 
-        worker = workers.UpdateWorker(release={"tag": "v9"})
-        done.clear()
-        worker.done.connect(lambda value, error: done.append((value, error)))
-        with patch.object(workers.updater, "download", return_value="/tmp/x.exe"):
-            worker.run()
-        self.assertEqual(done, [("/tmp/x.exe", "")])
+        # No in-app download/install until signed builds exist.
+        self.assertFalse(hasattr(workers.updater, "download"))
 
         worker = workers.UpdateWorker()
         done.clear()

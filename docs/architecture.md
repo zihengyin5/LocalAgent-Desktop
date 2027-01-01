@@ -28,7 +28,7 @@ flowchart TB
         WEB["web.py → DuckDuckGo/Bing, public HTTPS fetch"]
         MCP["mcp.py → stdio servers<br/>run with user privileges"]
         DESK["desktop.py + win_desktop.py<br/>registered launches, Notepad input"]
-        UPD["updater.py → GitHub Releases<br/>digest-verified"]
+        UPD["updater.py → GitHub Releases<br/>notify-only, no in-app install"]
         BOOT["bootstrap.py<br/>signed Ollama install/start"]
     end
     PROFILE[("~/.localagent-desktop/<br/>DPAPI-encrypted profile (Windows)")]
@@ -69,12 +69,12 @@ authentication. [SECURITY.md](../SECURITY.md) is the authoritative version.
 | Service | `services.py` owns Qt replies for discovery and downloads. `bootstrap.py` handles optional setup, signature checks and launch. Chat, vision and embeddings use `core.local_request` with redirects and inherited proxies disabled. |
 | Persistence | `storage.py` validates profile paths and limits each JSON file to 32 MiB. It syncs a temporary file before replacement. Separate files have separate commits. `core.py` owns conversation format and migration. |
 | Recall | `memory.py` caches small token sets until the next successful edit. `knowledge.py` stores a folder manifest and rereads files on search. `embeddings.py` loads the shared derived cache on first access, checks hashes and dimensions and falls back to lexical results. |
-| Tools | `web.py` validates and pins network destinations. `mcp.py` binds an approved startup snapshot to direct stdio launch. `desktop.py` gates operations and logging. `win_desktop.py` supplies Windows APIs. `privacy.py` performs heuristic filtering. `tools.py` is the unified registry (calculator, web, MCP, desktop) behind the approval flow. `skills.py` holds prompt presets and plan parsing. |
-| Lifecycle | `bootstrap.py` first-run Ollama setup with signature checks. `updater.py` checks GitHub Releases and verifies the asset digest before any self-replace. `version.py` is the single version source (`0.6.0` in this tree while v1.0 is in development and unpublished — latest public release is v0.5.1). `build.py` produces the PyInstaller EXE and Windows version resource. |
+| Tools | `web.py` validates and pins network destinations. `mcp.py` binds an approved startup snapshot (including SHA-256 of the executable/script, recomputed before launch; no persisted pin in `mcp.json`) to direct stdio launch. `desktop.py` gates operations and logging. `win_desktop.py` supplies Windows APIs. `privacy.py` performs heuristic filtering. `tools.py` is the unified registry (calculator, web, MCP, desktop) behind the approval flow. `skills.py` holds prompt presets and plan parsing. |
+| Lifecycle | `bootstrap.py` first-run Ollama setup with signature checks. `updater.py` checks GitHub Releases and only notifies (release notes + official page link); it never downloads or installs an update while builds are unsigned. `version.py` is the single version source (`0.6.0` in this tree while v1.0 is in development and unpublished — latest public release is v0.5.1). `build.py` produces the PyInstaller EXE and Windows version resource. |
 
 ## Profile storage inventory
 
-All under `~/.localagent-desktop/`, JSON via `storage.JsonFile` — DPAPI-encrypted at rest on Windows (purpose-bound envelopes, legacy plaintext migrated on write), plaintext JSON with owner-only permissions elsewhere
+All under `~/.localagent-desktop/`, JSON via `storage.JsonFile` — DPAPI-encrypted at rest on Windows (purpose-bound v2 envelopes; legacy plaintext/v1 migrated at startup on first load of each file), plaintext JSON with owner-only permissions elsewhere. Purpose binding only stops an envelope being transplanted under a different file name — it does not stop same-name rollback/replay, downgrade to a legacy form, or a same-user process decrypting and re-encrypting modified data, and there is no monotonic counter
 (atomic replace, 32 MiB cap each; separate files commit separately, so
 multi-file operations such as chat+memory deletion are not atomic):
 

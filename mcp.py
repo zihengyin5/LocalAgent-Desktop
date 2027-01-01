@@ -4,6 +4,7 @@ Testing or discovering tools runs user-configured programs with user privileges.
 Tool invocation requires a separate approval. Commands execute without
 a shell, with a minimal environment, per-call timeouts and capped output.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -11,6 +12,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -38,8 +40,23 @@ BLOCKED_ENV = {
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "__PYVENV_LAUNCHER__",
     "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_EDITOR", "GIT_PAGER",
     "GIT_SEQUENCE_EDITOR", "GIT_TEMPLATE_DIR",
+    # Package-index / registry redirection: a server config must not be
+    # able to point a package runner (or a child it spawns) at a
+    # different code source than the one the approval dialog shows.
+    "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX",
+    "UV_FIND_LINKS", "UV_CONFIG_FILE", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS", "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE",
+    "YARN_NPM_REGISTRY_SERVER", "YARN_NPM_ALWAYS_AUTH", "BUN_CONFIG_REGISTRY",
+    "COREPACK_NPM_REGISTRY", "DENO_AUTH_TOKENS", "CARGO_REGISTRIES_CRATES_IO_INDEX",
+    # Toolchain / runtime injection and secret leakage channels.
+    "GOFLAGS", "GOPROXY", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GONOSUMCHECK",
+    "ELECTRON_RUN_AS_NODE", "SSLKEYLOGFILE", "RUSTFLAGS", "RUSTDOCFLAGS",
+    "CGO_CFLAGS", "CGO_LDFLAGS", "DOTNET_ROOT", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
+    "CURL_HOME", "WGETRC", "OPENSSL_ENGINES", "OPENSSL_MODULES",
+    "PERL5DB", "PERLDB_OPTS", "RUBY_DEBUG_OPEN", "NODE_V8_COVERAGE",
 }
-BLOCKED_PREFIXES = ("LD_", "DYLD_", "PYTHON", "COR_", "CORECLR_", "NPM_CONFIG_", "GIT_CONFIG")
+BLOCKED_PREFIXES = ("LD_", "DYLD_", "PYTHON", "COR_", "CORECLR_", "NPM_CONFIG_",
+                    "GIT_CONFIG", "PIP_", "UV_INDEX", "CARGO_NET_", "BUN_CONFIG_")
 INTERPRETER = re.compile(r"(pythonw?|pypy|py|node(?:js)?|deno|bun|ruby|perl|php|pwsh|powershell)"
                          r"(?:\d+(?:\.\d+)*[tw]?)?", re.I)
 PYTHON = {"python", "pythonw", "pypy", "py"}
@@ -114,6 +131,126 @@ def _validate_interpreter(command, args):
             raise McpError("Inline interpreter code is not allowed. Use a script file.")
 
 
+# Flags that take a separate value in package-runner invocations, so the
+# positional scan below does not mistake a flag value for the package.
+_RUNNER_VALUE_FLAGS = {
+    "-p", "--package", "--registry", "--from", "--with", "--index",
+    "--index-url", "--extra-index-url", "--find-links", "-i", "--spec",
+    "--python", "--cache-dir", "--config", "--cwd", "--dir", "-C",
+}
+_REGISTRY_FLAGS = {
+    "--registry", "--index", "--index-url", "--extra-index-url",
+    "--find-links", "-i", "--trusted-host", "--proxy",
+}
+
+
+def _runner_positionals(args):
+    """Positional args of a runner invocation (flag values skipped)."""
+    positionals, index = [], 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positionals.extend(args[index + 1:])
+            break
+        if arg.startswith("-") and arg != "-":
+            name = arg.partition("=")[0]
+            if name in _RUNNER_VALUE_FLAGS and "=" not in arg:
+                index += 1  # also skip the flag's value
+            index += 1
+            continue
+        positionals.append(arg)
+        index += 1
+    return positionals
+
+
+def _validate_runner(command, args):
+    """Reject runner forms that execute an arbitrary command string.
+
+    ``npx -c``/``npm exec --call`` run a shell command, ``uv run`` runs
+    a project/script from the working directory, and ``pnpm exec`` runs
+    a locally installed binary: none of them names a single package the
+    approval dialog can pin down, so they are refused outright rather
+    than warned about.  Plain ``npx <pkg>`` / ``uvx <pkg>`` stay allowed
+    with the strong warnings in _launch_warnings.
+    """
+    stem = command.stem.lower()
+    positionals = _runner_positionals(args)
+    if stem in ("npx", "npm"):
+        # Scan only the runner's own options, before the package spec:
+        # a --call after the package name belongs to the server.
+        index = 1 if stem == "npm" and args and args[0] in ("exec", "x") else 0
+        while index < len(args):
+            arg = args[index]
+            if arg == "--" or not arg.startswith("-") or arg == "-":
+                break
+            name = arg.partition("=")[0]
+            if name in ("-c", "--call") or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
+                raise McpError("npx -c/--call (arbitrary shell command) is not allowed")
+            if name in _RUNNER_VALUE_FLAGS and "=" not in arg:
+                index += 1
+            index += 1
+        if stem == "npm" and not (positionals and positionals[0] in ("exec", "x")):
+            raise McpError("Only 'npm exec <package>' is allowed for npm")
+    elif stem == "uv":
+        if positionals and positionals[0] == "run":
+            raise McpError("'uv run' is not allowed; use 'uvx <package>' or a script file")
+    elif stem == "pnpm":
+        if positionals and positionals[0] == "exec":
+            raise McpError("'pnpm exec' is not allowed; use 'pnpm dlx <package>'")
+
+
+def _is_pinned(spec):
+    """True only for an exact version / commit / local-path package spec."""
+    if not spec or not isinstance(spec, str):
+        return False
+    spec = spec.strip().strip("\"'")
+    if spec.startswith((".", "/", "~")) or re.match(r"^[A-Za-z]:[\\\\/]", spec):
+        return True  # local path: no registry resolution happens
+    if "==" in spec:
+        version = spec.split("==", 1)[1].split(";")[0].strip()
+        return bool(re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version))
+    if re.search(r"@v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$", spec):
+        return True
+    if re.search(r"@[0-9a-f]{40}$", spec) or "#sha256=" in spec:
+        return True
+    return False
+
+
+def _runner_specs(stem, args):
+    """Package specs a runner will resolve, plus registry/yes flags."""
+    specs, extra = [], []
+    positionals = _runner_positionals(args)
+    for index, arg in enumerate(args):
+        name, sep, value = arg.partition("=")
+        if name in ("-p", "--package", "--from", "--spec"):
+            spec = value if sep else (args[index + 1] if index + 1 < len(args) else "")
+            if spec:
+                specs.append(spec)
+        elif name == "--with":
+            spec = value if sep else (args[index + 1] if index + 1 < len(args) else "")
+            if spec:
+                extra.append(spec)
+    if not specs:
+        if stem in ("npx", "bunx") and positionals:
+            specs.append(positionals[0])
+        elif stem == "npm" and len(positionals) > 1:
+            specs.append(positionals[1])
+        elif stem == "uvx" and positionals:
+            specs.append(positionals[0])
+        elif stem == "pipx" and len(positionals) > 1 and positionals[0] == "run":
+            specs.append(positionals[1])
+        elif stem in ("pnpm", "yarn") and len(positionals) > 1 and positionals[0] == "dlx":
+            specs.append(positionals[1])
+        elif stem == "uv" and len(positionals) > 2 and positionals[:2] == ["tool", "run"]:
+            specs.append(positionals[2])
+        elif stem == "bun" and len(positionals) > 1 and positionals[0] == "x":
+            specs.append(positionals[1])
+    registry = any(arg.partition("=")[0] in _REGISTRY_FLAGS for arg in args)
+    yes = any(arg in ("-y", "--yes") for arg in args)
+    return specs, extra, registry, yes
+
+
+
 def validate_server(name, cfg):
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise McpError("Invalid server name")
@@ -139,7 +276,18 @@ def validate_server(name, cfg):
             or not all(isinstance(a, str) and "\0" not in a and len(a) <= 1000 for a in args)):
         raise McpError("Invalid args")
     _validate_interpreter(path, args)
+    _validate_runner(path, args)
     env = cfg.get("env", {})
+    if isinstance(env, dict):
+        # Windows environment blocks are case-insensitive: {"Api_Key": ..,
+        # "API_KEY": ..} would be one variable with an unpredictable
+        # winner, and could smuggle a second value past the review.
+        seen = set()
+        for key in env:
+            if isinstance(key, str):
+                if key.upper() in seen:
+                    raise McpError("Duplicate env key (case-insensitive): " + key)
+                seen.add(key.upper())
     if (not isinstance(env, dict) or len(env) > 32
             or not all(isinstance(k, str) and len(k) <= 128 and ENV_RE.fullmatch(k)
                        and k.upper() not in BLOCKED_ENV and not k.upper().startswith(BLOCKED_PREFIXES)
@@ -237,10 +385,29 @@ def _launch_warnings(command, args):
     warnings = []
     stem = pathlib.Path(command).stem.lower()
     runtime = _runtime(pathlib.Path(command))
-    if stem in PACKAGE_RUNNERS:
+    if stem in PACKAGE_RUNNERS or stem == "npm":
         warnings.append(
             "Package runner: may download and execute code from the "
-            "network at every launch, with your user privileges.")
+            "network at every launch, with your user privileges. The "
+            "anchored SHA-256 below covers the runner executable only, "
+            "not the package it fetches.")
+        specs, extra, registry, yes = _runner_specs(stem, list(args))
+        for spec in specs + extra:
+            if not _is_pinned(spec):
+                warnings.append(
+                    "STRONG WARNING: unpinned package '" + spec + "'. "
+                    "A different (possibly compromised) version may run "
+                    "at each launch. Pin an exact version, e.g. "
+                    "name@1.2.3 or name==1.2.3.")
+        if registry:
+            warnings.append(
+                "STRONG WARNING: custom package registry/index in the "
+                "arguments. Code will be fetched from a non-default "
+                "source; only approve a registry you operate or trust.")
+        if yes:
+            warnings.append(
+                "Auto-confirm flag (-y/--yes): the runner will install "
+                "packages without asking.")
     if any(re.match(r"https?://", a) for a in args):
         warnings.append("An argument is a remote URL; code or config "
                         "may be fetched from it.")
@@ -259,14 +426,77 @@ def _launch_warnings(command, args):
             index, module = 0, False
         if module:
             warnings.append("Python module (-m): resolved from the "
-                            "environment at launch, not a checked file.")
+                            "environment at launch, not a checked file "
+                            "and not covered by any SHA-256 below.")
     if stem in ("java", "javaw") and "-jar" in args:
-        warnings.append("Java archive (-jar): the jar file itself is "
-                        "not integrity-checked.")
+        warnings.append("Java archive (-jar): only covered if an "
+                        "anchored SHA-256 for the jar is listed below; "
+                        "its dependencies are not checked.")
     if stem == "dotnet" and args and args[0] in ("exec", "run"):
-        warnings.append("dotnet exec/run: the assembly/project is not "
-                        "integrity-checked.")
+        warnings.append("dotnet exec/run: only covered if an anchored "
+                        "SHA-256 for the assembly is listed below; "
+                        "project builds and dependencies are not checked.")
     return warnings
+
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _default_cwd(name):
+    """Dedicated per-server working directory under the temp folder.
+
+    A server with no configured cwd used to inherit the app's own
+    working directory (often the home or install folder), so relative
+    paths resolved -- and files landed -- there.  The default is now a
+    dedicated directory that starts empty; it persists between launches
+    so a server's own cache/state there survives, and it is shown in
+    the approval dialog.  A pre-planted symlink or another user's
+    directory at that predictable path is refused.
+    """
+    base = pathlib.Path(tempfile.gettempdir()) / "LocalAgent-MCP"
+    for path in (base, base / name):
+        if path.is_symlink():
+            raise McpError("Unsafe default working directory")
+        path.mkdir(mode=0o700, exist_ok=True)
+        if path.is_symlink() or not path.is_dir():
+            raise McpError("Unsafe default working directory")
+        if os.name == "posix" and path.stat().st_uid != os.getuid():
+            raise McpError("Default working directory owned by another user")
+    return (base / name).resolve(strict=True)
+
+
+def _check_cwd(cwd):
+    """Refuse home/profile roots (and their ancestors) as server cwd."""
+    try:
+        home = pathlib.Path.home().resolve()
+    except (OSError, RuntimeError):
+        return
+    profile = home / ".localagent-desktop"
+    if cwd == home or cwd == profile or cwd in profile.parents:
+        raise McpError(
+            "Working directory must not be your home or profile root; "
+            "choose a dedicated folder for this server")
+
+
+def _cwd_warnings(cwd, is_default):
+    if is_default:
+        return []
+    try:
+        home = pathlib.Path.home().resolve()
+        inside = pathlib.Path(cwd).is_relative_to(home)
+    except (OSError, RuntimeError, ValueError):
+        inside = False
+    if inside:
+        return ["Working directory is inside your home folder: relative "
+                "paths the server reads or writes land there. Prefer a "
+                "dedicated folder unless the server needs this one."]
+    return []
 
 
 @dataclass(frozen=True, repr=False)
@@ -278,15 +508,34 @@ class _Launch:
     file_id: tuple
     directory_id: tuple
     script: tuple | None
+    # SHA-256 anchoring: shown in the approval dialog and recomputed
+    # in start() (via _launch_details equality) immediately before
+    # launch, so a same-size/same-mtime swap after approval is caught.
+    # This is deliberately not a TOFU pin persisted in mcp.json: the
+    # config panel rebuilds a server entry from command/args alone, so
+    # a stored pin would be silently dropped on the next panel save,
+    # and McpClient has no write-back path to McpConfig.  Until the
+    # panel/config layer carries a pin end to end, approval-time hash
+    # display + pre-launch recomputation is the honest guarantee.
+    command_sha256: str = ""
+    anchored: tuple = ()       # (path, file_id, sha256) for -jar/.dll
+    default_cwd: bool = False
 
     def describe(self, name):
         details = {
             "command": self.command, "args": _masked_args(self.args),
             "cwd": self.cwd, "environment keys": [key for key, _ in self.env],
+            "command sha256": self.command_sha256,
         }
         if self.script:
             details["script"] = self.script[0]
-        warnings = _launch_warnings(self.command, self.args)
+            details["script sha256"] = self.script[2]
+        if self.anchored:
+            details["anchored files"] = [
+                {"path": path, "sha256": digest}
+                for path, _file_id, digest in self.anchored]
+        warnings = (_launch_warnings(self.command, self.args)
+                    + _cwd_warnings(self.cwd, self.default_cwd))
         if warnings:
             details["warnings"] = warnings
         # ensure_ascii=False keeps Chinese/Japanese paths readable in
@@ -319,23 +568,52 @@ def _script_details(command, args, cwd):
     script = (cwd / target).resolve(strict=True)
     if not script.is_file():
         raise McpError("Use a script file")
-    return str(script), _file_id(script)
+    return str(script), _file_id(script), _sha256_file(script)
+
+
+def _anchored_files(command, args, cwd):
+    """Hash-anchor a -jar / dotnet-exec target file when it exists.
+
+    A missing target keeps the old behaviour (the launch itself fails
+    visibly) and the warning text says it is then not covered."""
+    stem = pathlib.Path(command).stem.lower()
+    target = None
+    if stem in ("java", "javaw") and "-jar" in args:
+        index = args.index("-jar")
+        target = args[index + 1] if index + 1 < len(args) else None
+    elif stem == "dotnet" and len(args) > 1 and args[0] == "exec":
+        target = args[1]
+    if not target or pathlib.Path(target).drive.startswith("\\\\"):
+        return ()
+    try:
+        path = (cwd / target).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return ()
+    if not path.is_file():
+        return ()
+    return ((str(path), _file_id(path), _sha256_file(path)),)
 
 
 def _launch_details(name, cfg):
     try:
         command = _resolve_command(cfg["command"])
-        cwd = pathlib.Path(cfg["cwd"] or ".").resolve(strict=True)
+        is_default = not cfg["cwd"]
+        cwd = (_default_cwd(name) if is_default
+               else pathlib.Path(cfg["cwd"]).resolve(strict=True))
         if not cwd.is_dir():
             raise McpError("Working directory not found")
+        _check_cwd(cwd)
         validate_server(name, {**cfg, "command": command, "cwd": str(cwd)})
         exe = _file_id(pathlib.Path(command))
         folder = cwd.stat()
         script = _script_details(command, cfg["args"], cwd)
+        command_sha256 = _sha256_file(pathlib.Path(command))
+        anchored = _anchored_files(command, cfg["args"], cwd)
     except (OSError, RuntimeError) as exc:
         raise McpError("Cannot resolve server: " + str(exc)) from exc
     return _Launch(command, tuple(cfg["args"]), str(cwd), tuple(cfg["env"].items()),
-                   exe, (folder.st_dev, folder.st_ino), script)
+                   exe, (folder.st_dev, folder.st_ino), script,
+                   command_sha256, anchored, is_default)
 
 
 def _configure_job_api(k):
@@ -494,13 +772,22 @@ def _resume_suspended(proc):
 
 
 def _minimal_env(extra):
+    # COMSPEC/PATHEXT are deliberately not inherited: they decide how
+    # Windows resolves and launches .cmd/.bat shims for child processes,
+    # and a server that needs a shell shim should not get one silently.
+    # (Consequence: a package runner that shells out to a .cmd shim may
+    # fail; point the server at a real .exe instead.)
+    # Keys are deduplicated case-insensitively -- Windows env blocks
+    # are case-insensitive, so "Lang" + "LANG" would be one variable
+    # with an unpredictable winner.  Configured values win.
     env = {}
-    for key in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "HOME",
-                "USERPROFILE", "LANG", "LC_ALL", "PATHEXT", "COMSPEC"):
+    for key in ("PATH", "SystemRoot", "TEMP", "TMP", "HOME",
+                "USERPROFILE", "LANG", "LC_ALL"):
         if key in os.environ:
-            env[key] = os.environ[key]
-    env.update(extra)
-    return env
+            env[key.upper()] = (key, os.environ[key])
+    for key, value in extra.items():
+        env[key.upper()] = (key, value)
+    return {key: value for key, value in env.values()}
 
 
 class McpClient:
@@ -529,6 +816,9 @@ class McpClient:
         if self.proc is not None:
             return
         launch, self._reviewed = self._reviewed, None
+        # Recomputing _launch_details re-hashes the executable, script
+        # and any anchored file: equality with the reviewed launch is
+        # the pre-launch SHA-256 re-verification, not just metadata.
         if launch is None or launch != _launch_details(self.name, self.cfg):
             raise McpError("Server requires a new startup review")
         if cancel and cancel.is_set():

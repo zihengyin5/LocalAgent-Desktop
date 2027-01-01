@@ -61,6 +61,10 @@ class Denied(ValueError):
     pass
 
 
+class DeadlineExceeded(Denied):
+    """Task deadline/hard cap passed: classified timeout, not denial."""
+
+
 def specs():
     return [{"type": "function", "function": {
         "name": "desktop_" + op, "description": description,
@@ -162,10 +166,23 @@ class Desktop:
             return False
         return True
 
-    def run(self, op, args, approve, cancel):
-        return self.run_with_status(op, args, approve, cancel)[0]
+    def _vision_bounded(self, remaining):
+        """Vision calls inherit the task budget: no budget, no call."""
+        vision = self.vision
+        if remaining is None:
+            return vision
+        def bounded(image, width, height, target):
+            if remaining() <= 0:
+                raise DeadlineExceeded("task deadline exceeded")
+            return vision(image, width, height, target)
+        return bounded
 
-    def run_with_status(self, op, args, approve, cancel):
+    def run(self, op, args, approve, cancel, expired=None, remaining=None):
+        return self.run_with_status(op, args, approve, cancel,
+                                    expired=expired, remaining=remaining)[0]
+
+    def run_with_status(self, op, args, approve, cancel,
+                        expired=None, remaining=None):
         """(text, status): a dry run is a simulation (failed), a
         clipboard payload is data (ok) even if it happens to start
         with words the old text-prefix classifier treated as an
@@ -174,9 +191,15 @@ class Desktop:
 
         def stopped():
             return (self.stop.is_set() or cancel.is_set() or not self.enabled
-                    or self.dry_run != dry_run)
+                    or self.dry_run != dry_run
+                    or (expired is not None and expired()))
 
         def check():
+            # Deadline is checked at every confirm and immediately
+            # before each side effect: approval nested inside run()
+            # must not execute past the task hard cap.
+            if expired is not None and expired():
+                raise DeadlineExceeded("task deadline exceeded")
             if stopped():
                 raise Denied("Stopped or disabled")
             if self.log.error:
@@ -262,6 +285,7 @@ class Desktop:
                     raise Denied("Open failed")
             elif op == "clipboard_read":
                 confirm(label + "\nInspect up to 4096 characters locally?")
+                check()
                 text = p.read()
                 if not valid_text(text, 4096) or sensitive(text):
                     raise Denied("Clipboard empty, oversized or sensitive")
@@ -271,6 +295,7 @@ class Desktop:
                 return text, "ok"
             elif op == "clipboard_write":
                 confirm(label)
+                check()
                 p.write(args["text"])
             else:
                 title = args["title"]
@@ -283,7 +308,11 @@ class Desktop:
                         raise Denied("Window changed")
                     check()
                     screen = p.capture(window)
-                    x, y = vision_point(screen, args["target"], self.vision, stopped)
+                    check()
+                    x, y = vision_point(screen, args["target"],
+                                        self._vision_bounded(remaining),
+                                        stopped)
+                    check()
                     label += f"\nEditor pixel ({x}, {y})"
                     preview = screen.highlight(x, y)
                 confirm(label + "\n" + str(window), preview)

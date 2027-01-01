@@ -1,8 +1,7 @@
-"""Update check: version compare, release parsing, verified download."""
+"""Update check: version compare, release parsing, notify-only."""
 import hashlib
 import tempfile
 import unittest
-from pathlib import Path
 
 import updater
 
@@ -51,17 +50,43 @@ class VersionTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_parse_release_picks_exe_and_digest(self):
-        data, body = payload()
+    def test_parse_release(self):
+        data, _ = payload()
         release = updater.parse_release(data)
         self.assertEqual(release.version, "0.5.1")
-        self.assertEqual(release.asset_name, "LocalAgent.exe")
-        self.assertEqual(release.sha256, hashlib.sha256(body).hexdigest())
+        self.assertEqual(release.tag, "v0.5.1")
+        self.assertTrue(release.page_url.endswith("/releases/tag/v0.5.1"))
 
-    def test_foreign_asset_url_is_ignored(self):
-        data, _ = payload(url="https://evil.example/LocalAgent.exe")
-        release = updater.parse_release(data)
-        self.assertEqual(release.asset_url, "")
+    def test_assets_are_ignored(self):
+        # Regression: in-app download/install is disabled for unsigned
+        # builds, so asset names/URLs/digests must not be parsed or
+        # exposed to the UI at all -- whatever the payload carries.
+        for assets in (
+                payload()[0]["assets"],
+                [{"name": "LocalAgent.exe", "size": 1,
+                  "browser_download_url": "https://evil.example/x.exe",
+                  "digest": "sha256:" + "0" * 64}],
+                "not-a-list", None, [42, {"name": 1}]):
+            data, _ = payload()
+            data["assets"] = assets
+            release = updater.parse_release(data)
+            self.assertEqual(release.version, "0.5.1")
+            for field in ("asset_name", "asset_url", "asset_size", "sha256"):
+                self.assertFalse(hasattr(release, field), field)
+        self.assertFalse(hasattr(updater, "download"))
+        self.assertFalse(hasattr(updater, "install_and_restart"))
+
+    def test_foreign_page_url_falls_back_to_releases_page(self):
+        for url in ("https://evil.example/releases/tag/v0.5.1",
+                    "https://github.com/other/repo/releases/tag/v0.5.1",
+                    "https://github.com/zihengyin5/LocalAgent-Desktop"
+                    "/releases/tag/v9.9.9",
+                    "http://github.com/zihengyin5/LocalAgent-Desktop"
+                    "/releases/tag/v0.5.1"):
+            data, _ = payload()
+            data["html_url"] = url
+            self.assertEqual(updater.parse_release(data).page_url,
+                             updater.RELEASES_URL, url)
 
     def test_prerelease_rejected(self):
         data, _ = payload()
@@ -92,35 +117,7 @@ class FallbackTests(unittest.TestCase):
                              "/releases/tag/v0.5.1")
         release = updater.fetch_latest(get=get)
         self.assertEqual(release.version, "0.5.1")
-        self.assertEqual(release.asset_url, "")  # page-only prompt
         self.assertEqual(len(calls), 2)
-
-
-class DownloadTests(unittest.TestCase):
-    def test_verified_download(self):
-        data, body = payload()
-        release = updater.parse_release(data)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = updater.download(
-                release, folder=tmp,
-                get=lambda *a, **k: FakeResponse(body))
-            self.assertEqual(path.read_bytes(), body)
-            self.assertEqual(path.name, "LocalAgent-0.5.1.exe")
-
-    def test_hash_mismatch_discarded(self):
-        data, _ = payload()
-        release = updater.parse_release(data)
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(updater.UpdateError):
-                updater.download(release, folder=tmp,
-                                 get=lambda *a, **k: FakeResponse(b"tampered"))
-            self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_no_digest_no_download(self):
-        data, _ = payload(digest="")
-        release = updater.parse_release(data)
-        with self.assertRaises(updater.UpdateError):
-            updater.download(release, get=lambda *a, **k: FakeResponse(b"x"))
 
 
 class StateTests(unittest.TestCase):
@@ -135,79 +132,6 @@ class StateTests(unittest.TestCase):
             self.assertFalse(state.skipped("0.5.2"))
 
 
-class InstallTests(unittest.TestCase):
-    def test_script_waits_copies_and_relaunches(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            downloaded = Path(tmp) / "LocalAgent-0.5.1.exe"
-            downloaded.write_bytes(b"new")
-            calls = []
-            script = updater.install_and_restart(
-                downloaded, target=Path(tmp) / "LocalAgent.exe", pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)),
-                sha256=hashlib.sha256(b"new").hexdigest())
-            text = script.read_text()
-            self.assertIn("PID eq 4242", text)
-            self.assertIn('copy /Y "%LOCALAGENT_UPDATE_SRC%" '
-                          '"%LOCALAGENT_UPDATE_DST%"', text)
-            self.assertTrue(calls[0][0][0][0].endswith("cmd.exe"))
-            self.assertEqual(calls[0][0][0][1], "/c")
-
-    def test_chinese_japanese_space_paths_via_environment(self):
-        # Regression: paths used to be embedded in the .bat as ASCII,
-        # which raised UnicodeEncodeError (or corrupted under the OEM
-        # codepage) for e.g. OneDrive - 学校法人… folders.
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp) / "学校法人 田村学園" / "デスクトップ (1)"
-            folder.mkdir(parents=True)
-            downloaded = folder / "LocalAgent-0.6.0.exe"
-            downloaded.write_bytes(b"new")
-            target = folder / "LocalAgent 本体.exe"
-            target.write_bytes(b"old")
-            calls = []
-            script = updater.install_and_restart(
-                downloaded, target=target, pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)),
-                sha256=hashlib.sha256(b"new").hexdigest())
-            raw = script.read_bytes()
-            raw.decode("ascii")  # script itself must stay pure ASCII
-            env = calls[0][1]["env"]
-            self.assertEqual(env["LOCALAGENT_UPDATE_SRC"], str(downloaded))
-            self.assertEqual(env["LOCALAGENT_UPDATE_DST"], str(target))
-            self.assertEqual(env["LOCALAGENT_UPDATE_BAK"], str(target) + ".bak")
-
-    def test_rollback_backup_and_size_check_in_script(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            downloaded = Path(tmp) / "LocalAgent-0.6.0.exe"
-            downloaded.write_bytes(b"new")
-            calls = []
-            script = updater.install_and_restart(
-                downloaded, target=Path(tmp) / "LocalAgent.exe", pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)),
-                sha256=hashlib.sha256(b"new").hexdigest())
-            text = script.read_text()
-            # Backup before overwrite, size verify, restore on failure.
-            self.assertLess(text.index("LOCALAGENT_UPDATE_BAK"),
-                            text.index(":copy_new"))
-            self.assertIn("SRC_SIZE", text)
-            self.assertIn(":rollback", text)
-            self.assertIn('copy /Y "%LOCALAGENT_UPDATE_BAK%" '
-                          '"%LOCALAGENT_UPDATE_DST%"', text)
-
-    def test_install_rejects_bad_pid_and_same_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            downloaded = Path(tmp) / "LocalAgent.exe"
-            downloaded.write_bytes(b"new")
-            for pid in (0, -1, "4242", True):
-                with self.assertRaises(updater.UpdateError):
-                    updater.install_and_restart(
-                        downloaded, target=Path(tmp) / "Other.exe", pid=pid,
-                        spawn=lambda *a, **k: None)
-            with self.assertRaises(updater.UpdateError):
-                updater.install_and_restart(
-                    downloaded, target=downloaded, pid=4242,
-                    spawn=lambda *a, **k: None)
-
-
 class HardeningTests(unittest.TestCase):
     def test_huge_version_tag_rejected_not_crashing(self):
         self.assertIsNone(updater.parse_version("v" + "9" * 5000 + ".1.2"))
@@ -216,63 +140,29 @@ class HardeningTests(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.parse_release(data)
 
-    def test_release_url_traversal_and_credentials_ignored(self):
+    def test_page_url_traversal_and_credentials_ignored(self):
         for url in (
                 "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
-                "/download/v0.5.1/../../other.exe",
+                "/tag/../tag/v0.5.1",
                 "https://user@github.com/zihengyin5/LocalAgent-Desktop"
-                "/releases/download/v0.5.1/LocalAgent.exe",
+                "/releases/tag/v0.5.1",
                 "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
-                "/download/%2e%2e/LocalAgent.exe"):
-            data, _ = payload(url=url)
-            self.assertEqual(updater.parse_release(data).asset_url, "", url)
+                "/tag/%2e%2e/v0.5.1",
+                "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
+                "/tag/v0.5.1?next=https://evil.example"):
+            data, _ = payload()
+            data["html_url"] = url
+            self.assertEqual(updater.parse_release(data).page_url,
+                             updater.RELEASES_URL, url)
 
-    def test_download_redirect_to_internal_refused(self):
-        data, _ = payload()
-        release = updater.parse_release(data)
-
+    def test_api_redirect_to_internal_refused(self):
         class Redirect(FakeResponse):
             def __init__(self):
                 super().__init__(b"", 302)
                 self.headers = {"Location": "http://169.254.169.254/latest"}
 
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(updater.UpdateError):
-                updater.download(release, folder=tmp,
-                                 get=lambda *a, **k: Redirect())
-            self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_download_redirect_to_github_cdn_followed(self):
-        data, body = payload()
-        release = updater.parse_release(data)
-        calls = []
-
-        class Redirect(FakeResponse):
-            def __init__(self):
-                super().__init__(b"", 302)
-                self.headers = {"Location":
-                                "https://release-assets.githubusercontent.com"
-                                "/x?sig=abc"}
-
-        def get(url, **kwargs):
-            calls.append(url)
-            return Redirect() if len(calls) == 1 else FakeResponse(body)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = updater.download(release, folder=tmp, get=get)
-            self.assertEqual(path.read_bytes(), body)
-
-    def test_cancelled_download_leaves_no_partial(self):
-        import threading
-        data, body = payload()
-        release = updater.parse_release(data)
-        cancel = threading.Event()
-        cancel.set()
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(updater.UpdateError):
-                updater.download(release, folder=tmp, cancel=cancel,
-                                 get=lambda *a, **k: FakeResponse(body))
-            self.assertEqual(list(Path(tmp).iterdir()), [])
+        with self.assertRaises(updater.UpdateError):
+            updater.fetch_latest(get=lambda *a, **k: Redirect())
 
     def test_future_last_check_does_not_suppress_updates(self):
         with tempfile.TemporaryDirectory() as tmp:

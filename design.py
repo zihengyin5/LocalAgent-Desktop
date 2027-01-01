@@ -1,9 +1,13 @@
 """Shared Qt logical pixels, material colors and finite interaction timings.
 
-Theme selection happens once at import, before any stylesheet or icon is
+The initial theme is resolved at import, before any stylesheet or icon is
 built: LOCALAGENT_THEME (dark/light/auto) wins, then the persisted
-settings.json choice, then the Windows app theme. Changing the setting in
-the UI therefore applies on the next launch; the settings panel says so.
+settings.json choice, then the Windows app theme. After that, set_theme()
+switches live without a restart: THEME, METRICS and LIGHTS are shared
+containers mutated in place, so every module that imported them sees the
+new palette at its next paint. Artifacts frozen at construction time
+(stylesheet text, icon pixmaps, cached backgrounds, rendered HTML) are
+rebuilt by the caller; see Window.apply_theme in main.py.
 """
 import json
 import os
@@ -94,6 +98,9 @@ def resolve_theme(choice=None):
 
 
 THEME_NAME = resolve_theme()
+# One shared dict for the process lifetime: set_theme() rewrites its
+# contents instead of rebinding, so `from design import THEME` holders
+# (ui, glass_widgets, rendering, main) all observe a live switch.
 THEME = dict(THEMES[THEME_NAME])
 FONTS = ('"Segoe UI Variable Text","Segoe UI","Noto Sans","Microsoft YaHei UI",'
          '"Yu Gothic UI","Noto Sans CJK SC","Noto Sans CJK JP",sans-serif')
@@ -104,20 +111,50 @@ RADIUS = dict(control=10, card=14, sheet=20)
 SHADOW = (24, 5, (2, 9, 20, 72))
 MOTION = dict(hover=130, press=80, panel=190, stream=40, loading=480,
               scroll=300, popup=150, select=170)
-METRICS = ("#81e6cf", "#95c9f7", "#b9bffe", "#a1dce6") if THEME_NAME == "dark" \
-    else ("#0b7a63", "#1d5fa8", "#5a54c9", "#0e7d8c")
+_METRICS = {
+    "dark": ("#81e6cf", "#95c9f7", "#b9bffe", "#a1dce6"),
+    "light": ("#0b7a63", "#1d5fa8", "#5a54c9", "#0e7d8c"),
+}
 # A handful of broad ambient lights for the software fallback only.
-LIGHTS = (
-    (0.04, 0.06, .61, .85, -24, "#235761"),
-    (0.95, 0.04, .63, .79, 20, "#3b4a71"),
-    (0.35, 1.08, .72, .64, -15, "#283f5d"),
-    (1.03, 1.05, .54, .64, -20, "#195159"),
-) if THEME_NAME == "dark" else (
-    (0.04, 0.06, .61, .85, -24, "#bfe3da"),
-    (0.95, 0.04, .63, .79, 20, "#c9d9f2"),
-    (0.35, 1.08, .72, .64, -15, "#d3e2f2"),
-    (1.03, 1.05, .54, .64, -20, "#c2e6dd"),
-)
+_LIGHTS = {
+    "dark": (
+        (0.04, 0.06, .61, .85, -24, "#235761"),
+        (0.95, 0.04, .63, .79, 20, "#3b4a71"),
+        (0.35, 1.08, .72, .64, -15, "#283f5d"),
+        (1.03, 1.05, .54, .64, -20, "#195159"),
+    ),
+    "light": (
+        (0.04, 0.06, .61, .85, -24, "#bfe3da"),
+        (0.95, 0.04, .63, .79, 20, "#c9d9f2"),
+        (0.35, 1.08, .72, .64, -15, "#d3e2f2"),
+        (1.03, 1.05, .54, .64, -20, "#c2e6dd"),
+    ),
+}
+# Lists, not tuples, for the same reason THEME is a shared dict:
+# set_theme() slice-assigns them so existing importers stay current.
+# Treat them as read-only outside this module.
+METRICS = list(_METRICS[THEME_NAME])
+LIGHTS = list(_LIGHTS[THEME_NAME])
+
+
+def set_theme(choice):
+    """Switch the live palette to ``choice`` (dark/light/auto) and return
+    the resolved theme name ("dark" or "light").
+
+    An explicit choice wins over LOCALAGENT_THEME; "auto" resolves
+    against the system theme at call time (a later OS switch is picked
+    up on the next selection or launch, not watched continuously).
+    Only the shared containers change here — frozen artifacts are the
+    caller's job to rebuild. GUI thread only, like the rest of the UI.
+    """
+    global THEME_NAME
+    name = resolve_theme(choice)
+    THEME_NAME = name
+    THEME.clear()
+    THEME.update(THEMES[name])
+    METRICS[:] = _METRICS[name]
+    LIGHTS[:] = _LIGHTS[name]
+    return name
 GLASS_OPACITY = dict(default=62, minimum=30, maximum=95)
 
 

@@ -338,6 +338,40 @@ def _launch_details(name, cfg):
                    exe, (folder.st_dev, folder.st_ino), script)
 
 
+def _apply_job_limits(proc):
+    """Windows Job Object: kill-on-close, process/memory caps. Best-effort."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.windll.kernel32
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD),("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t),("PriorityClass", wintypes.DWORD),("SchedulingClass", wintypes.DWORD)]
+        class Io(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount","WriteOperationCount","OtherOperationCount","ReadTransferCount","WriteTransferCount","OtherTransferCount")]
+        class Ext(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic),("IoInfo", Io),("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),("PeakProcessMemoryUsed", ctypes.c_size_t),("PeakJobMemoryUsed", ctypes.c_size_t)]
+        ext = Ext()
+        # KILL_ON_JOB_CLOSE 0x2000 | ACTIVE_PROCESS 0x8 | JOB_MEMORY 0x200
+        ext.BasicLimitInformation.LimitFlags = 0x2000 | 0x8 | 0x200
+        ext.BasicLimitInformation.ActiveProcessLimit = 32
+        ext.JobMemoryLimit = 2 * 1024**3
+        k.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext))
+        if not k.AssignProcessToJobObject(job, int(proc._handle)):
+            k.CloseHandle(job); return None
+        return job
+    except Exception:
+        return None
+
+
 def _minimal_env(extra):
     env = {}
     for key in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "HOME",
@@ -358,6 +392,7 @@ class McpClient:
         self._id = 0
         self._lock = threading.Lock()
         self.tools = []
+        self._job = None
         self.server_info = {}
 
     def review(self):
@@ -387,6 +422,7 @@ class McpClient:
             )
         except OSError as exc:
             raise McpError("Could not start server: " + str(exc))
+        self._job = _apply_job_limits(self.proc)
         try:
             result = self._request("initialize", {
                 "protocolVersion": PROTOCOL,
@@ -510,6 +546,11 @@ class McpClient:
         instead of 16 x 0.1s.
         """
         proc, self.proc = self.proc, None
+        job, self._job = getattr(self, '_job', None), None
+        if job:
+            try:
+                import ctypes; ctypes.windll.kernel32.CloseHandle(job)
+            except Exception: pass
         if proc is None:
             return None
 

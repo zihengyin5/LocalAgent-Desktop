@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
+
 A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
 
 **v0.6.0 development is complete in this source tree and is awaiting release; it is not published yet.** `version.py` now reads `0.6.0`, so a build from this tree reports 0.6.0. The [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) is still v0.5.1 and may have different features and security checks. See the [changelog](CHANGELOG.md), [release notes](RELEASE-NOTES.md) and [remaining work](docs/remaining-and-risks.md).

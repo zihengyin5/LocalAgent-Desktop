@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
+
 [Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
 
 **v0.6.0 はこのソースツリーで開発が完了し、リリース待ちの状態で、まだ公開されていません。** `version.py` は `0.6.0` に更新済みのため、このツリーからのビルドは 0.6.0 と表示されます。公開中の最新版は v0.5.1 のままで、機能や安全対策が異なる場合があります。[変更履歴](CHANGELOG.md)、[リリースノート](RELEASE-NOTES.md)、[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
@@ -77,6 +79,10 @@ python main.py
 | 返信が止まる/メモリ不足 | モデル＋コンテキストが RAM/VRAM を超えています。小さいモデルへ。サイドバーの推定は目安で保証ではありません。 |
 | ガラス表示がおかしい/重い | `LOCALAGENT_GLASS=painted`（ソフト描画）か `off`（単色）を設定して再起動。 |
 | 履歴が破損/容量超過 | 先に `~/.localagent-desktop/` をバックアップ。各 JSON は 32 MiB 上限。オフラインで修復して再起動。保存失敗時は前のファイルが残ります。 |
+
+**外観：** メインウィンドウと各パネル（モデルカタログを含む）はリキッドグラスを使用します——Windows ではネイティブのアクリルを優先し、それ以外では描画ガラスを使います。サイドバーの「設定」でガラスの不透明度（30–95%）をライブプレビュー付きで調整でき、選択は `settings.json` に保存されます。
+
+**更新：** LocalAgent は起動後まもなく GitHub Releases を確認します（1日最大2回、バージョンのスキップ可）。サイドバーの「更新を確認」から手動確認もできます。新しいリリースがある場合はリリースノートを表示し、確認後に `LocalAgent.exe` をダウンロードして GitHub 公開の資産 SHA-256 ダイジェストを照合し、終了・自己置換・再起動まで行います——手動の削除・再ダウンロードは不要です。ソース/開発コピーや保護されたインストールフォルダーでは、自動置換の代わりに検証済みファイルを開きます。
 
 ## 他ツールとの比較
 

@@ -8,3 +8,7 @@
 ### 下载
 
 下载 `LocalAgent.exe` 即可在 Windows x64 上运行；可用 `SHA256SUMS.txt` 校验文件完整性。
+
+便携版未签名，Windows SmartScreen 可能提示未知发布者；仅在从官方发布页下载且 SHA-256 校验一致时继续。升级前建议备份 `~/.localagent-desktop/`。
+
+English: liquid-glass settings panel, smoother scrolling, model catalog updated to 39 models, and a minimum-window-height fix for 800×600. The portable EXE is unsigned — verify `SHA256SUMS.txt` before opening it.

@@ -4,7 +4,7 @@ Security fixes currently target the latest release and main. Include the affecte
 
 | Version | Supported |
 | --- | --- |
-| Latest public release | Yes |
+| Latest public release (v0.5.1) | Yes |
 | `main` / development tree (0.6.0 development complete, awaiting release, unpublished) | Best effort; report against the exact commit |
 | Older releases | No; upgrade first, then re-report if it persists |
 

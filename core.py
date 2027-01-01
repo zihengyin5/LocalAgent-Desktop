@@ -750,4 +750,4 @@ def save(path, chats, states=None):
     data = {"chats": chats}
     if states is not None:
         data["states"] = states
-    write_json(path, data)
+    write_json(path, data, encrypt=True)

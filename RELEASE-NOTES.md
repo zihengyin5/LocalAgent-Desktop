@@ -1,29 +1,78 @@
-# LocalAgent Desktop v0.5.0
+# LocalAgent Desktop v0.6.0
 
-**Unpublished release draft.** The source targets local Ollama chat and optional tools. Review the [changelog](CHANGELOG.md) and [open acceptance checks](docs/remaining-and-risks.md) before packaging. This draft provides no executable or release checksum.
+**Unpublished release draft — development complete, awaiting release.**
+`version.py` reads `0.6.0`, so a build from this tree reports 0.6.0. The
+[latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)
+is still v0.5.1 (see [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md)); v0.5.0 notes
+are in the [changelog](CHANGELOG.md). This draft provides no executable or
+release checksum. Review the [changelog](CHANGELOG.md) and
+[open acceptance checks](docs/remaining-and-risks.md) before packaging.
 
-## Changes
+> Scope note: the entries below cover the documentation, CI, performance
+> tooling and fixes recorded in the changelog for this tree. Feature entries
+> from parallel work must be added here and to the changelog before release
+> rather than reconstructed afterwards — until then this list is not a
+> complete description of what v0.6.0 ships.
 
-- Qt application metadata, the web user agent, MCP client identification and the Windows version resource use `version.py`. The packaged smoke check uses a temporary profile with background probes disabled.
-- Profile reads check file identity and size. Writes stop at 32 MiB per JSON file. Ambiguous JSON keys and non-finite numbers are rejected. Search retains fewer tokens, and each embedding batch rechecks the model before sending text.
-- Ollama JSON replies and concurrent stream readers have limits. Desktop dispatch rechecks resolved targets and observable protocol handlers after approval. A failed action log blocks further desktop attempts until the profile is usable after restart.
-- Manage local facts, preferences and rolling excerpts. Search selected files, add prompt skills and track plan steps across sessions.
-- Optionally combine local Ollama embeddings with TF-IDF. Confirm the embedding model download from Memory. Existing chat and keyword search work without it.
-- Approve web and MCP calls individually. Discovery asks before starting configured programs. Disabled tools are excluded from dispatch, repeated calls keep their result order, and cancellation stops follow-up requests.
-- Try Windows desktop tools in dry run. Live input and experimental visual targeting are restricted to a verified Notepad editor. Each proposed point requires review. Use Stop or hold F8 to interrupt pending work.
-- Chat checks Ollama’s installed model metadata before every request, including tool follow-ups. Pulls can still request new models. The app rejects `:cloud` and `-cloud` suffixes and checks local model metadata after a download. Windows setup verifies the Ollama Inc. signature on both the installer and the executable it starts.
-- Attachments reject symbolic links and Windows reparse points. Deleting a conversation also removes its source-linked memories and prunes their cached vectors.
-- MCP startup approvals show resolved executables and working directories. The app skips servers it cannot resolve and rechecks the reviewed settings before launch. Changing the command or arguments in the form clears the saved environment for that entry. Existing configurations with blocked environment overrides or inline interpreter code need editing. Use a trusted script file. Closing or timing out a server requests process tree cleanup.
+## Changes recorded so far
+
+- **Documentation** — all three READMEs (English, 简体中文, 日本語) state the
+  same version status and carry the same install tutorial (portable EXE with
+  checksum and SmartScreen guidance, or from source), troubleshooting table
+  and objective comparison with LM Studio, Open WebUI and the Ollama CLI.
+  Screenshot provenance is labelled: `docs-screenshot.png` (English, from
+  `shot2.py`) and `screenshot-main.png` (Chinese empty state, from
+  `shot.py`) are offscreen captures with synthetic data, not real-PC photos.
+  Added an architecture diagram and a
+  [Windows code-signing evaluation](docs/signing.md); the build remains
+  unsigned.
+- **CI and supply chain** — `pip-audit` against the pinned
+  `requirements.txt`, a report-only coverage job for the first baseline,
+  weekly Dependabot for pip and GitHub Actions, and issue/pull-request
+  templates. Workflow files are edited locally only in this tree; they take
+  effect upstream only when pushed with workflow permission.
+- **Performance tooling** — `benchmark.py` gained `--repeats`, `--json`
+  output and min/median/p95/max reporting with environment metadata. It
+  remains synthetic and offscreen; it does not measure model inference.
+- **Fixes** — the sidebar footer update button uses a short label
+  (`Updates · v0.6.0` / `更新 · v0.6.0`) with the full "Check for updates"
+  wording in its tooltip, so the version is no longer clipped in any UI
+  language. `shot.py` pins the UI language instead of following the host
+  locale; both documentation screenshots were regenerated offscreen at
+  1280×800 with synthetic data.
+
+## Local verification (2027-01-01)
+
+Python 3.12.3 on Linux (x86_64), PySide6 6.12.1, Qt offscreen.
+`python -m unittest discover` ran 319 tests: 318 passed, 1 skipped (live
+Ollama). Synthetic benchmark medians and method are in the
+[changelog](CHANGELOG.md). These exclude model inference, network latency
+and Windows composition and are not Windows or real-device evidence.
+Windows acceptance remains open — see
+[remaining work and risks](docs/remaining-and-risks.md).
 
 ## Upgrade and privacy
 
-Keep backups of `~/.localagent-desktop` private. Memory is enabled by default. Hybrid retrieval and model tools are off by default. Clearing memory leaves chat history and file vectors intact.
+Keep backups of `~/.localagent-desktop` private. Memory is enabled by
+default; hybrid retrieval and model tools are off by default. Clearing
+memory leaves chat history and file vectors intact.
 
-- Check the size of existing history before upgrading. Oversized, linked or invalid history opens with saving disabled. Close the app, keep a private copy and restore a valid file under the limit before restarting. No automatic history truncation or archive is provided.
-- Ollama’s loopback API remains unauthenticated. Model checks rely on the responding service reporting accurate metadata.
-- Chats, sent file excerpts, tool history and MCP environment values remain in plaintext. Conversation deletion cannot erase backups. MCP servers run with your user privileges and can access files and the network. Avoid storing secrets in chat or server configuration.
-- Browsers handle their own DNS and redirects. Windows controls protocol handlers and shortcut targets, which can change after approval. Review each launch.
-- LocalAgent Windows builds remain unsigned. The Ollama signature check applies only to the engine and installer. See [Security policy](SECURITY.md) for limitations.
+- Check the size of existing history before upgrading. Oversized, linked or
+  invalid history opens with saving disabled; each JSON file is capped at
+  32 MiB and no automatic truncation or archive is provided.
+- Ollama's loopback API (`127.0.0.1:11434`) remains unauthenticated. Model
+  checks rely on the responding service reporting accurate metadata; a
+  local impostor can lie.
+- Chats, sent file excerpts, tool history, memories and MCP environment
+  values remain in plaintext. Conversation deletion cannot erase backups.
+  MCP servers run with your user privileges and can access files and the
+  network. Avoid storing secrets in chat or server configuration.
+- Browsers handle their own DNS and redirects. Windows controls protocol
+  handlers and shortcut targets, which can change after approval. Review
+  each launch.
+- LocalAgent Windows builds remain unsigned. The Ollama signature check
+  applies only to the engine and installer. See the
+  [security policy](SECURITY.md) for limitations.
 
 ## Unsigned Windows build (no code-signing certificate)
 
@@ -33,8 +82,9 @@ first run. This is expected for unsigned builds and is not by itself a
 malware verdict, but only proceed if you downloaded from the official
 GitHub release and the SHA-256 in SHA256SUMS.txt matches
 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`. Do not bypass
-SmartScreen for copies from any other source. To uninstall the client, close it and delete the EXE. The profile
-and Ollama models remain until removed separately.
+SmartScreen for copies from any other source. To uninstall the client,
+close it and delete the EXE. The profile and Ollama models remain until
+removed separately.
 
 ## Known issues
 
@@ -46,3 +96,5 @@ and Ollama models remain until removed separately.
   without it, search falls back to TF-IDF.
 - Profile, memory and MCP configuration are stored in plaintext locally.
 - Ollama's loopback API is unauthenticated; use a trusted machine/account.
+- No Japanese-UI screenshot yet: the Japanese README shows the English
+  capture, labelled as such.

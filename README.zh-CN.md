@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
+
 基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
 **v0.6.0 已在本源码树中开发完成，待发布，尚未公开。** `version.py` 已升至 `0.6.0`，从本源码构建的程序会显示 0.6.0。公开的最新版本仍为 v0.5.1，其功能和安全检查可能不同。请参阅[更新日志](CHANGELOG.md)、[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
@@ -77,6 +79,10 @@ python main.py
 | 回复中断/内存不足 | 模型加上下文超出内存/显存。换小模型；侧栏估算只是参考，不是保证。 |
 | 玻璃效果异常或卡顿 | 设 `LOCALAGENT_GLASS=painted` 用软件绘制背景，或 `off` 用纯色背景，重启生效。 |
 | 历史损坏或超限 | 先备份 `~/.localagent-desktop/`；每个 JSON 文件上限 32 MiB。离线修复后重启，保存失败时应用保留旧文件。 |
+
+**外观：** 主窗口与各面板（包括模型目录）使用液态玻璃——Windows 上优先原生亚克力，其余环境用绘制玻璃。侧栏「设置」可调玻璃不透明度（30–95%）并实时预览，选择保存在 `settings.json`。
+
+**更新：** LocalAgent 会在启动后不久检查 GitHub Releases（每天至多两次，可跳过某个版本），也可从侧栏「检查更新」手动检查。有新版本时会显示发行说明，经你确认后下载 `LocalAgent.exe`，核对 GitHub 公布的资产 SHA-256 摘要，然后关闭、替换自身并重新打开——无需手动删除重下。源码/开发副本与受保护的安装目录则改为打开已校验的文件，不自动替换。
 
 ## 与同类工具对比
 

@@ -1,10 +1,11 @@
 """Shared, standard-library-only JSON persistence for the local profile.
 
-Profile files (chat history, memory, MCP config which may hold API
-tokens) are plaintext JSON under the user's profile directory.  They
-rely on OS account isolation plus owner-only permissions where the OS
-supports them; there is no encryption at rest.
+Profile files are encrypted at rest with Windows DPAPI (per-user)
+when available; elsewhere owner-only permissions apply. Legacy
+plaintext files are read transparently and re-encrypted on next write
+on Windows.
 """
+import base64
 import copy
 import json
 import math
@@ -15,6 +16,37 @@ import threading
 from pathlib import Path
 
 MAX_JSON = 32 * 1024 * 1024
+_ENVELOPE = "__localagent_dpapi_v1__"
+
+
+def _dpapi(data, protect):
+    """Windows DPAPI via ctypes; returns None when unavailable."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    dst = Blob()
+    fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+        raise OSError("DPAPI operation failed")
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(dst.pbData)
+
+
+def _maybe_unwrap(value):
+    if isinstance(value, dict) and set(value) == {_ENVELOPE}:
+        raw = base64.b64decode(value[_ENVELOPE], validate=True)
+        plain = _dpapi(raw, False)
+        if plain is None:
+            raise ValueError("Encrypted profile requires Windows DPAPI")
+        return decode_json(plain)
+    return value
 
 
 class JsonTooLarge(ValueError):
@@ -87,7 +119,7 @@ def read_json(path):
         raw = handle.read(info.st_size + 1)
     if len(raw) != info.st_size:
         raise ValueError("Profile changed while reading")
-    return decode_json(raw)
+    return _maybe_unwrap(decode_json(raw))
 
 
 class _LimitedWriter:
@@ -125,7 +157,7 @@ def _check_parent_chain(path):
             raise ValueError("Profile parent is not a directory")
 
 
-def write_json(path, data, limit=None):
+def write_json(path, data, limit=None, encrypt=False):
     """Publish the new file only after the complete document was written."""
     path = Path(path)
     if ".." in path.parts:
@@ -146,8 +178,15 @@ def write_json(path, data, limit=None):
     tmp = Path(handle.name)
     try:
         with handle:
-            json.dump(data, _LimitedWriter(handle, limit), ensure_ascii=False,
-                      allow_nan=False, separators=(",", ":"))
+            payload = data
+            if encrypt and os.name == "nt":
+                raw = json.dumps(data, ensure_ascii=False, allow_nan=False,
+                                 separators=(",", ":")).encode("utf8")
+                if len(raw) > limit:
+                    raise JsonTooLarge(f"File too large (limit {limit:,} bytes)")
+                payload = {_ENVELOPE: base64.b64encode(_dpapi(raw, True)).decode("ascii")}
+            json.dump(payload, _LimitedWriter(handle, limit * 2 if payload is not data else limit),
+                      ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             handle.flush()
             os.fsync(handle.fileno())
         if os.name == "posix":
@@ -201,7 +240,7 @@ class JsonFile:
                 raise ValueError(self.error)
             if not self.validate(data):
                 raise ValueError("Invalid data")
-            write_json(self.path, data, MAX_JSON)
+            write_json(self.path, data, MAX_JSON, encrypt=True)
             # Snapshot: later caller mutation must not silently diverge the
             # in-memory state from what is on disk.
             self.data = copy.deepcopy(data)

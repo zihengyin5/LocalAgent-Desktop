@@ -22,6 +22,13 @@ must be added before release rather than reconstructed afterwards.
   signing routes. The build remains unsigned; nothing there claims otherwise.
 - Architecture doc gained a component diagram, storage-file inventory and
   threading/trust-boundary summary.
+- Version-consistency audit: RELEASE-NOTES.md now drafts v0.6.0 (it still
+  described v0.5.0 as unpublished), the missing 0.5.1 sections were added
+  here and to the roadmap, the Chinese/Japanese READMEs gained the
+  Appearance/Updates paragraphs only the English README had, and all three
+  READMEs gained CI/release/license badges. Suggested GitHub topics are
+  recorded in [docs/remaining-and-risks.md](docs/remaining-and-risks.md);
+  topics are repository settings, so they still need a maintainer to apply.
 
 ### CI and supply chain
 
@@ -62,6 +69,15 @@ and load populated cache 223.581 ms. These exclude model inference,
 network latency and Windows composition and are not Windows or
 real-device evidence. Windows acceptance remains open.
 
+## 0.5.1 · released
+
+Latest public release. Summarised from [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md):
+
+- Liquid-glass settings panel for a clearer, more translucent look.
+- Smoother scrolling when browsing and switching settings.
+- Model catalog updated to 39 models.
+- Fixed the minimum window height so the UI stays usable at 800×600.
+
 ## 0.5.0 · released
 
 Released as the Windows x64 portable build (`LocalAgent.exe` +
@@ -73,7 +89,7 @@ development and are kept as the record of that work.
 - Centralized the dark palette, spacing, typography, radii, shadows and timing in `design.py`. Retained Windows DWM materials and added a cached painted backdrop. Explicit painted and solid modes omit motion and composer shadows.
 - Added compact switches, keyboard focus indicators, localized empty states, tool names, approval round indicators and per-chat checklist progress. Ctrl+B toggles the sidebar. Copy reply preserves the latest assistant Markdown. A text selection takes precedence.
 - Coalesced stream notifications and limited transcript updates to the new tail when earlier messages and labels match. Deferred syntax highlighter and vector cache loading. Reused bounded document token sets and query norms.
-- Added local memory, optional embedding recall, folder search, prompt skills, manual plans, approved web and MCP tools and the Windows desktop preview. See the [release draft](RELEASE-NOTES.md) for limits and upgrade guidance.
+- Added local memory, optional embedding recall, folder search, prompt skills, manual plans, approved web and MCP tools and the Windows desktop preview. Limits and upgrade guidance from that period are carried into the current [release draft](RELEASE-NOTES.md).
 
 ### Security and build
 

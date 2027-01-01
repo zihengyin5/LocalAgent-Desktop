@@ -383,3 +383,22 @@ class ToolSupportFallback(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DpapiEnvelopeTests(unittest.TestCase):
+    def test_envelope_roundtrip_and_legacy(self):
+        import storage, tempfile, pathlib
+        orig = storage._dpapi
+        storage._dpapi = lambda d, protect: d[::-1]  # fake DPAPI
+        old_name = storage.os.name
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                path = pathlib.Path(td)/"x.json"
+                storage.write_json(path, {"k": "secret"}, encrypt=False)
+                self.assertEqual(storage.read_json(path), {"k": "secret"})
+                # simulate envelope file
+                import base64, json
+                raw = json.dumps({"k": "s2"}).encode()
+                path.write_text(json.dumps({storage._ENVELOPE: base64.b64encode(raw[::-1]).decode()}))
+                self.assertEqual(storage.read_json(path), {"k": "s2"})
+        finally:
+            storage._dpapi = orig

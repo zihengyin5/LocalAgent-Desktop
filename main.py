@@ -1,6 +1,6 @@
-import copy, os, sys, pathlib, requests, threading, math
+import copy, importlib, os, sys, pathlib, requests, threading, math
 from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker, QLocale
-from PySide6.QtGui import QDesktopServices, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLineEdit,
 )
-import bootstrap, core, desktop, embeddings, updater
+import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
 import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
@@ -379,6 +379,8 @@ class Window(QMainWindow):
         else:
             self.resize(min(1180, screen.width()), min(800, screen.height()))
         self.setStyleSheet(STYLE)
+        # Palette currently on screen; apply_theme() skips no-op switches.
+        self._theme_name = design.THEME_NAME
         self.worker = None
         self._controls_locked = False
         self.stream_timer = QTimer(self)
@@ -453,11 +455,8 @@ class Window(QMainWindow):
         brand = QLabel("LocalAgent")
         brand.setObjectName("brand")
         branding = QHBoxLayout()
-        mark = QLabel()
-        mark.setPixmap(line_icon(
-            "M3 10v4 M7.5 6v12 M12 2v20 M16.5 7v10 M21 9v6", THEME["accent"], 32
-        ).pixmap(QSize(32, 32), self.devicePixelRatioF()))
-        branding.addWidget(mark)
+        self.brandMark = QLabel()
+        branding.addWidget(self.brandMark)
         branding.addWidget(brand, 1)
         side.addLayout(branding)
         side.addSpacing(5)
@@ -482,8 +481,6 @@ class Window(QMainWindow):
         self.mcpButton.clicked.connect(lambda: self.panel(McpPanel))
         self.memoryButton.setObjectName("nav")
         self.filesButton.setObjectName("nav")
-        self.memoryButton.setIcon(line_icon("M5 4h14v16H5z M9 4v16 M13 9h3 M13 13h3"))
-        self.filesButton.setIcon(line_icon("M3 6V4h7l2 3h9v12H3z M4 10h16"))
         side.addWidget(self.memoryButton)
         side.addWidget(self.filesButton)
         self.desktopButton = QPushButton()
@@ -519,7 +516,6 @@ class Window(QMainWindow):
         self.historyFilter.textChanged.connect(self.filter_history)
         side.addWidget(self.historyFilter)
         self.history = SmoothListWidget()
-        self.history_icon = line_icon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", THEME["busy"])
         self.history.setMinimumHeight(24)
         self.history.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.history.setUniformItemSizes(True)
@@ -528,8 +524,6 @@ class Window(QMainWindow):
         side.addWidget(self.history, 1)
         self.history.currentRowChanged.connect(self.select)
         self.remove = QPushButton()
-        trash = line_icon("M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7", THEME["danger"])
-        self.remove.setIcon(trash)
         self.remove.setProperty("danger", True)
         side.addWidget(self.remove)
         side.addSpacing(4)
@@ -575,9 +569,6 @@ class Window(QMainWindow):
         side.addLayout(setup_row)
         self.settingsButton = QPushButton()
         self.settingsButton.setObjectName("nav")
-        self.settingsButton.setIcon(line_icon(
-            "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M12 3v3 M12 18v3 M3 12h3 M18 12h3 "
-            "M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M18.4 5.6l-2.1 2.1 M7.7 16.3l-2.1 2.1"))
         self.settingsButton.clicked.connect(lambda: self.panel(SettingsPanel))
         self.updateButton = QPushButton()
         self.updateButton.setObjectName("compactBtn")
@@ -601,7 +592,6 @@ class Window(QMainWindow):
         bar.setSpacing(8)
         layout.addLayout(bar)
         self.toggleSidebar = QPushButton()
-        self.toggleSidebar.setIcon(line_icon("M3 4h18v16H3z M9 4v16"))
         self.toggleSidebar.setFixedWidth(40)
         self.toggleSidebar.clicked.connect(self.toggle_sidebar)
         bar.addWidget(self.toggleSidebar)
@@ -614,12 +604,8 @@ class Window(QMainWindow):
         self.buttons = []
         for fn in (self.refresh, self.pull, self.delete):
             self.add_button(bar, fn)
-        self.buttons[0].setIcon(line_icon("M20 10a8 8 0 1 0-1 7 M20 4v6h-6"))
-        self.buttons[1].setIcon(line_icon("M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4"))
-        self.buttons[2].setIcon(trash)
         self.buttons[2].setProperty("danger", True)
         self.catalogButton = QPushButton()
-        self.catalogButton.setIcon(line_icon("M4 5h16 M4 12h16 M4 19h10 M18 16l3 3-3 3"))
         self.catalogButton.setIconSize(QSize(18, 18))
         self.catalogButton.setObjectName("compactBtn")
         self.catalogButton.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -731,9 +717,6 @@ class Window(QMainWindow):
         bar.addStretch()
         for fn in (self.file, self.calc, self.send):
             self.add_button(bar, fn)
-        self.buttons[3].setIcon(line_icon("M20 12l-8 8a6 6 0 0 1-9-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"))
-        self.buttons[4].setIcon(line_icon("M4 2h16v20H4z M8 7h8 M8 12h1 M12 12h1 M16 12h.1 M8 17h1 M12 17h1 M16 17h.1"))
-        self.buttons[5].setIcon(line_icon("M12 20V4 M5 11l7-7 7 7", THEME["ink"]))
         self.buttons[-1].setObjectName("primary")
         self.sendButton = self.buttons[-1]
         self.retryChat = QPushButton()
@@ -773,12 +756,12 @@ class Window(QMainWindow):
         footer.addWidget(self.status, 1)
         self.copyButton = QPushButton()
         self.copyButton.setObjectName("copy")
-        self.copyButton.setIcon(line_icon("M8 8h12v13H8z M4 16V3h12"))
         self.copyButton.clicked.connect(self.copy_chat)
         self.chat.copyAvailable.connect(self.update_copy)
         footer.addWidget(self.copyButton)
         layout.addLayout(footer)
         self.setAcceptDrops(True)
+        self._apply_icons()
         self.lang.currentTextChanged.connect(self.translate)
         self.translate(self.lang.currentText())
         self.save_failed.connect(self._save_failed)
@@ -831,6 +814,103 @@ class Window(QMainWindow):
         backdrop = self.centralWidget()
         if isinstance(backdrop, GlassBackdrop):
             backdrop.set_tint(round(percent * .5))
+
+    def _apply_icons(self):
+        """(Re)build every icon pixmap from the current palette.
+
+        Icons are rasterised once, so a live theme switch must redraw
+        them; colours are passed explicitly because line_icon's default
+        was bound to the import-time text colour. Called at the end of
+        __init__ (once all buttons exist) and from apply_theme().
+        """
+        text = THEME["text"]
+        self.brandMark.setPixmap(line_icon(
+            "M3 10v4 M7.5 6v12 M12 2v20 M16.5 7v10 M21 9v6", THEME["accent"], 32
+        ).pixmap(QSize(32, 32), self.devicePixelRatioF()))
+        self.memoryButton.setIcon(line_icon("M5 4h14v16H5z M9 4v16 M13 9h3 M13 13h3", text))
+        self.filesButton.setIcon(line_icon("M3 6V4h7l2 3h9v12H3z M4 10h16", text))
+        self.history_icon = line_icon(
+            "M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", THEME["busy"])
+        trash = line_icon(
+            "M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7", THEME["danger"])
+        self.remove.setIcon(trash)
+        self.settingsButton.setIcon(line_icon(
+            "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M12 3v3 M12 18v3 M3 12h3 M18 12h3 "
+            "M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M18.4 5.6l-2.1 2.1 M7.7 16.3l-2.1 2.1",
+            text))
+        self.toggleSidebar.setIcon(line_icon("M3 4h18v16H3z M9 4v16", text))
+        self.buttons[0].setIcon(line_icon("M20 10a8 8 0 1 0-1 7 M20 4v6h-6", text))
+        self.buttons[1].setIcon(line_icon("M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4", text))
+        self.buttons[2].setIcon(trash)
+        self.catalogButton.setIcon(
+            line_icon("M4 5h16 M4 12h16 M4 19h10 M18 16l3 3-3 3", text))
+        self.buttons[3].setIcon(line_icon(
+            "M20 12l-8 8a6 6 0 0 1-9-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9", text))
+        self.buttons[4].setIcon(line_icon(
+            "M4 2h16v20H4z M8 7h8 M8 12h1 M12 12h1 M16 12h.1 M8 17h1 M12 17h1 M16 17h.1",
+            text))
+        self.buttons[5].setIcon(line_icon("M12 20V4 M5 11l7-7 7 7", THEME["ink"]))
+        self.copyButton.setIcon(line_icon("M8 8h12v13H8z M4 16V3h12", text))
+
+    def apply_theme(self, choice):
+        """Switch dark/light/auto on the running window, no restart.
+
+        design.set_theme() rewrites the shared palette in place, which
+        covers everything painted from THEME at draw time. What remains
+        is frozen at construction and rebuilt here: the stylesheet text
+        (ui.STYLE, rebuilt by reloading ui against the new palette —
+        ui holds only constants), icon pixmaps, metric-ring colours,
+        the chat document stylesheet and its cached HTML (role colours
+        and the Pygments style), painted backdrop caches, and the
+        native-glass dark flag. Returns the resolved theme name.
+        """
+        global STYLE
+        name = design.set_theme(choice)
+        if name == self._theme_name:
+            return name
+        self._theme_name = name
+        # THEME_NAME was imported by value into these modules; rebind so
+        # native glass and syntax highlighting follow the switch.
+        glass_widgets.THEME_NAME = name
+        rendering.THEME_NAME = name
+        importlib.reload(ui)
+        STYLE = ui.STYLE
+        self.setStyleSheet(STYLE)
+        self._apply_icons()
+        for ring, color in zip(self.rings, METRICS):
+            ring.color = QColor(color)
+        # Cached sections embed the old role colours and code style.
+        rendering.highlighter.cache_clear()
+        rendering._section.cache_clear()
+        # rendering owns the document stylesheet formula but exposes no
+        # rebuild hook; a fresh Conversation carries the new one.
+        probe = Conversation()
+        self.chat.document().setDefaultStyleSheet(
+            probe.document().defaultStyleSheet())
+        probe.deleteLater()
+        # Preserve any in-flight stream text past the rendered prefix:
+        # settings stays reachable while a reply is generating, and a
+        # full re-render would otherwise wipe it from view.
+        transient = ""
+        if self.chat.document().characterCount() - 1 > self.chat._end:
+            cursor = QTextCursor(self.chat.document())
+            cursor.setPosition(self.chat._end)
+            cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+            transient = cursor.selectedText().replace("\u2029", "\n")
+        self.chat._rendered = []
+        self.render(preserve_scroll=True, refresh_history=True)
+        if transient.strip():
+            self.chat.append_stream(transient.lstrip("\n"))
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, GlassBackdrop):
+                # Painted-mode cache holds the old window colour/lights.
+                widget._background = None
+                if widget.window().isVisible():
+                    # Re-apply native acrylic/mica with the new dark flag;
+                    # hidden panels re-activate on show with it already set.
+                    widget.activate(int(widget.window().winId()))
+            widget.update()
+        return name
 
     def panel(self, panel_type):
         dialog = panel_type(self)

@@ -23,6 +23,10 @@ Local Ollama chat, conversation history, manual text attachments, calculator app
 - Windows desktop preview with separate opt-in, dry run, registered launches, browser and folder actions, clipboard, window focus, and restricted Notepad input and vision clicks.
 - Native/painted glass themes, trilingual UI, model catalog, in-app update check with digest verification, unsigned portable EXE.
 
+## Released · v0.5.1
+
+Latest public release: liquid-glass settings panel, smoother scrolling, model catalog updated to 39 models, minimum window height fixed for 800×600. See [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md).
+
 See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions carried into 0.6.0.
 
 ## Development complete, awaiting release · v0.6.0
@@ -46,4 +50,4 @@ These candidates have no scheduled release dates.
 - Run the Qt and packaged Windows smoke suites. Verify real protocol handlers and shortcuts, Notepad versions, editor capture, high DPI, foreground restrictions, F8, denial and cancellation.
 - Compare hybrid and lexical recall on a fixed set of 20 paraphrases with a local model. Measure first-index time and cache performance. Verify fallback while offline and removal after deletion.
 - Check live provider markup and trusted MCP interoperability. Review private data in history, configuration and cache. General screen automation, autonomous background tasks and generative summaries remain outside the current build.
-- Bump `version.py`, move the changelog Unreleased section under the release heading, regenerate screenshots if the UI changed, and compute checksums after any signing step.
+- Confirm `version.py` matches the release version (already `0.6.0` in this tree), finalise the changelog and release-notes headings with the release date, regenerate screenshots if the UI changed, and compute checksums after any signing step.

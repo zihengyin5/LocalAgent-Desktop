@@ -136,7 +136,7 @@ LABELS = {
     "theme_auto": ("Follow system", "跟随系统", "システムに従う"),
     "theme_dark": ("Dark", "深色", "ダーク"),
     "theme_light": ("Light", "浅色", "ライト"),
-    "theme_hint": ("Applies on next launch.", "下次启动时生效。", "次回起動時に適用されます。"),
+    "theme_hint": ("Applies immediately.", "立即生效。", "すぐに適用されます。"),
 }
 
 
@@ -664,7 +664,8 @@ class DesktopPanel(Panel):
 
 class SettingsPanel(Panel):
     """Appearance settings. The slider previews live on this panel and the
-    main window, then persists to settings.json (debounced)."""
+    main window, then persists to settings.json (debounced). The theme
+    picker persists first, then applies to the running window at once."""
 
     def __init__(self, window):
         super().__init__(window, "settings")
@@ -739,10 +740,18 @@ class SettingsPanel(Panel):
 
     def change_theme(self, _index):
         choice = self.theme.currentData()
-        if choice and not self.commit(lambda: self.window.memory.set_theme(choice)):
+        if not choice:
+            return
+        if not self.commit(lambda: self.window.memory.set_theme(choice)):
+            # Persisting failed: keep showing the theme still in effect.
             with QSignalBlocker(self.theme):
                 self.theme.setCurrentIndex(
                     max(0, self.theme.findData(self.window.memory.theme)))
+            return
+        # Saved; now switch the running window without a restart.
+        apply = getattr(self.window, "apply_theme", None)
+        if apply is not None:
+            apply(choice)
 
     def reset_opacity(self):
         self.slider.setValue(GLASS_OPACITY["default"])

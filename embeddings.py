@@ -10,6 +10,10 @@ from storage import JsonFile, valid_text
 MODEL = "nomic-embed-text"
 LIMITS = {"memory": 500, "chunk": 2000}
 BATCH = 32
+# Hybrid ranking: 70% vector cosine (floored) + 30% normalised
+# TF-IDF keyword score. Knowledge search documents the same weights.
+HYBRID_VECTOR_WEIGHT = 0.7
+HYBRID_KEYWORD_WEIGHT = 0.3
 
 
 def digest(text):
@@ -91,9 +95,10 @@ class VectorIndex:
         # Most launches use lexical recall. Load derived data on first use/prune.
         return JsonFile(self.path, [], valid_cache)
 
-    def prune(self, kind, texts):
+    def prune(self, kind, texts, keep_prefixes=()):
         with self._lock:
             keep = [r for r in self.file.data if r["kind"] != kind or
+                    r["id"].partition(":")[0] in keep_prefixes or
                     (r["id"] in texts and r["text_hash"] == digest(texts[r["id"]]))]
             if len(keep) != len(self.file.data):
                 self.file.commit(keep)
@@ -151,7 +156,8 @@ class VectorIndex:
                 # nomic-embed-text; without a floor every memory/file chunk
                 # scores > 0 and weak matches crowd out the context budget.
                 semantic = max(0.0, cosine(q, rows[key]["vector"], norm) - 0.2) / 0.8
-                hybrid.append(0.7 * semantic + 0.3 * score / scale)
+                hybrid.append(HYBRID_VECTOR_WEIGHT * semantic
+                              + HYBRID_KEYWORD_WEIGHT * score / scale)
             self.mode = "Hybrid"
             return hybrid
         except Exception:

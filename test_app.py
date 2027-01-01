@@ -168,7 +168,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(panel.results.count(), 1)
         self.assertEqual(w.prompt.toPlainText(), "")
         panel.insert.click()
-        self.assertEqual(w.prompt.toPlainText(), "[note.md]\nI prefer coffee")
+        self.assertEqual(w.prompt.toPlainText(), "[note.md · L1]\nI prefer coffee")
         self.assertFalse(w.messages)
         with mock_chat(w, return_value=[{"message": {"content": "OK"}}]) as api:
             w.send()

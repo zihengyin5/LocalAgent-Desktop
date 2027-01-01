@@ -6,9 +6,9 @@ import core
 import embeddings
 import privacy
 from PySide6.QtGui import QPixmap
-from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker
+from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidgetItem, QPlainTextEdit, QSlider, QVBoxLayout,
 )
 from glass_widgets import (
@@ -17,7 +17,7 @@ from glass_widgets import (
 )
 from design import GLASS_OPACITY, MOTION, PANEL_SIZE, SPACE, clamp_glass_opacity, motion_enabled
 from PySide6.QtCore import QPropertyAnimation
-from knowledge import KnowledgeIndex
+from knowledge import DEFAULT_LIBRARY_NAME, KnowledgeIndex, format_citation
 from memory import expired, normalize, parse_time, pinned
 
 LABELS = {
@@ -249,6 +249,31 @@ LABELS = {
     "file_write_tool": ("File-write tool (model)", "文件写入工具（模型）",
                         "ファイル書き込みツール（モデル）"),
     "not_enabled": ("not enabled", "未启用", "未有効"),
+    "kb_library": ("Knowledge library", "知识库", "ライブラリ"),
+    "kb_new": ("New library", "新建知识库", "新規ライブラリ"),
+    "kb_rename": ("Rename", "重命名", "名前変更"),
+    "kb_name_prompt": ("Library name", "知识库名称", "ライブラリ名"),
+    "kb_delete_confirm": ("Delete library \"{name}\"? Its index is removed; source files are not touched.",
+                          "删除知识库「{name}」？只删除索引，不动源文件。",
+                          "ライブラリ「{name}」を削除しますか？索引のみ削除し、元ファイルは変更しません。"),
+    "kb_scope_current": ("Current library", "当前库", "現在のライブラリ"),
+    "kb_scope_all": ("All libraries", "全部库", "全ライブラリ"),
+    "kb_default": ("Default library", "默认知识库", "デフォルトライブラリ"),
+    "kb_no_folder": ("No folder chosen yet", "尚未选择文件夹", "フォルダー未選択"),
+    "kb_formats": ("Text/Markdown/code/JSON, CSV, Word (.docx), Excel (.xlsx); PDF text layer only (no OCR; encrypted or scanned PDFs are skipped and reported).",
+                   "支持文本/Markdown/代码/JSON、CSV、Word（.docx）、Excel（.xlsx）；PDF 仅提取文本层（无 OCR，加密/扫描版会跳过并报告）。",
+                   "テキスト/Markdown/コード/JSON、CSV、Word（.docx）、Excel（.xlsx）対応。PDFはテキスト層のみ（OCRなし、暗号化/スキャンはスキップして報告）。"),
+    "kb_errors": ("{n} file(s) skipped (unsupported, too large or unparseable)",
+                  "{n} 个文件被跳过（不支持、过大或无法解析）",
+                  "{n} ファイルをスキップ（非対応・大きすぎる・解析不可）"),
+    "kb_indexing": ("Indexing {done}/{total} files…", "正在索引 {done}/{total} 个文件…",
+                    "{done}/{total} ファイルを索引中…"),
+    "kb_stats": ("+{added} new · {updated} updated · {unchanged} unchanged · {removed} removed",
+                 "新增 {added} · 更新 {updated} · 未变 {unchanged} · 移除 {removed}",
+                 "新規 {added} · 更新 {updated} · 変更なし {unchanged} · 削除 {removed}"),
+    "kb_hybrid": ("Hybrid ranking: 70% vector similarity + 30% keyword (TF-IDF); keyword-only without an embedding model.",
+                  "混合排序：向量相似度 70% + 关键词（TF-IDF）30%；无向量模型时仅关键词。",
+                  "ハイブリッド順位：ベクトル類似度70% + キーワード（TF-IDF）30%。埋め込みモデルがない場合はキーワードのみ。"),
     "index_replace": ("Replace the current index ({count} files from {root}) with {folder}? Source files are not modified. If indexing fails, the previous index is kept.",
                       "用 {folder} 替换当前索引（{root} 的 {count} 个文件）？源文件不会被修改。索引失败时保留原索引。",
                       "現在の索引（{root} の {count} ファイル）を {folder} に置換しますか？元ファイルは変更されません。失敗時は元の索引を保持します。"),
@@ -529,20 +554,26 @@ class SkillPanel(Panel):
 
 
 class IndexWorker(QThread):
-    def __init__(self, index, folder=None, query=None):
+    progress = Signal(int, int)
+
+    def __init__(self, index, folder=None, query=None, scope="current"):
         super().__init__()
         self.index = index
         self.folder = folder
         self.query = query
+        self.scope = scope
         self.results = []
         self.error = ""
 
     def run(self):
         try:
             if self.query is None:
-                self.index.rebuild(self.folder, self.isInterruptionRequested)
+                self.index.rebuild(
+                    self.folder, self.isInterruptionRequested,
+                    progress=lambda done, total: self.progress.emit(done, total))
             else:
-                self.results = self.index.search(self.query, self.isInterruptionRequested)
+                self.results = self.index.search(
+                    self.query, self.isInterruptionRequested, self.scope)
         except (OSError, ValueError, RuntimeError) as exc:
             self.error = str(exc)
 
@@ -553,13 +584,29 @@ class SearchPanel(Panel):
         self.index = KnowledgeIndex(window.directory, window.memory.vectors, window.memory.semantic)
         self.worker = None
         self.closing = False
-        self.path = QLabel()
-        self.path.setTextFormat(Qt.PlainText)
-        self.path.setWordWrap(True)
-        self.body.addWidget(self.path)
+        # Library picker + search scope reuse the old path-label row,
+        # so the panel does not grow taller.
+        self.library = GlassComboBox()
+        self.library.setAccessibleName(self.words["kb_library"])
+        self.library.currentIndexChanged.connect(self.switch_library)
+        self.scope = GlassComboBox()
+        self.scope.setAccessibleName(self.words["search"])
+        self.scope.addItem(self.words["kb_scope_current"], "current")
+        self.scope.addItem(self.words["kb_scope_all"], "all")
+        self.scope.currentIndexChanged.connect(lambda _i: self.refresh())
+        self.row(self.library, self.scope)
         self.choose = self.button("folder", self.choose_folder)
+        self.choose.setToolTip(self.words["kb_formats"])
         self.rebuild = self.button("rebuild", lambda: self.start())
-        self.row(self.choose, self.rebuild)
+        self.new_library = QPushButton("+")
+        self.new_library.setAutoDefault(False)
+        self.new_library.setToolTip(self.words["kb_new"])
+        self.new_library.setAccessibleName(self.words["kb_new"])
+        self.new_library.clicked.connect(self.create_library)
+        self.rename_library = self.button("kb_rename", self.rename_current)
+        self.delete_library = self.button("delete", self.delete_current)
+        self.row(self.choose, self.rebuild, self.new_library,
+                 self.rename_library, self.delete_library)
         self.query = self.field("query")
         self.search = self.button("search", self.run_query)
         self.query.returnPressed.connect(self.run_query)
@@ -567,6 +614,7 @@ class SearchPanel(Panel):
         self.row(self.query, self.search)
         self.results = SmoothListWidget()
         self.results.setAccessibleName(self.words["search"])
+        self.results.setToolTip(self.words["kb_hybrid"])
         self.results.setWordWrap(True)
         self.results.currentItemChanged.connect(lambda item: self.insert.setEnabled(item is not None))
         self.body.addWidget(self.results)
@@ -575,23 +623,98 @@ class SearchPanel(Panel):
         self.reset_results()
         self.refresh()
 
+    def library_label(self, lib):
+        if lib["name"] == DEFAULT_LIBRARY_NAME:
+            return self.words["kb_default"]
+        return lib["name"]
+
     def refresh(self):
+        libraries = self.index.libraries()
+        with QSignalBlocker(self.library):
+            self.library.clear()
+            for lib in libraries:
+                self.library.addItem(self.library_label(lib), lib["id"])
+                if lib["active"]:
+                    self.library.setCurrentIndex(self.library.count() - 1)
+        active = next((lib for lib in libraries if lib["active"]), None)
+        self.library.setToolTip(active["root"] if active else "")
+        count = active["count"] if active else 0
+        info = (active["root"] if active and active["root"]
+                else self.words["kb_no_folder"])
+        info += f" · {self.words['count']} · {count}"
         data = self.index.file.data
-        self.path.setText(self.index.root)
-        count = len(data.get("files", {}))
-        info = f"{self.words['count']} · {count}"
         if data.get("limited"):
             info += " · " + self.words["limited"]
-        self.notice.setText(self.index.file.error or info + " · " + self.index.mode)
-        self.choose.setEnabled(not self.index.file.error)
-        self.query.setEnabled(bool(self.index.root))
-        self.rebuild.setEnabled(bool(self.index.root))
-        self.search.setEnabled(bool(self.index.root and self.query.text().strip()))
+        errors = self.index.errors
+        if errors:
+            info += " · " + self.words["kb_errors"].format(n=len(errors))
+        stats = self.index.last_stats
+        if stats:
+            info += " · " + self.words["kb_stats"].format(**stats)
+        self.notice.setText(self.index.file.error
+                            or info + " · " + self.index.mode)
+        self.notice.setToolTip(
+            self.words["kb_formats"] + chr(10) + self.words["kb_hybrid"]
+            + (chr(10) + chr(10).join(f"{name}: {code}" for name, code
+                                  in list(errors.items())[:8]) if errors else ""))
+        busy = self.worker is not None
+        self.choose.setEnabled(not busy and not self.index.file.error)
+        self.library.setEnabled(not busy and not self.index.file.error)
+        self.scope.setEnabled(not busy)
+        self.new_library.setEnabled(not busy and not self.index.file.error)
+        self.rename_library.setEnabled(not busy and not self.index.file.error)
+        self.delete_library.setEnabled(
+            not busy and not self.index.file.error and len(libraries) > 1)
+        self.query.setEnabled(not busy and self.index.has_root(self.scope.currentData()))
+        self.rebuild.setEnabled(not busy and bool(self.index.root))
+        self.search.setEnabled(bool(
+            not busy and self.index.has_root(self.scope.currentData())
+            and self.query.text().strip()))
 
     def reset_results(self):
         self.results.clear()
         self.insert.setEnabled(False)
-        self.search.setEnabled(bool(self.index.root and self.query.text().strip()))
+        self.search.setEnabled(bool(
+            self.index.has_root(self.scope.currentData())
+            and self.query.text().strip()))
+
+    def switch_library(self, _index):
+        lib_id = self.library.currentData()
+        if not lib_id or lib_id == self.index.active_id or self.worker:
+            return
+        if self.commit(lambda: self.index.select_library(lib_id)):
+            self.reset_results()
+        self.refresh()
+
+    def create_library(self):
+        name, ok = QInputDialog.getText(
+            self, self.words["kb_new"], self.words["kb_name_prompt"])
+        if ok and name.strip():
+            if self.commit(lambda: self.index.create_library(name)):
+                self.reset_results()
+            self.refresh()
+
+    def rename_current(self):
+        active = next((lib for lib in self.index.libraries() if lib["active"]), None)
+        if not active:
+            return
+        name, ok = QInputDialog.getText(
+            self, self.words["kb_rename"], self.words["kb_name_prompt"],
+            text=active["name"])
+        if ok and name.strip():
+            self.commit(lambda: self.index.rename_library(active["id"], name))
+            self.refresh()
+
+    def delete_current(self):
+        active = next((lib for lib in self.index.libraries() if lib["active"]), None)
+        if not active:
+            return
+        if not self.window.confirm(self.words["kb_delete_confirm"].format(
+                name=self.library_label(active))):
+            return
+        if self.commit(lambda: self.index.delete_library(active["id"])):
+            self.reset_results()
+        self.refresh()
 
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(
@@ -623,11 +746,14 @@ class SearchPanel(Panel):
                 self.refresh()
                 return
         self.reset_results()
-        for widget in (self.choose, self.rebuild, self.query, self.search):
-            widget.setEnabled(False)
-        self.notice.setText(self.window.t[14])
-        self.worker = IndexWorker(self.index, folder, query)
+        self.worker = IndexWorker(self.index, folder, query,
+                                  self.scope.currentData())
+        self.worker.progress.connect(
+            lambda done, total: self.notice.setText(
+                self.words["kb_indexing"].format(done=done, total=total)))
         self.worker.finished.connect(self.finished_work)
+        self.refresh()
+        self.notice.setText(self.window.t[14])
         self.worker.start()
 
     def finished_work(self):
@@ -642,9 +768,12 @@ class SearchPanel(Panel):
         elif worker.query is not None:
             if not worker.results:
                 self.notice.setText(self.words["none"])
-            for name, snippet in worker.results:
-                item = QListWidgetItem(name + "\n" + snippet, self.results)
-                item.setData(Qt.UserRole, "[" + name + "]\n" + snippet)
+            include_library = worker.scope == "all"
+            for hit in worker.results:
+                citation = format_citation(hit, include_library)
+                item = QListWidgetItem(citation + chr(10) + hit.snippet,
+                                       self.results)
+                item.setData(Qt.UserRole, citation + chr(10) + hit.snippet)
             self.results.setCurrentRow(0)
 
     def insert_snippet(self):
@@ -658,7 +787,6 @@ class SearchPanel(Panel):
             self.notice.setText(self.window.extra[23])
         else:
             super().reject()
-
 
 class McpTestWorker(QThread):
     def __init__(self, client):

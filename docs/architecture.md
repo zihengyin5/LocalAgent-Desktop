@@ -70,7 +70,7 @@ authentication. [SECURITY.md](../SECURITY.md) is the authoritative version.
 | Persistence | `storage.py` validates profile paths and limits each JSON file to 32 MiB. It syncs a temporary file before replacement. Separate files have separate commits. `core.py` owns conversation format and migration. |
 | Recall | `memory.py` caches small token sets until the next successful edit. `knowledge.py` stores a folder manifest and rereads files on search. `embeddings.py` loads the shared derived cache on first access, checks hashes and dimensions and falls back to lexical results. |
 | Tools | `web.py` validates and pins network destinations. `mcp.py` binds an approved startup snapshot to direct stdio launch. `desktop.py` gates operations and logging. `win_desktop.py` supplies Windows APIs. `privacy.py` performs heuristic filtering. `tools.py` is the unified registry (calculator, web, MCP, desktop) behind the approval flow. `skills.py` holds prompt presets and plan parsing. |
-| Lifecycle | `bootstrap.py` first-run Ollama setup with signature checks. `updater.py` checks GitHub Releases and verifies the asset digest before any self-replace. `version.py` is the single version source (`0.6.0` in this tree; development complete, awaiting release — latest public release is v0.5.1). `build.py` produces the PyInstaller EXE and Windows version resource. |
+| Lifecycle | `bootstrap.py` first-run Ollama setup with signature checks. `updater.py` checks GitHub Releases and verifies the asset digest before any self-replace. `version.py` is the single version source (`0.6.0` in this tree while v1.0 is in development and unpublished — latest public release is v0.5.1). `build.py` produces the PyInstaller EXE and Windows version resource. |
 
 ## Profile storage inventory
 

@@ -28,7 +28,7 @@ Local Ollama chat, conversation history, manual text attachments, calculator app
 
 Latest public release: liquid-glass settings panel, smoother scrolling, model catalog updated to 39 models, minimum window height fixed for 800×600. See [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md).
 
-See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions carried into 0.6.0.
+See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions carried into the v1.0 development tree.
 
 ## In development · v1.0 (unreleased, version.py 0.6.0)
 
@@ -58,7 +58,7 @@ unless they can meet the same local-first safety bar.
 
 - Windows code signing (route evaluated in [docs/signing.md](docs/signing.md); no certificate purchased, build remains unsigned until then).
 - Evaluate AMD, Intel and Apple telemetry with physical hardware and platform-specific tests.
-- Investigate encrypted history and OS key storage, including backup recovery.
+- Portable encrypted backup/recovery for the DPAPI-bound profile (Windows DPAPI encryption at rest already ships; non-Windows storage is still plaintext JSON).
 - Accessible navigation with screen readers; packaged builds beyond Windows x64.
 
 These candidates have no scheduled release dates.
@@ -68,4 +68,4 @@ These candidates have no scheduled release dates.
 - Run the Qt and packaged Windows smoke suites. Verify real protocol handlers and shortcuts, Notepad versions, editor capture, high DPI, foreground restrictions, F8, denial and cancellation.
 - Compare hybrid and lexical recall on a fixed set of 20 paraphrases with a local model. Measure first-index time and cache performance. Verify fallback while offline and removal after deletion.
 - Check live provider markup and trusted MCP interoperability. Review private data in history, configuration and cache. General screen automation, autonomous background tasks and generative summaries remain outside the current build.
-- Confirm `version.py` matches the release version (already `0.6.0` in this tree), finalise the changelog and release-notes headings with the release date, regenerate screenshots if the UI changed, and compute checksums after any signing step.
+- Confirm `version.py` matches the release version (it deliberately remains `0.6.0` in this tree until final acceptance; bump only with maintainer approval), finalise the changelog and release-notes headings with the release date, regenerate screenshots if the UI changed, and compute checksums after any signing step.

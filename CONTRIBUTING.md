@@ -39,9 +39,9 @@ python -m coverage report -m
 python -m pip_audit -r requirements.txt
 ```
 
-Coverage is **report-only** until the first CI baseline is recorded in the
-changelog; after that, treat the baseline as a ratchet — new code should not
-lower total coverage, and a deliberate drop needs a note in the PR. Do not
+The coverage job enforces the `fail_under` gate in `.coveragerc` (currently
+78) as a ratchet: raise it as coverage improves, never lower it to make a run
+pass, and note any deliberate drop in the PR with the recorded baseline. Do not
 chase 100%: Windows-only and interactive paths are verified on a real PC, not
 by mocking them into coverage. `pip-audit` findings are fixed by reviewing and
 bumping the pin in `requirements.txt` (with the suite green), never by adding

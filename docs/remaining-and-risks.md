@@ -1,6 +1,6 @@
-# LocalAgent Desktop v0.6.0 (development complete, awaiting release) · remaining work and risks
+# LocalAgent Desktop v1.0 (in development, unpublished; version.py 0.6.0) · remaining work and risks
 
-**Unpublished; latest public release is v0.5.1. Windows acceptance is open.** Linux offscreen validation and synthetic performance checks are described in the [changelog](../CHANGELOG.md). See [architecture](architecture.md) for the component map and [security](../SECURITY.md) for the trust assumptions.
+**Unpublished; latest public release is v0.5.1. Windows acceptance is open.** The v0.6.0 milestone was superseded by v1.0 development and was never released. Linux offscreen validation and synthetic performance checks are described in the [changelog](../CHANGELOG.md). See [architecture](architecture.md) for the component map and [security](../SECURITY.md) for the trust assumptions.
 
 ## Local evidence
 

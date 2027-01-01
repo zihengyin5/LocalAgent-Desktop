@@ -54,7 +54,26 @@ v0.5.1. Landed so far, all unreleased:
   lifecycle, routing-suggestion wiring for send/edit/regenerate,
   summary invalidation on memory delete/expiry, and multi-library
   citation de-duplication.
-- The Windows build remains **unsigned**.
+- Remediation pass: worker/panel failures now surface as errors instead of
+  empty/OK results, attachment truncation and skipped search files are
+  reported, first-run setup cancellation is no longer recorded as a refusal,
+  the MCP Job Object limits fail closed on Windows, and the task engine
+  freezes deadlines while paused and ignores results after a terminal state.
+- CI coverage gained a `fail_under = 78` ratchet gate in `.coveragerc`; the
+  CI baseline for recent batches still has to be confirmed from a completed
+  run before the gate value is treated as verified.
+- Documentation consistency pass across the three READMEs, changelog,
+  roadmap, security policy, release-notes draft and `docs/`: one version
+  status (v1.0 in development, unpublished, `version.py` 0.6.0, latest
+  public release v0.5.1) and one storage description (DPAPI-encrypted at
+  rest on Windows, plaintext JSON elsewhere). Two referenced screenshots
+  (`docs-screenshot.png`, `screenshot-main.png`) are not in the repository
+  yet, so those README images are broken until the PNGs are uploaded;
+  `screenshot-light.png` is present. All three are offscreen captures with
+  synthetic data, labelled as such.
+- The Windows build remains **unsigned**; see
+  [docs/signing.md](docs/signing.md) for the evaluation and the SignPath
+  application pack. No signing application has been submitted.
 
 ## 0.6.0 · superseded by v1.0 development (unreleased)
 

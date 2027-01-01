@@ -1,6 +1,6 @@
 # Desktop control & embedding — implementation plan
 
-Implementation status (v0.6.0 development tree) · Embedding recall and the desktop preview described below are implemented in this tree behind opt-in toggles; see [architecture](architecture.md) for the as-built component map and the [release draft](../RELEASE-NOTES.md) for current scope. The targets below are the original design goals, kept as a record. Windows acceptance and retrieval benchmarks remain open.
+Implementation status (v1.0 development tree, unpublished; version.py 0.6.0) · Embedding recall and the desktop preview described below are implemented in this tree behind opt-in toggles; see [architecture](architecture.md) for the as-built component map and the [release draft](../RELEASE-NOTES.md) for current scope. The targets below are the original design goals, kept as a record. Windows acceptance and retrieval benchmarks remain open.
 Acceptance = real usability on the user's Windows PC, not CI green alone.
 
 ## 1. Embedding retrieval (upgrade TF-IDF memory/knowledge)

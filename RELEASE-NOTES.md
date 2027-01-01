@@ -1,6 +1,10 @@
-# LocalAgent Desktop v0.6.0
+# LocalAgent Desktop v0.6.0 (superseded draft — not released)
 
-**Unpublished release draft — development complete, awaiting release.**
+**Unpublished and superseded.** v0.6.0 was never released; development
+continued as v1.0 in this tree (also unpublished — see the
+[changelog](CHANGELOG.md) "Unreleased" section). This file is kept as the
+record of the v0.6.0 documentation/CI/performance work and is **not** the
+release notes for any published build.
 `version.py` reads `0.6.0`, so a build from this tree reports 0.6.0. The
 [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)
 is still v0.5.1 (see [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md)); v0.5.0 notes
@@ -12,7 +16,7 @@ release checksum. Review the [changelog](CHANGELOG.md) and
 > tooling and fixes recorded in the changelog for this tree. Feature entries
 > from parallel work must be added here and to the changelog before release
 > rather than reconstructed afterwards — until then this list is not a
-> complete description of what v0.6.0 ships.
+> complete description of what the superseded v0.6.0 draft contained.
 
 ## Changes recorded so far
 
@@ -29,10 +33,9 @@ release checksum. Review the [changelog](CHANGELOG.md) and
   [Windows code-signing evaluation](docs/signing.md); the build remains
   unsigned.
 - **CI and supply chain** — `pip-audit` against the pinned
-  `requirements.txt`, a report-only coverage job for the first baseline,
-  weekly Dependabot for pip and GitHub Actions, and issue/pull-request
-  templates. Workflow files are edited locally only in this tree; they take
-  effect upstream only when pushed with workflow permission.
+  `requirements.txt`, a coverage job (a `fail_under` ratchet gate in
+  `.coveragerc` was added later, during v1.0 development), weekly
+  Dependabot for pip and GitHub Actions, and issue/pull-request templates.
 - **Performance tooling** — `benchmark.py` gained `--repeats`, `--json`
   output and min/median/p95/max reporting with environment metadata. It
   remains synthetic and offscreen; it does not measure model inference.
@@ -66,7 +69,8 @@ memory leaves chat history and file vectors intact.
   checks rely on the responding service reporting accurate metadata; a
   local impostor can lie.
 - Chats, sent file excerpts, tool history, memories and MCP environment
-  values remain in plaintext. Conversation deletion cannot erase backups.
+  values are DPAPI-encrypted at rest on Windows (plaintext JSON on other
+  platforms). Conversation deletion cannot erase backups.
   MCP servers run with your user privileges and can access files and the
   network. Avoid storing secrets in chat or server configuration.
 - Browsers handle their own DNS and redirects. Windows controls protocol
@@ -96,7 +100,9 @@ removed separately.
   Notepad editor; accuracy on physical Windows is still being validated.
 - Embedding retrieval quality depends on the local nomic-embed-text model;
   without it, search falls back to TF-IDF.
-- Profile, memory and MCP configuration are stored in plaintext locally.
+- Profile, memory and MCP configuration are DPAPI-encrypted at rest on
+  Windows; on other platforms they are plaintext JSON with owner-only
+  permissions, and there is no portable encrypted backup yet.
 - Ollama's loopback API is unauthenticated; use a trusted machine/account.
 - No Japanese-UI screenshot yet: the Japanese README shows the English
   capture, labelled as such.

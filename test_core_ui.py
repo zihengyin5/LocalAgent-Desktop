@@ -109,6 +109,11 @@ class ThemeTests(unittest.TestCase):
     def test_motion_env_switch(self):
         with unittest.mock.patch.dict(os.environ, LOCALAGENT_MOTION="off"):
             self.assertFalse(design.motion_enabled())
+        # Explicit on wins over a cached OS reduced-motion signal
+        # (Windows CI runners disable client-area animation).
+        with unittest.mock.patch.object(design, "_motion", False), \
+                unittest.mock.patch.dict(os.environ, LOCALAGENT_MOTION="on"):
+            self.assertTrue(design.motion_enabled())
 
 
 class RenderingTests(unittest.TestCase):

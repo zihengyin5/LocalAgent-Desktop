@@ -222,8 +222,13 @@ def motion_enabled():
         return False
     if os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() in ("off", "painted"):
         return False
-    if os.getenv("LOCALAGENT_MOTION", "auto").strip().lower() in ("off", "0", "false"):
+    motion_env = os.getenv("LOCALAGENT_MOTION", "auto").strip().lower()
+    if motion_env in ("off", "0", "false"):
         return False
+    if motion_env in ("on", "1", "true"):
+        # Explicit opt-in wins over the cached OS signal (Windows CI
+        # runners disable client-area animation).
+        return True
     if _motion is not None:
         return _motion
     if sys.platform == "win32":

@@ -523,8 +523,10 @@ class ChinesePathTests(unittest.TestCase):
             target = folder / "本体.exe"
             target.write_bytes(b"old")
             calls = []
+            import hashlib
             script = updater.install_and_restart(
                 downloaded, target=target, pid=4242,
+                sha256=hashlib.sha256(b"new").hexdigest(),
                 spawn=lambda *a, **k: calls.append((a, k)))
             script.read_bytes().decode("ascii")
             env = calls[0][1]["env"]

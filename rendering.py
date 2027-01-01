@@ -152,7 +152,7 @@ def _section(role, title, text):
     return f'<h4 style="color:{color}">{escape(title)}</h4>{body}'
 
 
-def transcript(messages, roles):
+def transcript(messages, roles, offset=0):
     sections = []
     for index, message in enumerate(messages):
         role = message["role"]
@@ -163,7 +163,7 @@ def transcript(messages, roles):
         # position back to a message index (edit / regenerate).
         # Model content cannot forge these: markdown html is off and
         # links carry hrefs, not anchor names.
-        sections.append(f'<a name="la-msg-{index}"></a>'
+        sections.append(f'<a name="la-msg-{offset + index}"></a>'
                         + _section(role, title, message["content"]))
     return "".join(sections)
 
@@ -217,7 +217,7 @@ class Conversation(SmoothScrolling, QTextBrowser):
             cursor.removeSelectedText()
             if len(current) > count:
                 cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
-                cursor.insertHtml(transcript(messages[count:], roles))
+                cursor.insertHtml(transcript(messages[count:], roles, count))
             cursor.endEditBlock()
         self._end = self.document().characterCount() - 1
         self._rendered = current

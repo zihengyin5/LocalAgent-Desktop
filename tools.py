@@ -369,6 +369,8 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
             result = "Tool result withheld: possible credential"
         result = result[:12000].encode("utf-8", "replace").decode()
         status = result_status(result)
+        if engine is not None:
+            engine.note_result(name, status)
         if began:
             emit(name, "ok" if status == "ok" else "fail")
         results.append(dict(role="tool", tool_name=name, content=result,

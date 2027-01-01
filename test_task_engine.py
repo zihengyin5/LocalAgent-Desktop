@@ -99,3 +99,22 @@ class DispatchEngineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerminalHonestyTests(unittest.TestCase):
+    def test_denied_tool_never_completed(self):
+        e = task_engine.TaskEngine(); e.transition("RUNNING")
+        tools.dispatch([("calculate", {"expression": "1+1"})],
+                       tools.specs(web_enabled=True), 0,
+                       lambda *a: False, threading.Event(), engine=e)
+        self.assertEqual(e.finish(), "FAILED")
+
+    def test_mixed_outcomes_partial(self):
+        e = task_engine.TaskEngine(); e.transition("RUNNING")
+        e.note_result("calculate", "ok"); e.note_result("web_search", "failed")
+        self.assertEqual(e.finish(), "PARTIAL")
+
+    def test_expired_never_completed(self):
+        now=[0.0]; e=task_engine.TaskEngine(deadline_seconds=10, clock=lambda: now[0])
+        e.transition("RUNNING"); now[0]=11.0
+        self.assertEqual(e.finish(), "FAILED")

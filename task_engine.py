@@ -60,6 +60,8 @@ class TaskEngine:
         self.state = "QUEUED"
         self.events = []
         self.calls_made = 0
+        self.failures = 0
+        self.successes = 0
         self._seen = {}
         self._lock = threading.Lock()
         self.pause_event = threading.Event()
@@ -84,7 +86,7 @@ class TaskEngine:
             return state
 
     def pause(self):
-        if self.state in TERMINAL:
+        if self.state not in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
             return False
         self.pause_event.clear()
         if self.state in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
@@ -153,7 +155,21 @@ class TaskEngine:
         with self._lock:
             self._log(kind, detail)
 
+    def note_result(self, name, status):
+        """Record a tool outcome; failures bar a COMPLETED finish."""
+        with self._lock:
+            if status == "ok":
+                self.successes += 1
+            else:
+                self.failures += 1
+            self._log("result_" + str(status)[:20], name)
+
     def finish(self, ok=True, partial=False):
+        if ok and self.failures:
+            # A denied/failed/timed-out tool is never COMPLETED, even
+            # if the model later produced a final answer.
+            partial = bool(self.successes)
+            ok = bool(self.successes)
         target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
         if self.state in TERMINAL:
             return self.state
@@ -163,6 +179,8 @@ class TaskEngine:
             self.resume()
         if self.state == "WAITING_APPROVAL":
             self.transition("RUNNING")
+        if self.expired() and target == "COMPLETED":
+            target = "PARTIAL" if self.successes else "FAILED"
         if self.state == "CANCELLING":
             target = "PARTIAL" if partial else "CANCELLED"
         return self.transition(target)

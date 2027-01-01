@@ -205,7 +205,10 @@ class InterfaceTests(unittest.TestCase):
         def events():
             yield from [{"message": {"content": "abc"}}] * 500
             raise core.StreamCancelled
-        with patch.object(core, "stream", return_value=events()):
+        import model_client
+        client = Mock()
+        client.stream_chat.return_value = events()
+        with patch.object(model_client, "select_client", return_value=client):
             worker.run()
         wake.assert_called_once()
         self.assertEqual(worker.take_chunks(), "abc" * 500)

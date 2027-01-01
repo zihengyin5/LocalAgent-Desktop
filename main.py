@@ -493,7 +493,7 @@ class Window(QMainWindow):
         self.sidebar.setMaximumWidth(SIDEBAR[2])
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"])
-        side.setSpacing(3)
+        side.setSpacing(2)
         self.splitter.addWidget(self.sidebar)
         self._sidebar_hidden = False
         brand = QLabel("LocalAgent")
@@ -1373,7 +1373,7 @@ class Window(QMainWindow):
         else:
             text = self.extra[22] + "\n" + self.words["guide_first_chat"]
         self.chat.empty_title = self.t[0] if state == "ready" else "Ollama"
-        self.chat.setPlaceholderText(text)
+        self.chat.setPlaceholderText(text + "\n" + SEND_HINT[self.lang.currentText()])
         self.chat.setAccessibleDescription(text if not self.messages else "")
 
     def cancelDownload(self):
@@ -2443,6 +2443,7 @@ class Window(QMainWindow):
         engine = self.task_engine
         if engine is None or self.task_recorded:
             return
+        partial = partial and engine.successes > 0
         self.task_recorded = True
         try:
             if cancelled and engine.state not in task_engine.TERMINAL:
@@ -3085,7 +3086,7 @@ class Window(QMainWindow):
             # The last write failed and nothing is queued: retry once
             # before closing, and stay open if it still cannot land
             # instead of silently discarding unsaved history.
-            if not self.save():
+            if not self.save(sync=True):
                 self.closing = False
                 e.ignore()
                 return

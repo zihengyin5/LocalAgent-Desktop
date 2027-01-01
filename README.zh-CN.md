@@ -4,13 +4,13 @@
 
 [![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
 
-基于 PySide6 的深色桌面客户端，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
+基于 PySide6 的桌面客户端，提供深色与浅色玻璃主题，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
 **v0.6.0 已在本源码树中开发完成，待发布，尚未公开。** `version.py` 已升至 `0.6.0`，从本源码构建的程序会显示 0.6.0。公开的最新版本仍为 v0.5.1，其功能和安全检查可能不同。请参阅[更新日志](CHANGELOG.md)、[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
 
 ## 亮点
 
-- **玻璃主题** — Windows 上优先尝试原生 Acrylic，再尝试兼容效果。原生效果不可用时，应用会自行绘制背景。环境变量 `LOCALAGENT_GLASS` 默认为 `auto`，设为 `painted` 可强制绘制背景，设为 `off` 可使用纯色背景。
+- **玻璃主题** — Windows 上优先尝试原生 Acrylic，再尝试兼容效果。原生效果不可用时，应用会自行绘制背景。环境变量 `LOCALAGENT_GLASS` 默认为 `auto`，设为 `painted` 可强制绘制背景，设为 `off` 可使用纯色背景。在**设置 → 主题**中可选跟随系统、深色或浅色，立即生效；`LOCALAGENT_THEME=dark|light|auto` 可在启动时覆盖已保存的选择。
 - **按硬件推荐模型** — 显示 CPU 和内存占用，可读取时显示 NVIDIA 指标。推荐大小仅供参考。
 - **工具逐次授权** — 工具默认关闭，每次调用都要你批准。请只配置可信的 MCP 程序。
 - **本地模型检查** — 应用拒绝已知云模型。下载、获批的联网工具和外部程序可能对外通信。
@@ -28,7 +28,9 @@
 
 ![离屏截图，中文空状态界面，硬件数据为模拟数据——不是真机实拍](screenshot-main.png)
 
-*截图来源：由 `shot.py` 离屏生成（中文界面、模拟硬件数据）；英文对话版 `docs-screenshot.png` 由 `shot2.py` 生成，见[英文 README](README.md)。两张图均不含个人数据。*
+![同一组模拟对话的浅色主题界面，同样为离屏生成](screenshot-light.png)
+
+*截图来源：由 `shot.py` 离屏生成（中文深色空状态、模拟硬件数据）；英文深色对话版 `docs-screenshot.png` 由 `shot2.py` 生成，浅色版 `screenshot-light.png` 由 `shot3.py` 以相同模拟数据生成，见[英文 README](README.md)。三张图均不含个人数据。*
 
 [架构](docs/architecture.md) · [签名方案评估](docs/signing.md) · [更新日志](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 

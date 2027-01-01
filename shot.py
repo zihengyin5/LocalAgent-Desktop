@@ -6,15 +6,16 @@ import tempfile
 from unittest.mock import patch
 
 
-def capture(filename, messages=None):
+def capture(filename, messages=None, theme="dark"):
     root = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="localagent-shot-") as home, patch.dict(
         os.environ, HOME=home, USERPROFILE=home, LOCALAGENT_NO_BOOTSTRAP="1",
-        QT_QPA_PLATFORM="offscreen"
+        QT_QPA_PLATFORM="offscreen", LOCALAGENT_THEME=theme
     ), patch.object(sys, "path", [str(root), str(root / ".deps"), *sys.path]):
         # The profile paths are computed at import time.
         from PySide6.QtWidgets import QApplication
         from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QImage
         import main
 
         stats = dict(cpu="Demo CPU", ram=16.0, available=9.2, ram_percent=42.0,
@@ -39,7 +40,12 @@ def capture(filename, messages=None):
             window.prompt.setFocus()
 
             def grab():
-                saved = window.grab().save(str(root / filename))
+                # The window is fully opaque; dropping the alpha channel
+                # and using max PNG compression keeps the docs images
+                # small without changing a single visible pixel.
+                image = window.grab().toImage().convertToFormat(
+                    QImage.Format_RGB32)
+                saved = image.save(str(root / filename), "PNG", 9)
                 app.exit(0 if saved else 1)
 
             QTimer.singleShot(350, grab)

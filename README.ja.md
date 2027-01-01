@@ -4,13 +4,13 @@
 
 [![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
 
-[Ollama](https://ollama.com/download) 用のダークテーマのデスクトップアプリです。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
+[Ollama](https://ollama.com/download) 用のデスクトップアプリで、ダークとライトのガラステーマに対応します。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
 
 **v0.6.0 はこのソースツリーで開発が完了し、リリース待ちの状態で、まだ公開されていません。** `version.py` は `0.6.0` に更新済みのため、このツリーからのビルドは 0.6.0 と表示されます。公開中の最新版は v0.5.1 のままで、機能や安全対策が異なる場合があります。[変更履歴](CHANGELOG.md)、[リリースノート](RELEASE-NOTES.md)、[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
 
 ## 特長
 
-- **ガラステーマ** — Windows では標準の Acrylic、次に互換効果を試します。利用できない場合はアプリが背景を描画します。環境変数 `LOCALAGENT_GLASS` は既定で `auto` です。`painted` でアプリ描画、`off` で単色背景になります。
+- **ガラステーマ** — Windows では標準の Acrylic、次に互換効果を試します。利用できない場合はアプリが背景を描画します。環境変数 `LOCALAGENT_GLASS` は既定で `auto` です。`painted` でアプリ描画、`off` で単色背景になります。**設定 → テーマ**で「システムに従う」「ダーク」「ライト」を選べ、すぐに適用されます。`LOCALAGENT_THEME=dark|light|auto` で起動時に保存済みの選択を上書きできます。
 - **ハードウェアに合わせたモデル提案** — CPU と RAM、取得できる場合は NVIDIA の情報も表示します。推奨サイズは目安です。
 - **承認制ツール** — ツールは初期状態で無効、有効化しても呼び出しごとに承認が必要です。信頼できる MCP プログラムだけを登録してください。
 - **ローカルモデルの確認** — 既知のクラウドモデルを拒否します。ダウンロード、承認した Web ツール、外部プログラムはネットワークを利用できます。
@@ -28,7 +28,9 @@ Ctrl+B でサイドバーを切り替え、Ctrl+L で入力欄に移動します
 
 ![合成した会話とハードウェア情報を使ったオフスクリーン撮影——実機の写真ではありません](docs-screenshot.png)
 
-*画像の出所：`shot2.py` によるオフスクリーン生成（英語UI、合成した会話と数値）。中国語の空状態は `shot.py` 生成の `screenshot-main.png`（[中国語README](README.zh-CN.md)）。どちらも個人データを含みません。*
+![同じ合成データのライトテーマ。こちらもオフスクリーン生成です](screenshot-light.png)
+
+*画像の出所：`shot2.py` によるオフスクリーン生成（英語UI・ダーク、合成した会話と数値）と、同じデータのライト版 `shot3.py` 生成の `screenshot-light.png`。中国語の空状態は `shot.py` 生成の `screenshot-main.png`（[中国語README](README.zh-CN.md)）。いずれも個人データを含みません。*
 
 [構成](docs/architecture.md) · [署名方式の評価](docs/signing.md) · [変更履歴](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 

@@ -4,13 +4,13 @@
 
 [![CI](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml/badge.svg)](https://github.com/zihengyin5/LocalAgent-Desktop/actions/workflows/desktop.yml) [![Latest release](https://img.shields.io/github/v/release/zihengyin5/LocalAgent-Desktop)](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) [![License: MIT](https://img.shields.io/github/license/zihengyin5/LocalAgent-Desktop)](LICENSE)
 
-A dark, multilingual PySide6 desktop client for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
+A multilingual PySide6 desktop client with dark and light glass themes for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
 
 **v0.6.0 development is complete in this source tree and is awaiting release; it is not published yet.** `version.py` now reads `0.6.0`, so a build from this tree reports 0.6.0. The [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) is still v0.5.1 and may have different features and security checks. See the [changelog](CHANGELOG.md), [release notes](RELEASE-NOTES.md) and [remaining work](docs/remaining-and-risks.md).
 
 ## Highlights
 
-- **Glass theme** — On Windows the app tries native Acrylic, then a compatibility effect. LocalAgent paints the backdrop when native effects are unavailable. Set `LOCALAGENT_GLASS=painted` to force the painted backdrop or `LOCALAGENT_GLASS=off` for a solid background. The default is `auto`.
+- **Glass theme** — On Windows the app tries native Acrylic, then a compatibility effect. LocalAgent paints the backdrop when native effects are unavailable. Set `LOCALAGENT_GLASS=painted` to force the painted backdrop or `LOCALAGENT_GLASS=off` for a solid background. The default is `auto`. Pick Follow system, Dark or Light under **Settings → Theme**; it applies immediately. `LOCALAGENT_THEME=dark|light|auto` overrides the saved choice at launch.
 - **Hardware-aware model picks** — CPU and RAM readings, optional NVIDIA metrics and a rough model size estimate. Performance and fit depend on the workload.
 - **Approval-first tools** — tools are off by default. Each call needs your approval.
 - **Local model checks** — the client rejects known cloud models. Downloads, approved web tools and external programs can use the network.
@@ -28,7 +28,9 @@ Use Ctrl+B for the sidebar and Ctrl+L to focus the draft. Copy reply copies the 
 
 ![Offscreen capture with synthetic messages and telemetry — not a photograph of a real PC session](docs-screenshot.png)
 
-*Screenshot provenance: generated offscreen by `shot2.py` (English, synthetic conversation and hardware numbers). `screenshot-main.png` is the matching Chinese empty-state capture from `shot.py`, shown in the [Chinese README](README.zh-CN.md). Neither image contains personal data.*
+![The same synthetic conversation in the light theme, also generated offscreen](screenshot-light.png)
+
+*Screenshot provenance: generated offscreen by `shot2.py` (English dark theme, synthetic conversation and hardware numbers) and `shot3.py` (same data, light theme). `screenshot-main.png` is the matching Chinese empty-state capture from `shot.py`, shown in the [Chinese README](README.zh-CN.md). None of the images contains personal data.*
 
 [Architecture](docs/architecture.md) · [Signing evaluation](docs/signing.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 

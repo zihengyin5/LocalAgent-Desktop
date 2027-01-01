@@ -14,10 +14,13 @@ must be added before release rather than reconstructed afterwards.
   SmartScreen guidance, or from source on Windows/Linux), a troubleshooting
   table, and an objective comparison with LM Studio, Open WebUI and the
   Ollama CLI checked against their own documentation on 2027-01-01.
-- Screenshot references verified: `docs-screenshot.png` (English, from
-  `shot2.py`) and `screenshot-main.png` (Chinese empty state, from `shot.py`)
-  are offscreen captures with synthetic data, now labelled as such; the
-  Chinese README previously pointed at the English image.
+- Screenshot references verified: `docs-screenshot.png` (English dark theme,
+  from `shot2.py`), `screenshot-light.png` (same synthetic conversation in
+  the light theme, from `shot3.py`) and `screenshot-main.png` (Chinese empty
+  state, from `shot.py`) are offscreen captures with synthetic data, now
+  labelled as such; the Chinese README previously pointed at the English
+  image. The READMEs also document the Settings theme picker and
+  `LOCALAGENT_THEME` instead of calling the app dark-only.
 - Added [docs/signing.md](docs/signing.md): an evaluation of Windows code
   signing routes. The build remains unsigned; nothing there claims otherwise.
 - Architecture doc gained a component diagram, storage-file inventory and
@@ -36,6 +39,12 @@ must be added before release rather than reconstructed afterwards.
   coverage job (report-only for the first baseline; see CONTRIBUTING for the
   ratchet policy). Dependabot watches pip and GitHub Actions weekly.
 - Issue and pull-request templates added under `.github/`.
+- Generic release mechanism in the workflow: only a maintainer-pushed
+  `vMAJOR.MINOR.PATCH` tag can create a (draft) release, after the full
+  test/audit/coverage gate plus tag↔`version.py`, `RELEASE-<tag>.md`,
+  PE32+ x86-64 and SHA-256 verification; branch pushes, PRs and manual
+  dispatch never publish. This replaces the one-off v0.5.1
+  commit-message-triggered job still present upstream.
 - Note: workflow files are edited locally only in this tree. The GitHub App
   used for pushing lacks workflow permission, so `.github/workflows/` changes
   need a push route with that permission before they take effect upstream.

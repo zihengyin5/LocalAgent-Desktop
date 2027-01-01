@@ -20,9 +20,11 @@ release checksum. Review the [changelog](CHANGELOG.md) and
   same version status and carry the same install tutorial (portable EXE with
   checksum and SmartScreen guidance, or from source), troubleshooting table
   and objective comparison with LM Studio, Open WebUI and the Ollama CLI.
-  Screenshot provenance is labelled: `docs-screenshot.png` (English, from
-  `shot2.py`) and `screenshot-main.png` (Chinese empty state, from
-  `shot.py`) are offscreen captures with synthetic data, not real-PC photos.
+  Screenshot provenance is labelled: `docs-screenshot.png` (English dark
+  theme, from `shot2.py`), `screenshot-light.png` (same synthetic
+  conversation in the light theme, from `shot3.py`) and
+  `screenshot-main.png` (Chinese empty state, from `shot.py`) are offscreen
+  captures with synthetic data, not real-PC photos.
   Added an architecture diagram and a
   [Windows code-signing evaluation](docs/signing.md); the build remains
   unsigned.

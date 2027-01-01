@@ -132,6 +132,23 @@ class TaskEngine:
             self._log("call", name)
             return True, "", fp
 
+    def admit_retry(self, name):
+        """Gate an automatic retry: same deadline and call budget as a
+        fresh call (the fingerprint is already seen, so admit() would
+        reject it as a duplicate). Returns (allowed, reason)."""
+        with self._lock:
+            if self.state in TERMINAL:
+                return False, "task finished"
+            if self.expired():
+                self._log("deadline", name)
+                return False, "task deadline exceeded"
+            if self.calls_made >= self.max_calls:
+                self._log("budget", name)
+                return False, "tool call budget exceeded"
+            self.calls_made += 1
+            self._log("retry", name)
+            return True, ""
+
     def note(self, kind, detail=""):
         with self._lock:
             self._log(kind, detail)

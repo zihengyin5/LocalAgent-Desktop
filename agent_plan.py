@@ -127,6 +127,13 @@ class PlanTracker:
                 return index
         return None
 
+    def abandon(self):
+        """Return active steps to pending (cancelled/interrupted run):
+        a step that never finished must not stay 'in progress'."""
+        for step in self.steps:
+            if step["state"] == "active":
+                step["state"] = "pending"
+
     def progress(self):
         """(done, total, current_title_or_empty) for status display."""
         index = self.active

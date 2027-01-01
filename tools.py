@@ -268,13 +268,42 @@ def approval_required(name, offered=(), manager=None):
     return bool(meta and meta.approval)
 
 
+def result_status(result):
+    """Structured outcome of a dispatch result text.
+
+    Plan progress and UI must use this, not ad-hoc prefix checks at
+    call sites: a calculator error, an MCP isError reply and a
+    desktop dry-run are failures/simulations, not completed work."""
+    if result.startswith("Permission denied"):
+        return "denied"
+    if result.startswith("Tool result withheld"):
+        return "withheld"
+    if result.startswith(("Tool failed", "Invalid expression",
+                          "Tool error:", "Dry run only")):
+        return "failed"
+    return "ok"
+
+
 def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=None,
-             engine=None):
-    """Serial UI decisions. Never trust a name, flag or approval from the model."""
+             engine=None, on_event=None):
+    """Serial UI decisions. Never trust a name, flag or approval from the model.
+
+    Each result carries a transient "_status" (ok/denied/failed/
+    withheld) for plan progress; callers strip it before persisting.
+    on_event(name, "begin"/"ok"/"fail") fires at real execution
+    boundaries, after approval, never for a batch up front."""
     if not 0 <= rounds < 4 or not 1 <= len(calls) <= 4:
         raise ToolError("Tool round limit reached")
     allowed = set(registry(offered, manager))
     results = []
+
+    def emit(name, phase):
+        if on_event is not None:
+            try:
+                on_event(name, phase)
+            except Exception:
+                pass
+
     for name, args in calls:
         if cancel.is_set():
             break
@@ -282,6 +311,7 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
             break
         result = "Permission denied by user"
         meta = meta_for(name, offered, manager)
+        began = False
         try:
             if name not in allowed or meta is None:
                 # Not offered this turn, or unknown to the registry:
@@ -294,7 +324,12 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                 result = "Permission denied: " + gate[1]
             elif name.startswith("desktop_"):
                 if computer is not None:
-                    result = computer.run(name[8:], args, approve, cancel)
+                    if engine is not None and engine.expired():
+                        result = "Permission denied: task deadline exceeded"
+                    else:
+                        began = True
+                        emit(name, "begin")
+                        result = computer.run(name[8:], args, approve, cancel)
             else:
                 # Keep the approved payload independent of mutable chat history.
                 args = copy.deepcopy(args)
@@ -305,17 +340,26 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     engine.note("approval", name)
                 if (not meta.approval or approve(text, None)) \
                         and not cancel.is_set():
-                    try:
-                        result = _execute(name, args, manager, cancel)
-                    except Exception:
-                        # One automatic retry, registry-retryable
-                        # (side-effect-free) tools only. Desktop/MCP/
-                        # web_fetch are never replayed.
-                        if not meta.retryable or cancel.is_set():
-                            raise
-                        if engine is not None:
-                            engine.note("retry", name)
-                        result = _execute(name, args, manager, cancel)
+                    # Approval may have waited past the task deadline:
+                    # re-check before anything actually executes.
+                    if engine is not None and engine.expired():
+                        result = "Permission denied: task deadline exceeded"
+                    else:
+                        began = True
+                        emit(name, "begin")
+                        try:
+                            result = _execute(name, args, manager, cancel)
+                        except Exception:
+                            # One automatic retry, registry-retryable
+                            # (side-effect-free) tools only, gated by
+                            # the same deadline/budget. Desktop/MCP/
+                            # web_fetch are never replayed.
+                            if not meta.retryable or cancel.is_set():
+                                raise
+                            if engine is not None and not \
+                                    engine.admit_retry(name)[0]:
+                                raise
+                            result = _execute(name, args, manager, cancel)
         except (desktop.Denied, ToolError) as exc:
             result = "Permission denied: " + str(exc)
         except Exception:
@@ -324,7 +368,11 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         if name.startswith(("mcp__", "web_", "desktop_")) and sensitive(result):
             result = "Tool result withheld: possible credential"
         result = result[:12000].encode("utf-8", "replace").decode()
-        results.append(dict(role="tool", tool_name=name, content=result))
+        status = result_status(result)
+        if began:
+            emit(name, "ok" if status == "ok" else "fail")
+        results.append(dict(role="tool", tool_name=name, content=result,
+                            _status=status))
     return results
 
 

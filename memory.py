@@ -336,13 +336,38 @@ class MemoryStore:
     def _tombstoned(self, text):
         return bool(self._all_tombstone_hashes(text) & self._tombstones())
 
-    def _save(self, entries):
+    @staticmethod
+    def _summary_contains(summary, text):
+        needle = normalize(text)
+        return len(needle) >= 8 and needle in normalize(summary["text"])
+
+    def _drop_summaries_containing(self, entries, texts):
+        """Remove summaries quoting any of texts (deleted/expired
+        facts must not live on inside a rolling summary excerpt)."""
+        kept, dropped = [], []
+        for entry in entries:
+            if entry["kind"] == "summary" and any(
+                    self._summary_contains(entry, text) for text in texts):
+                dropped.append(entry)
+            else:
+                kept.append(entry)
+        return kept, dropped
+
+    def _save(self, entries, protect_id=None):
         if self.file.error:
             raise ValueError(self.file.error)
         while len(entries) > LIMIT:
             # Pinned entries are evicted last; the cap itself is hard.
-            oldest = min(entries, key=lambda e: (
+            # A protected entry (explicit remember) is never the
+            # victim: if everything else is pinned, fail loudly
+            # instead of reporting a save that silently dropped it.
+            candidates = [e for e in entries if e["id"] != protect_id]
+            oldest = min(candidates, key=lambda e: (
                 pinned(e), e["kind"] != "summary", e["created"]))
+            if protect_id is not None and pinned(oldest):
+                raise ValueError(
+                    "Memory is full and all entries are pinned; "
+                    "unpin or delete one first")
             entries.remove(oldest)
         if not valid_entries(entries):
             raise ValueError("Invalid memory")
@@ -384,7 +409,12 @@ class MemoryStore:
             entries = self.entries.copy()
             self._put(entries, text, kind, source, tags)
             if entries != self.entries:
-                self._save(entries)
+                normalized = normalize(text.strip())
+                protect = next(
+                    (e["id"] for e in entries
+                     if e["kind"] != "summary"
+                     and normalize(e["text"]) == normalized), None)
+                self._save(entries, protect_id=protect)
 
     def complete(self, messages, source):
         """Commit the turn's declarations and optional rolling excerpt together."""
@@ -410,13 +440,26 @@ class MemoryStore:
             # excerpts that were never tombstoned.  Fixed slots also
             # avoid rescanning every past turn for secrets.
             excerpts = []
+            # An expired (not yet purged) fact must not be re-quoted
+            # into a fresh summary excerpt either.
+            expired_texts = [normalize(e["text"]) for e in entries
+                             if e["kind"] != "summary" and expired(e)
+                             and len(normalize(e["text"])) >= 8]
+
+            def quotable(content):
+                normalized = normalize(content)
+                return not any(text in normalized
+                               for text in expired_texts)
+
             slots = [m for m in messages[:last] if m["role"] == "user"][:3]
             for message in slots:
                 if (not message.get("no_memory")
                         and not message.get("attachment") and not sensitive(message["content"])
-                        and not self._tombstoned(message["content"])):
+                        and not self._tombstoned(message["content"])
+                        and quotable(message["content"])):
                     excerpts.append(message["content"])
-            if not self._tombstoned(latest["content"]):
+            if not self._tombstoned(latest["content"]) \
+                    and quotable(latest["content"]):
                 excerpts.append(latest["content"])
             if excerpts:
                 title = excerpts[0][:80].partition("\n")[0]
@@ -467,6 +510,8 @@ class MemoryStore:
         if days:
             expires = (datetime.now(timezone.utc)
                        + timedelta(days=days)).isoformat()
+        target = next((e for e in self.entries if e["id"] == entry_id),
+                      None)
         entries = []
         for e in self.entries:
             if e["id"] == entry_id:
@@ -475,24 +520,40 @@ class MemoryStore:
                     e["expires"] = expires
                 else:
                     e.pop("expires", None)
+            elif expires and target is not None \
+                    and e["kind"] == "summary" \
+                    and self._summary_contains(e, target["text"]):
+                # A summary quoting the fact expires with it, so the
+                # fact cannot be recalled through the excerpt after
+                # its own expiry passes.
+                current = parse_time(e.get("expires"))
+                if current is None or current > parse_time(expires):
+                    e = dict(e, expires=expires)
             entries.append(e)
         if entries != self.entries:
             self._save(entries)
 
     def purge_expired(self):
         """Remove expired entries (tombstoned, so they cannot return
-        via re-extraction or a rolling summary). Returns the count."""
+        via re-extraction or a rolling summary). Summaries quoting a
+        purged fact are removed too. Returns the expired count."""
         now = datetime.now(timezone.utc)
         gone = [e for e in self.entries if expired(e, now)]
         if gone:
-            self._record_tombstones(gone)
-            self._save([e for e in self.entries if not expired(e, now)])
+            kept = [e for e in self.entries if not expired(e, now)]
+            kept, dropped = self._drop_summaries_containing(
+                kept, [e["text"] for e in gone if e["kind"] != "summary"])
+            self._record_tombstones(gone + dropped)
+            self._save(kept)
         return len(gone)
 
     def delete(self, entry_id):
-        self._record_tombstones(
-            [e for e in self.entries if e["id"] == entry_id])
-        self._save([e for e in self.entries if e["id"] != entry_id])
+        gone = [e for e in self.entries if e["id"] == entry_id]
+        kept = [e for e in self.entries if e["id"] != entry_id]
+        kept, dropped = self._drop_summaries_containing(
+            kept, [e["text"] for e in gone if e["kind"] != "summary"])
+        self._record_tombstones(gone + dropped)
+        self._save(kept)
 
     def delete_source(self, source):
         if self.file.error:

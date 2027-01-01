@@ -318,7 +318,16 @@ def _install_path(path):
     return text
 
 
-def install_and_restart(downloaded, target=None, pid=None, spawn=None):
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(262144), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def install_and_restart(downloaded, target=None, pid=None, spawn=None,
+                        sha256=""):
     """Replace the running exe after this process exits, then relaunch.
 
     Windows + frozen build only; the caller confirms with the user first
@@ -345,6 +354,14 @@ def install_and_restart(downloaded, target=None, pid=None, spawn=None):
         raise UpdateError("Invalid process id")
     if not downloaded.is_file() or downloaded.suffix.lower() != ".exe":
         raise UpdateError("Downloaded update is missing")
+    # The download was verified when it landed, but time passes
+    # before install (user confirmation, restart). Re-verify the
+    # actual bytes now, and again inside the install script right
+    # before copying/launching, so a swapped file is never executed.
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        raise UpdateError("Update digest is missing; refusing to install")
+    if _file_sha256(downloaded) != sha256:
+        raise UpdateError("Update file changed after download; discarded")
     if target.suffix.lower() != ".exe" or not target.parent.is_dir():
         raise UpdateError("Invalid install target")
     try:
@@ -368,6 +385,13 @@ def install_and_restart(downloaded, target=None, pid=None, spawn=None):
         "ping -n 2 127.0.0.1 >nul\r\n"
         "goto wait\r\n"
         ":install\r\n"
+        # Re-verify the downloaded bytes at install time: the file
+        # was checked at download, but a local process could have
+        # swapped it since. Never copy or launch an unverified file.
+        '"%SystemRoot%\\System32\\certutil.exe" -hashfile '
+        '"%LOCALAGENT_UPDATE_SRC%" SHA256 | '
+        'findstr /I /C:"%LOCALAGENT_UPDATE_SHA%" >nul\r\n'
+        "if errorlevel 1 goto abort\r\n"
         'if not exist "%LOCALAGENT_UPDATE_DST%" goto copy_new\r\n'
         'copy /Y "%LOCALAGENT_UPDATE_DST%" "%LOCALAGENT_UPDATE_BAK%" >nul 2>&1\r\n'
         # No backup, no overwrite: run the new build from its download
@@ -379,7 +403,17 @@ def install_and_restart(downloaded, target=None, pid=None, spawn=None):
         'for %%F in ("%LOCALAGENT_UPDATE_SRC%") do set "SRC_SIZE=%%~zF"\r\n'
         'for %%F in ("%LOCALAGENT_UPDATE_DST%") do set "DST_SIZE=%%~zF"\r\n'
         'if not "%SRC_SIZE%"=="%DST_SIZE%" goto rollback\r\n'
+        '"%SystemRoot%\\System32\\certutil.exe" -hashfile '
+        '"%LOCALAGENT_UPDATE_DST%" SHA256 | '
+        'findstr /I /C:"%LOCALAGENT_UPDATE_SHA%" >nul\r\n'
+        "if errorlevel 1 goto rollback\r\n"
         'start "" "%LOCALAGENT_UPDATE_DST%"\r\n'
+        "goto done\r\n"
+        ":abort\r\n"
+        # Digest mismatch: keep running the old build, launch nothing
+        # from the download folder.
+        'if exist "%LOCALAGENT_UPDATE_DST%" start "" '
+        '"%LOCALAGENT_UPDATE_DST%"\r\n'
         "goto done\r\n"
         ":rollback\r\n"
         'if not exist "%LOCALAGENT_UPDATE_BAK%" goto launch_src\r\n'
@@ -397,6 +431,7 @@ def install_and_restart(downloaded, target=None, pid=None, spawn=None):
     env["LOCALAGENT_UPDATE_SRC"] = src
     env["LOCALAGENT_UPDATE_DST"] = dst
     env["LOCALAGENT_UPDATE_BAK"] = backup
+    env["LOCALAGENT_UPDATE_SHA"] = sha256
     # Absolute cmd.exe: never resolve it through a hijackable PATH/cwd.
     cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                        "System32", "cmd.exe")

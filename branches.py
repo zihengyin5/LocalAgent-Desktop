@@ -170,9 +170,26 @@ def _container(points, chat, index, offset=0, end=None, path=()):
 
 
 def _fork(chat, state, index, new_tail):
-    """Create/extend the branch point at index; activate new_tail."""
+    """Create/extend the branch point at index; activate new_tail.
+
+    The candidate tree is validated before committing: creating a
+    point deeper than MAX_DEPTH (or past any structural cap) is
+    refused and rolled back here, instead of being saved happily and
+    then silently dropped by load-time validation on next start."""
     if not 0 <= index < len(chat):
         raise BranchError("No such message")
+    chat_before = copy.deepcopy(chat)
+    state_before = copy.deepcopy(state)
+    try:
+        return _fork_inner(chat, state, index, new_tail)
+    except BranchError:
+        chat[:] = chat_before
+        state.clear()
+        state.update(state_before)
+        raise
+
+
+def _fork_inner(chat, state, index, new_tail):
     sync(chat, state)
     points, offset, _end, _path = _container(_points(state), chat, index)
     relative = index - offset
@@ -184,6 +201,8 @@ def _fork(chat, state, index, new_tail):
                 {"messages": copy.deepcopy(new_tail), "branches": []})
             point["active"] = len(point["variants"]) - 1
             chat[index:] = copy.deepcopy(new_tail)
+            if not valid_branches(state.get("branches", [])):
+                raise BranchError("Branch limit reached")
             return point
     if len(points) >= MAX_POINTS:
         raise BranchError("Too many branch points")
@@ -206,6 +225,8 @@ def _fork(chat, state, index, new_tail):
     kept.sort(key=lambda p: p["at"])
     points[:] = kept
     chat[index:] = copy.deepcopy(new_tail)
+    if not valid_branches(state.get("branches", [])):
+        raise BranchError("Branch limit reached")
     return point
 
 
@@ -303,7 +324,21 @@ def switch(chat, state, path, delta=None, index=None):
 
     Exactly one of delta (relative, wraps) or index (absolute) picks
     the variant. The current tail is synced first, so replies added
-    since the fork are kept in the variant being left."""
+    since the fork are kept in the variant being left. A sync that
+    would push the tree past its structural caps is rolled back
+    instead of saved into a state load-time validation would drop."""
+    chat_before = copy.deepcopy(chat)
+    state_before = copy.deepcopy(state)
+    try:
+        return _switch_inner(chat, state, path, delta, index)
+    except BranchError:
+        chat[:] = chat_before
+        state.clear()
+        state.update(state_before)
+        raise
+
+
+def _switch_inner(chat, state, path, delta, index):
     sync(chat, state)
     point, start, end = _locate(chat, state, path)
     count = len(point["variants"])
@@ -317,6 +352,8 @@ def switch(chat, state, path, delta=None, index=None):
         raise BranchError("No such version")
     point["active"] = target
     chat[start:end] = _materialize(point["variants"][target])
+    if not valid_branches(state.get("branches", [])):
+        raise BranchError("Branch limit reached")
     return target
 
 

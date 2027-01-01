@@ -104,8 +104,9 @@ class Hit(tuple):
     existing callers; ``location``/``library`` carry the citation.
     """
 
-    __slots__ = ("location", "library")
-
+    # No __slots__: CPython forbids non-empty slots on tuple subclasses
+    # (variable-length builtins), and declaring them made the whole
+    # app fail to import.
     def __new__(cls, name, snippet, location="", library=""):
         hit = super().__new__(cls, (name, snippet))
         hit.location = location
@@ -312,17 +313,29 @@ def _check_deadline(deadline):
         raise KnowledgeError("parse_timeout")
 
 
-def _bounded_segments(segments):
-    total = 0
-    kept = []
-    for location, text in segments:
-        if len(kept) >= MAX_SEGMENTS:
+class _Budget:
+    """Incremental segment budget: charge each segment (location +
+    text) as it is produced, so a hostile document hits the cap
+    before the extracted output is fully materialised in memory."""
+
+    def __init__(self):
+        self.segments = []
+        self.total = 0
+
+    def add(self, location, text):
+        if len(self.segments) >= MAX_SEGMENTS:
             raise KnowledgeError("too_many_entries")
-        total += len(text)
-        if total > MAX_TEXT_CHARS:
+        self.total += len(location) + len(text)
+        if self.total > MAX_TEXT_CHARS:
             raise KnowledgeError("too_large")
-        kept.append(Segment(location, text))
-    return kept
+        self.segments.append(Segment(location, text))
+
+
+def _bounded_segments(segments):
+    budget = _Budget()
+    for location, text in segments:
+        budget.add(location, text)
+    return budget.segments
 
 
 def _decode_text(raw):
@@ -350,7 +363,7 @@ def _extract_csv(raw, deadline):
         dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
     except csv.Error:
         dialect = csv.excel
-    segments = []
+    budget = _Budget()
     try:
         reader = csv.reader(io.StringIO(text, newline=""), dialect)
         for number, row in enumerate(reader, 1):
@@ -359,10 +372,10 @@ def _extract_csv(raw, deadline):
                 raise KnowledgeError("too_many_entries")
             cells = [cell.strip()[:MAX_CELL_CHARS] for cell in row[:MAX_COLS]]
             if any(cells):
-                segments.append((f"row {number}", " | ".join(cells)))
+                budget.add(f"row {number}", " | ".join(cells))
     except csv.Error:
         raise KnowledgeError("parse_error") from None
-    return _bounded_segments(segments)
+    return budget.segments
 
 
 def _zip_parts(raw):
@@ -383,6 +396,13 @@ def _zip_read(archive, name):
         info = archive.getinfo(name)
     except KeyError:
         return None
+    # OOXML parts are stored or deflated. Other algorithms (bzip2,
+    # lzma) decompress inside zipfile without an output cap, so a
+    # lying size header could force unbounded allocation before our
+    # read limit applies; refuse them before any decompression.
+    if info.compress_type not in (zipfile.ZIP_STORED,
+                                  zipfile.ZIP_DEFLATED):
+        raise KnowledgeError("parse_error")
     if info.file_size > MAX_ZIP_PART:
         raise KnowledgeError("too_large")
     if info.file_size > 1024 * 1024 \
@@ -401,14 +421,33 @@ def _zip_read(archive, name):
 def _xml(data):
     if data is None:
         raise KnowledgeError("parse_error")
-    lowered = data.lower()
     # ElementTree does not fetch external entities, but reject DTDs
     # outright so entity-expansion payloads never reach the parser.
+    # A byte scan alone is bypassed by UTF-16/32 (NUL between chars),
+    # so decode wide encodings first and scan the text as well.
+    lowered = data.lower()
     if b"<!doctype" in lowered or b"<!entity" in lowered:
         raise KnowledgeError("parse_error")
+    wide = None
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        wide = "utf-32"
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        wide = "utf-16"
+    elif data[:4] in (b"<\x00?\x00", b"\x00<\x00?"):
+        wide = "utf-16-le" if data[:1] == b"<" else "utf-16-be"
+    elif data[:4] in (b"<\x00\x00\x00", b"\x00\x00\x00<"):
+        wide = "utf-32-le" if data[:1] == b"<" else "utf-32-be"
+    if wide is not None:
+        try:
+            text = data.decode(wide).lower()
+        except (UnicodeDecodeError, ValueError):
+            raise KnowledgeError("parse_error") from None
+        if "<!doctype" in text or "<!entity" in text:
+            raise KnowledgeError("parse_error")
     try:
         return ElementTree.fromstring(data)
-    except ElementTree.ParseError:
+    except (ElementTree.ParseError, ValueError, LookupError,
+            UnicodeDecodeError):
         raise KnowledgeError("parse_error") from None
 
 
@@ -419,9 +458,13 @@ def _local(tag):
 def _extract_docx(raw, deadline):
     archive = _zip_parts(raw)
     root = _xml(_zip_read(archive, "word/document.xml"))
-    segments = []
+    budget = _Budget()
     number = 0
+    nodes = 0
     for para in root.iter():
+        nodes += 1
+        if nodes > 400000:
+            raise KnowledgeError("too_many_entries")
         if _local(para.tag) != "p":
             continue
         number += 1
@@ -429,18 +472,28 @@ def _extract_docx(raw, deadline):
         if number > MAX_SEGMENTS:
             raise KnowledgeError("too_many_entries")
         parts = []
+        size = 0
         for node in para.iter():
+            nodes += 1
+            if nodes > 400000:
+                raise KnowledgeError("too_many_entries")
             kind = _local(node.tag)
+            piece = None
             if kind == "t" and node.text:
-                parts.append(node.text)
+                piece = node.text
             elif kind == "tab":
-                parts.append(" ")
+                piece = " "
             elif kind in ("br", "cr"):
-                parts.append("\n")
+                piece = "\n"
+            if piece is not None:
+                size += len(piece)
+                if budget.total + size > MAX_TEXT_CHARS:
+                    raise KnowledgeError("too_large")
+                parts.append(piece)
         text = "".join(parts).strip()
         if text:
-            segments.append((f"¶{number}", text))
-    return _bounded_segments(segments)
+            budget.add(f"¶{number}", text)
+    return budget.segments
 
 
 def _xlsx_sheets(archive):
@@ -464,7 +517,10 @@ def _xlsx_sheets(archive):
             part = "xl/" + target.lstrip("./")
         else:
             part = f"xl/worksheets/sheet{len(sheets) + 1}.xml"
-        sheets.append((node.get("name") or f"Sheet{len(sheets) + 1}", part))
+        # Cap the sheet name: it is repeated in every row's citation,
+        # so an unbounded name is a memory amplifier.
+        sheets.append(((node.get("name") or f"Sheet{len(sheets) + 1}")[:64],
+                       part))
         if len(sheets) > MAX_SHEETS:
             raise KnowledgeError("too_many_entries")
     if not sheets:
@@ -475,16 +531,24 @@ def _xlsx_sheets(archive):
 def _extract_xlsx(raw, deadline):
     archive = _zip_parts(raw)
     shared = []
+    shared_chars = 0
     data = _zip_read(archive, "xl/sharedStrings.xml")
     if data is not None:
         for item in _xml(data).iter():
             if _local(item.tag) == "si":
-                shared.append("".join(
+                # Cells keep at most MAX_CELL_CHARS, so longer shared
+                # strings are truncated and the table total is capped
+                # as it is built, not after.
+                value = "".join(
                     node.text or "" for node in item.iter()
-                    if _local(node.tag) == "t"))
+                    if _local(node.tag) == "t")[:MAX_CELL_CHARS * 2]
+                shared_chars += len(value)
+                if shared_chars > MAX_TEXT_CHARS:
+                    raise KnowledgeError("too_large")
+                shared.append(value)
                 if len(shared) > MAX_SEGMENTS * 4:
                     raise KnowledgeError("too_many_entries")
-    segments = []
+    budget = _Budget()
     for sheet_name, part in _xlsx_sheets(archive):
         data = _zip_read(archive, part)
         if data is None:
@@ -506,9 +570,10 @@ def _extract_xlsx(raw, deadline):
                 for node in cell.iter():
                     tag = _local(node.tag)
                     if tag == "v" and node.text is not None:
-                        value = node.text
-                    elif tag == "t" and node.text:
-                        value += node.text
+                        value = node.text[:MAX_CELL_CHARS * 2]
+                    elif tag == "t" and node.text \
+                            and len(value) <= MAX_CELL_CHARS * 2:
+                        value = (value + node.text)[:MAX_CELL_CHARS * 2]
                 if kind == "s":
                     try:
                         value = shared[int(value)]
@@ -517,18 +582,18 @@ def _extract_xlsx(raw, deadline):
                 cells.append(value.strip()[:MAX_CELL_CHARS])
             if any(cells):
                 number = row.get("r") or str(rows)
-                if not number.isdigit():
+                if not number.isdigit() or len(number) > 12:
                     number = str(rows)
-                segments.append((f"{sheet_name} row {number}",
-                                 " | ".join(cells)))
-    return _bounded_segments(segments)
+                budget.add(f"{sheet_name} row {number}",
+                           " | ".join(cells))
+    return budget.segments
 
 
-_PDF_STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
-_PDF_STRING = re.compile(rb"\((?:\\.|[^\\()])*\)")
-_PDF_SHOW = re.compile(
-    rb"(\[(?:\\.|[^\]])*\]|\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>)"
-    rb"\s*(Tj|TJ|'|\")")
+# PDF text extraction uses a single-pass scanner, not regexes: the
+# previous show-operator pattern backtracked catastrophically on
+# unclosed string arrays, and a regex run cannot be interrupted by
+# the parse deadline.
+_PDF_SHOW_OPS = {b"Tj", b"TJ", b"'", b'"'}
 
 
 def _pdf_unescape(raw):
@@ -567,18 +632,129 @@ def _pdf_decode(raw):
         return raw.decode("cp1252", "replace")
 
 
+def _pdf_streams(raw):
+    """Content-stream bodies via linear search (no regex)."""
+    streams = []
+    pos = 0
+    while True:
+        start = raw.find(b"stream", pos)
+        if start < 0:
+            return streams
+        if raw[max(0, start - 3):start] == b"end":
+            pos = start + 6
+            continue
+        body = start + 6
+        if raw[body:body + 2] == b"\r\n":
+            body += 2
+        elif raw[body:body + 1] in (b"\r", b"\n"):
+            body += 1
+        else:
+            pos = start + 6
+            continue
+        end = raw.find(b"endstream", body)
+        if end < 0:
+            return streams
+        streams.append(raw[body:end].rstrip(b"\r\n"))
+        if len(streams) > MAX_PDF_STREAMS:
+            raise KnowledgeError("too_many_entries")
+        pos = end + 9
+
+
+def _pdf_literal(content, start):
+    """(inner_bytes, next_index) for a (...) string at start."""
+    depth = 1
+    index = start + 1
+    size = len(content)
+    while index < size and depth:
+        byte = content[index]
+        if byte == 0x5C:  # backslash escape
+            index += 2
+            continue
+        if byte == 0x28:
+            depth += 1
+        elif byte == 0x29:
+            depth -= 1
+        index += 1
+    if depth:
+        return content[start + 1:], size
+    return content[start + 1:index - 1], index
+
+
+def _pdf_hex(content, start):
+    """(decoded_text_or_None, next_index) for a <...> string."""
+    end = content.find(b">", start + 1)
+    if end < 0:
+        return None, len(content)
+    digits = re.sub(rb"\s", b"", content[start + 1:end])
+    if len(digits) % 2:
+        digits += b"0"
+    try:
+        return _pdf_decode(bytes.fromhex(digits.decode())), end + 1
+    except ValueError:
+        return None, end + 1
+
+
+def _pdf_pieces(content, deadline):
+    """Text shown by Tj/TJ/'/\" operators, one linear pass."""
+    pieces = []
+    pending = []
+    index = 0
+    size = len(content)
+    steps = 0
+    while index < size:
+        steps += 1
+        if steps % 8192 == 0:
+            _check_deadline(deadline)
+        byte = content[index]
+        if byte == 0x28:  # (literal)
+            inner, index = _pdf_literal(content, index)
+            pending = [_pdf_decode(_pdf_unescape(inner))]
+        elif byte == 0x5B:  # [array of strings/numbers]
+            pending = []
+            index += 1
+            while index < size and content[index] != 0x5D:
+                steps += 1
+                if steps % 8192 == 0:
+                    _check_deadline(deadline)
+                inner_byte = content[index]
+                if inner_byte == 0x28:
+                    inner, index = _pdf_literal(content, index)
+                    pending.append(_pdf_decode(_pdf_unescape(inner)))
+                elif inner_byte == 0x3C and content[index + 1:index + 2] != b"<":
+                    text, index = _pdf_hex(content, index)
+                    if text is not None:
+                        pending.append(text)
+                else:
+                    index += 1
+            index += 1  # past ] (or EOF)
+        elif byte == 0x3C and content[index + 1:index + 2] != b"<":
+            text, index = _pdf_hex(content, index)
+            pending = [text] if text is not None else []
+        elif byte in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'\"":
+            end = index
+            while end < size and content[end] in \
+                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'\"*":
+                end += 1
+            if content[index:end] in _PDF_SHOW_OPS and pending:
+                pieces.extend(pending)
+                pieces.append(" ")
+                pending = []
+            index = end
+        else:
+            index += 1
+    return pieces
+
+
 def _extract_pdf(raw, deadline):
     """Bounded text-layer subset; no OCR, no encrypted/scanned PDFs."""
     if not raw.startswith(b"%PDF-"):
         raise KnowledgeError("parse_error")
     if b"/Encrypt" in raw:
         raise KnowledgeError("encrypted_pdf")
-    segments = []
-    streams = _PDF_STREAM.findall(raw)
-    if len(streams) > MAX_PDF_STREAMS:
-        raise KnowledgeError("too_many_entries")
+    budget = _Budget()
     page = 0
-    for stream in streams:
+    total_content = 0
+    for stream in _pdf_streams(raw):
         _check_deadline(deadline)
         try:
             content = zlib.decompressobj().decompress(
@@ -587,29 +763,16 @@ def _extract_pdf(raw, deadline):
                 raise KnowledgeError("too_large")
         except zlib.error:
             content = stream  # possibly an uncompressed content stream
-        pieces = []
-        for operand, _op in _PDF_SHOW.findall(content):
-            if operand.startswith(b"["):
-                pieces.extend(_pdf_decode(_pdf_unescape(item[1:-1]))
-                              for item in _PDF_STRING.findall(operand))
-            elif operand.startswith(b"("):
-                pieces.append(_pdf_decode(_pdf_unescape(operand[1:-1])))
-            else:  # hex string
-                digits = re.sub(rb"\s", b"", operand[1:-1])
-                if len(digits) % 2:
-                    digits += b"0"
-                try:
-                    pieces.append(_pdf_decode(bytes.fromhex(digits.decode())))
-                except ValueError:
-                    continue
-            pieces.append(" ")
-        text = " ".join("".join(pieces).split())
+        total_content += len(content)
+        if total_content > MAX_PDF_STREAM_BYTES * 4:
+            raise KnowledgeError("too_large")
+        text = " ".join("".join(_pdf_pieces(content, deadline)).split())
         if text:
             page += 1
-            segments.append((f"p.{page}", text))
-    if not segments:
+            budget.add(f"p.{page}", text)
+    if not budget.segments:
         raise KnowledgeError("pdf_no_text")
-    return _bounded_segments(segments)
+    return budget.segments
 
 
 def extract_document(name, raw, deadline=None):
@@ -1000,11 +1163,19 @@ class KnowledgeIndex:
                             if len(texts) >= LIMITS["chunk"]:
                                 break
                             if chunk.strip():
+                                # Two libraries can index the same file;
+                                # the chunk key then repeats. Keep texts
+                                # and metas in lockstep (skip the dup)
+                                # or zip() would pair later chunks with
+                                # the wrong file/library citation.
+                                key = f"{prefix}:{index}"
+                                index += 1
+                                if key in texts:
+                                    continue
                                 line = segment.text.count("\n", 0, start) + 1
-                                texts[f"{prefix}:{index}"] = chunk
+                                texts[key] = chunk
                                 metas.append((lib["id"], lib["name"], name,
                                               segment.location, line))
-                                index += 1
                 best = None
                 for segment in segments:
                     lower = segment.text.lower()

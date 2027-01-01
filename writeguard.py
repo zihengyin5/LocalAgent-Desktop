@@ -16,6 +16,7 @@ directories are the user's choice from the dialog and are not
 second-guessed beyond existing and being a directory.
 """
 import difflib
+import hashlib
 import os
 import secrets
 import stat
@@ -151,9 +152,59 @@ def _write_new_file(path, data, mode):
     if os.name == "posix":
         flags |= os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags, mode), "wb") as handle:
+        if os.name == "posix":
+            # os.open's mode is masked by umask; set it exactly so a
+            # preserved 0600 (or a new export's 0600) is really 0600.
+            os.fchmod(handle.fileno(), mode)
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def snapshot(path):
+    """Identity of the previewed target, to bind confirmation to it.
+
+    Captures parent-directory identity (a swapped parent link is
+    caught), target identity/size/mtime, and a content hash when the
+    file is small enough to preview. write_text/restore refuse to
+    proceed when the current state differs from the snapshot, so the
+    user never overwrites a file they did not preview."""
+    target, info = validate_target(path)
+    parent_info = target.parent.lstat()
+    result = {
+        "parent": (parent_info.st_dev, parent_info.st_ino),
+        "exists": info is not None,
+        "identity": None,
+        "sha256": None,
+    }
+    if info is not None:
+        result["identity"] = (info.st_dev, info.st_ino, info.st_size,
+                              info.st_mtime_ns)
+        if info.st_size <= MAX_PREVIEW_BYTES:
+            data, _size = read_existing(target)
+            if data is not None:
+                result["sha256"] = hashlib.sha256(data).hexdigest()
+    return result
+
+
+def _verify_snapshot(target, info, expected):
+    if expected is None:
+        return
+    parent_info = target.parent.lstat()
+    if (parent_info.st_dev, parent_info.st_ino) != expected["parent"]:
+        raise WriteError("Folder changed after preview; export again")
+    if expected["exists"] != (info is not None):
+        raise WriteError("File changed after preview; export again")
+    if info is not None:
+        identity = (info.st_dev, info.st_ino, info.st_size,
+                    info.st_mtime_ns)
+        if identity != expected["identity"]:
+            raise WriteError("File changed after preview; export again")
+        if expected["sha256"] is not None:
+            data, _size = read_existing(target)
+            if data is None or hashlib.sha256(data).hexdigest() \
+                    != expected["sha256"]:
+                raise WriteError("File changed after preview; export again")
 
 
 def _fsync_dir(directory):
@@ -169,14 +220,16 @@ def _fsync_dir(directory):
         pass
 
 
-def _atomic_write(target, data, info):
+def _atomic_write(target, data, info, expected=None):
     """Backup (when replacing), then temp-file + rename publish.
 
     Returns the backup Path or None. Any failure before the rename
     leaves the original target byte-identical; the temp file is
-    always cleaned up. The target identity is re-checked right
-    before publishing so a file swapped in after the preview is
-    not silently overwritten."""
+    always cleaned up. The target identity (and the preview snapshot,
+    when given) is re-checked right before publishing so a file
+    swapped in after the preview is not silently overwritten.
+    Permissions: a new export is owner-only (0600); replacing a file
+    preserves its existing mode instead of widening it."""
     backup = None
     if info is not None:
         current, _size = read_existing(target, cap=MAX_RESTORE_BYTES)
@@ -184,13 +237,15 @@ def _atomic_write(target, data, info):
             raise WriteError("Existing file is too large to back up")
         backup = _backup_name(target)
         _write_new_file(backup, current, 0o600)
+    mode = stat.S_IMODE(info.st_mode) if info is not None else 0o600
     temp = target.parent / f".{target.name}.tmp-{secrets.token_hex(4)}"
     try:
-        _write_new_file(temp, data, 0o644)
+        _write_new_file(temp, data, mode)
         _target, now = validate_target(target)
         if (info is None) != (now is None) or (
                 info is not None and not os.path.samestat(info, now)):
             raise WriteError("File changed after preview; export again")
+        _verify_snapshot(target, now, expected)
         os.replace(temp, target)
     finally:
         try:
@@ -201,19 +256,22 @@ def _atomic_write(target, data, info):
     return backup
 
 
-def write_text(path, text):
+def write_text(path, text, expected=None):
     """Write text to a user-chosen target with backup + atomicity.
 
+    ``expected`` is a snapshot() taken at preview time; the write is
+    refused when the target (or its folder) changed since.
     Returns {"path", "backup" (str or None), "created", "bytes"}."""
     target, info = validate_target(path)
+    _verify_snapshot(target, info, expected)
     data = text.encode("utf8")
-    backup = _atomic_write(target, data, info)
+    backup = _atomic_write(target, data, info, expected)
     return {"path": str(target),
             "backup": str(backup) if backup else None,
             "created": info is None, "bytes": len(data)}
 
 
-def restore(path, backup_path):
+def restore(path, backup_path, expected=None, expected_backup=None):
     """Restore a backup created by write_text over its target.
 
     The backup must sit beside the target with the generated
@@ -227,10 +285,12 @@ def restore(path, backup_path):
         raise WriteError("Not a backup of this file")
     if backup_info is None:
         raise WriteError("Backup no longer exists")
+    _verify_snapshot(target, info, expected)
+    _verify_snapshot(backup, backup_info, expected_backup)
     data, _size = read_existing(backup, cap=MAX_RESTORE_BYTES)
     if data is None:
         raise WriteError("Backup is too large to restore")
-    previous = _atomic_write(target, data, info)
+    previous = _atomic_write(target, data, info, expected)
     return {"path": str(target),
             "backup": str(previous) if previous else None,
             "created": info is None, "bytes": len(data)}

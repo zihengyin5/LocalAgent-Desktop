@@ -176,6 +176,7 @@ class ToolWorker(QThread):
     """Executes user-approved tool calls off the UI thread."""
 
     needs = Signal(str, object)
+    progress = Signal(str, str)  # tool name, begin/ok/fail
 
     def __init__(self, calls, offered, rounds, manager, computer, engine=None):
         super().__init__()
@@ -204,7 +205,11 @@ class ToolWorker(QThread):
         except task_engine.TaskError:
             pass
         self.needs.emit(text, preview)
-        self.decision.wait()
+        # Approval waiting counts against the task deadline: an
+        # approval that arrives after it must not execute the tool.
+        self.decision.wait(timeout=max(0.0, self.engine.remaining()))
+        if self.engine.expired():
+            self.approved = False
         try:
             if self.engine.state == "WAITING_APPROVAL":
                 self.engine.transition("RUNNING")
@@ -216,9 +221,11 @@ class ToolWorker(QThread):
         try:
             if self.engine.state == "QUEUED":
                 self.engine.transition("RUNNING")
-            self.results = toolreg.dispatch(self.calls, self.offered, self.rounds, self.ask,
-                                            self.cancel_event, self.manager, self.computer,
-                                            engine=self.engine)
+            self.results = toolreg.dispatch(
+                self.calls, self.offered, self.rounds, self.ask,
+                self.cancel_event, self.manager, self.computer,
+                engine=self.engine,
+                on_event=lambda name, phase: self.progress.emit(name, phase))
         except toolreg.ToolError:
             self.cancel_event.set()
 
@@ -428,6 +435,8 @@ class Window(QMainWindow):
         self._bootstrap_busy = False
         self._retry_text = ""
         self._last_export = None
+        self._compare_workers = set()
+        self._regen_snapshot = None
         self.readonly = False
         self.directory = STORE.parent
         self.update_state = updater.UpdateState(self.directory)
@@ -1492,7 +1501,10 @@ class Window(QMainWindow):
                         self.t[16] + " · " + self._save_error, "error")
                     return
                 try:
-                    updater.install_and_restart(path, target)
+                    updater.install_and_restart(
+                        path, target,
+                        sha256=self.pending_release.sha256
+                        if self.pending_release else "")
                 except (OSError, ValueError) as exc:
                     self.setStatus(
                         self.words["update_failed"] + " · " + str(exc), "error")
@@ -1869,6 +1881,7 @@ class Window(QMainWindow):
             # replacing the chosen file would do. The write itself
             # backs the old file up beside it and publishes
             # atomically, so a failure leaves it byte-identical.
+            expected = writeguard.snapshot(path)
             old, size = writeguard.read_existing(path)
             info = writeguard.preview(old, content, old_size=size)
             if not info["exists"]:
@@ -1893,7 +1906,7 @@ class Window(QMainWindow):
             if not approval_dialog(
                     self, text, title=self.words["export_preview"]):
                 return
-            result = writeguard.write_text(path, content)
+            result = writeguard.write_text(path, content, expected=expected)
         except (OSError, ValueError) as error:
             self.setStatus(self.words["failed"] + " · " + str(error), "warning")
             return
@@ -1908,11 +1921,19 @@ class Window(QMainWindow):
         if not self._last_export or not self._last_export[1]:
             return
         path, backup = self._last_export
+        try:
+            expected = writeguard.snapshot(path)
+            expected_backup = writeguard.snapshot(backup)
+        except (OSError, ValueError) as error:
+            self.setStatus(self.words["failed"] + " · " + str(error), "warning")
+            return
         if not self.confirm(self.words["export_restore_confirm"].format(
                 backup=backup, path=path)):
             return
         try:
-            result = writeguard.restore(path, backup)
+            result = writeguard.restore(
+                path, backup, expected=expected,
+                expected_backup=expected_backup)
         except (OSError, ValueError) as error:
             self.setStatus(self.words["failed"] + " · " + str(error), "warning")
             return
@@ -2016,26 +2037,36 @@ class Window(QMainWindow):
         if core.known_non_chat(self.model.currentText()):
             self.setStatus(self.words["local_model"], "warning")
             return True
-        if self.memory.routing_suggestions and not attached:
-            # Suggestion only: ask first, switch only on confirmation.
-            # Candidates are verified installed local models; the
-            # manual selection stands whenever the user declines.
-            suggestion = model_center.suggest_route(
-                s, self.model.currentText().strip(),
-                self.installed_models, core.MODEL_CATALOG,
-                core.catalog_budget(self.stats))
-            if suggestion:
-                reason = self.words.get(
-                    "route_reason_" + suggestion["reason"],
-                    self.words["route_task_" + suggestion["task"]])
-                if self.confirm(self.words["route_suggest"].format(
-                        model=suggestion["model"], reason=reason)):
-                    self.model.setCurrentText(suggestion["model"])
         try:
             self.memory.set_model(self.model.currentText().strip())
         except (OSError, ValueError):
             pass
         return False
+
+    def _maybe_route(self, text, attached):
+        """Opt-in routing suggestion for one outgoing turn.
+
+        Suggestion only: ask first, switch only on confirmation.
+        Candidates are verified installed local models; the manual
+        selection stands whenever the user declines. Called with the
+        actual turn text from send/edit/regenerate alike."""
+        if not self.memory.routing_suggestions or attached or not text:
+            return
+        suggestion = model_center.suggest_route(
+            text, self.model.currentText().strip(),
+            self.installed_models, core.MODEL_CATALOG,
+            core.catalog_budget(self.stats))
+        if suggestion:
+            reason = self.words.get(
+                "route_reason_" + suggestion["reason"],
+                self.words["route_task_" + suggestion["task"]])
+            if self.confirm(self.words["route_suggest"].format(
+                    model=suggestion["model"], reason=reason)):
+                self.model.setCurrentText(suggestion["model"])
+                try:
+                    self.memory.set_model(suggestion["model"])
+                except (OSError, ValueError):
+                    pass
 
     def edit_message(self, index=None):
         if index is None:
@@ -2048,6 +2079,8 @@ class Window(QMainWindow):
             self.messages[index]["content"])
         if not ok or not text.strip():
             return
+        self._maybe_route(text.strip(),
+                          bool(self.messages[index].get("attachment")))
         if self._branch_apply(
                 lambda chat, state: branches.edit_user(
                     chat, state, index, text)):
@@ -2060,12 +2093,20 @@ class Window(QMainWindow):
                          None)
         if index is None or self._turn_blocked():
             return
-        query = next((m["content"] for m in reversed(self.messages[:index])
-                      if m.get("role") == "user"), "")
+        source = next((m for m in reversed(self.messages[:index])
+                       if m.get("role") == "user"), None)
+        query = source["content"] if source else ""
         if not query:
             return
+        self._maybe_route(query, bool(source.get("attachment")))
+        # Snapshot for failure restore: a failed regeneration must
+        # put back the exact pre-branch conversation, never pop the
+        # shared user question into an unpersisted draft.
+        snapshot = (copy.deepcopy(self.messages),
+                    copy.deepcopy(self.states[self.index]))
         if self._branch_apply(
                 lambda chat, state: branches.regenerate(chat, state, index)):
+            self._regen_snapshot = snapshot
             self._begin_turn(query)
 
     def switch_branch(self, delta, path=None):
@@ -2543,6 +2584,7 @@ class Window(QMainWindow):
                         if self.tool_rounds >= 4:
                             raise ValueError(self.words["tool_rounds"])
                         calls = [toolreg.parse_call(call) for call in worker.calls]
+                        self._regen_snapshot = None
                         self.pending_answer = answer
                         self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
                         if self.tool_rounds == 0 or self.task_engine is None:
@@ -2552,18 +2594,12 @@ class Window(QMainWindow):
                             for kind, detail in self._plan_events:
                                 self.task_engine.note(kind, detail)
                             self._plan_events = []
-                        tracker = self._visible_agent_plan()
-                        if tracker is not None:
-                            for name, _args in calls:
-                                tracker.begin(name)
-                            self.task_engine.note(
-                                "plan_step", tracker.event_detail())
-                            self.show_plan()
                         self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
                                                       self.mcp_manager, self.computer,
                                                       engine=self.task_engine)
                         self.worker = None
                         self.tool_worker.needs.connect(self.approve_tool)
+                        self.tool_worker.progress.connect(self._tool_progress)
                         self.tool_worker.finished.connect(self.tools_done)
                         self.setStatus(f"{self.t[13]} · {self.tool_rounds + 1}/4", "busy")
                         self.pause.setText(self.words["task_pause"])
@@ -2573,6 +2609,7 @@ class Window(QMainWindow):
                         return
                     if not answer.strip():
                         raise ValueError("Empty response")
+                    self._regen_snapshot = None
                     self.messages.append(dict(role="assistant", content=answer))
                     if self.planning:
                         steps = skills.parse_plan(answer)
@@ -2585,7 +2622,18 @@ class Window(QMainWindow):
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
             if self.error:
-                if answer.strip():
+                if self._regen_snapshot is not None \
+                        and not answer.strip():
+                    # Failed regeneration: restore the exact
+                    # pre-branch conversation (question + old answer
+                    # + branch tree) instead of popping the shared
+                    # user question into an unpersisted draft.
+                    messages, state = self._regen_snapshot
+                    self._regen_snapshot = None
+                    self.messages[:] = messages
+                    self.states[self.index].clear()
+                    self.states[self.index].update(state)
+                elif answer.strip():
                     self.messages.append(
                         dict(
                             role="assistant",
@@ -2729,16 +2777,30 @@ class Window(QMainWindow):
                 self.setStatus(f"{self.t[13]}  ·  {self.tool_rounds + 1}/4  ·  {self.t[14]}", "busy")
             worker.decision.set()
 
+    def _tool_progress(self, name, phase):
+        """Live plan progress from real execution boundaries."""
+        tracker = self._visible_agent_plan()
+        if tracker is None:
+            return
+        if phase == "begin":
+            tracker.begin(name)
+        elif phase in ("ok", "fail"):
+            tracker.complete(name, phase == "ok")
+            if self.task_engine is not None:
+                self.task_engine.note("plan_step", tracker.event_detail())
+        self.show_plan()
+
     def tools_done(self):
         worker, self.tool_worker = self.tool_worker, None
         worker.deleteLater()
         tracker = self._visible_agent_plan()
         if tracker is not None:
-            for (name, _args), result in zip(worker.calls, worker.results):
-                tracker.complete(name, not result["content"].startswith(
-                    ("Permission denied", "Tool failed",
-                     "Tool result withheld")))
+            # Steps still active never finished (cancel/denial before
+            # execution): back to pending, never shown as running.
+            tracker.abandon()
             self.show_plan()
+        for result in worker.results:
+            result.pop("_status", None)
         self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
@@ -2780,7 +2842,10 @@ class Window(QMainWindow):
         self.request(True)
 
     def request(self, tools):
-        query = next(m["content"] for m in reversed(self.messages) if m["role"] == "user")
+        last_user = next(m for m in reversed(self.messages)
+                         if m["role"] == "user")
+        query = last_user["content"]
+        query_untrusted = bool(last_user.get("attachment"))
         prefix = self.skills.prefix(self.skill.currentData(), self.planning)
         payload = dict(model=self.model.currentText().strip(), stream=True)
         approved_servers = []
@@ -2833,7 +2898,8 @@ class Window(QMainWindow):
                 else:
                     payload["tools"] = self.turn_specs
                     if first:
-                        self._make_agent_plan(payload["model"], query, cancel)
+                        self._make_agent_plan(payload["model"], query,
+                                              cancel, query_untrusted)
 
         if self.computer.stop.is_set():
             self.finish_turn()
@@ -2845,7 +2911,7 @@ class Window(QMainWindow):
             stage = self.words["plan"] if self.planning else self.t[12]
             self.setStatus(stage + "  ·  " + self.t[14], "busy")
 
-    def _make_agent_plan(self, model, query, cancel):
+    def _make_agent_plan(self, model, query, cancel, untrusted=False):
         """Best-effort structured plan before any tool execution.
 
         Runs on the worker thread against the user's selected local
@@ -2854,12 +2920,17 @@ class Window(QMainWindow):
         warning is shown, but the turn never fails over a plan.
         """
         allowed = toolreg.registry(self.turn_specs, self.mcp_manager)
+        # Attachment/knowledge text keeps its untrusted-data framing
+        # in the planning call too, exactly as in the real request;
+        # it must not arrive as a first-party instruction.
+        plan_query = toolreg.data_block("file draft", query[:2000]) \
+            if untrusted else query[:2000]
         try:
             text = model_client.select_client().chat_once(
                 model,
                 [{"role": "system",
                   "content": agent_plan.plan_prompt(allowed)},
-                 {"role": "user", "content": query[:2000]}],
+                 {"role": "user", "content": plan_query}],
                 timeout=(2, 20),
                 options={"temperature": 0, "num_predict": 320})
             if cancel.is_set():
@@ -2917,6 +2988,7 @@ class Window(QMainWindow):
         if core.known_non_chat(self.model.currentText()):
             self.setStatus(self.words["local_model"], "warning")
             return
+        self._maybe_route(s, attached)
         try:
             self.memory.set_model(self.model.currentText().strip())
         except (OSError, ValueError):
@@ -2975,6 +3047,22 @@ class Window(QMainWindow):
             event.acceptProposedAction()
             self.prompt.setFocus()
 
+    def _adopt_compare_worker(self, worker):
+        """Keep a detached compare thread referenced until finished.
+
+        A set (removed by identity) so overlapping detached workers
+        cannot overwrite or clear each other's reference, and
+        closeEvent can wait for every one of them."""
+        self._compare_workers.add(worker)
+
+        def _done(worker=worker):
+            self._compare_workers.discard(worker)
+            worker.deleteLater()
+            if self.closing:
+                self.close()
+
+        worker.finished.connect(_done)
+
     def closeEvent(self, e):
         self.closing = True
         self.stopGeneration()
@@ -2991,6 +3079,8 @@ class Window(QMainWindow):
             self.tool_worker.cancel()
         if self.update_worker is not None:
             self.update_worker.cancel()
+        for worker in list(self._compare_workers):
+            worker.cancel()
         if self._save_error and not self._save_busy() and not self.readonly:
             # The last write failed and nothing is queued: retry once
             # before closing, and stay open if it still cannot land
@@ -3002,6 +3092,7 @@ class Window(QMainWindow):
         if (self.bootstrap_worker is not None or self.worker is not None
                 or self.tool_worker is not None
                 or self.update_worker is not None
+                or any(w.isRunning() for w in self._compare_workers)
                 or self._save_busy()):
             # Defer until the named thread finishes; its finished
             # handler retries close().  Accepting here would destroy

@@ -1494,10 +1494,7 @@ class ComparePanel(Panel):
                         signal.disconnect()
                     except (RuntimeError, TypeError):
                         pass
-                self.window._compare_worker = worker
-                worker.finished.connect(
-                    lambda: setattr(self.window, "_compare_worker", None))
-                worker.finished.connect(worker.deleteLater)
+                self.window._adopt_compare_worker(worker)
             self.worker = None
         super().done(result)
 

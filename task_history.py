@@ -80,8 +80,11 @@ def clean_record(record, started=None, ended=None):
 
 
 def valid_history(data):
+    # clean_record(None) is None, so a bare equality check would let
+    # [null] through and crash the panel; require a real record.
     return (isinstance(data, list) and len(data) <= MAX_RECORDS
-            and all(clean_record(record) == record for record in data))
+            and all(isinstance(record, dict)
+                    and clean_record(record) == record for record in data))
 
 
 class TaskHistory:

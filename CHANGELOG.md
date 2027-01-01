@@ -40,6 +40,20 @@ v0.5.1. Landed so far, all unreleased:
   reduced-motion signal and `LOCALAGENT_GLASS`/`LOCALAGENT_MOTION`
   keep working. First-run guidance distinguishes checking / offline /
   no-model / ready from verified signals only.
+- Final security audit fixes (independent Codex review, 3 P0 + 17 P1,
+  all fixed with regression tests): startup-blocking `Hit` slots bug,
+  regenerate-failure data loss, branch-depth silent drop, all-pinned
+  memory false-success, export preview identity binding and POSIX
+  permission preservation, update install-time SHA-256 re-verification
+  (including inside the install script), Office ZIP algorithm
+  whitelist, UTF-16 XML DTD bypass, incremental document-parse
+  budgets, linear PDF scanner, task deadline covering approval waits
+  and retries, structured tool-result status for plan progress,
+  planning-call untrusted-data framing, DPAPI envelope read/write cap
+  alignment, malformed task-history/envelope handling, compare-worker
+  lifecycle, routing-suggestion wiring for send/edit/regenerate,
+  summary invalidation on memory delete/expiry, and multi-library
+  citation de-duplication.
 - The Windows build remains **unsigned**.
 
 ## 0.6.0 · superseded by v1.0 development (unreleased)

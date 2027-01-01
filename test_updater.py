@@ -143,7 +143,8 @@ class InstallTests(unittest.TestCase):
             calls = []
             script = updater.install_and_restart(
                 downloaded, target=Path(tmp) / "LocalAgent.exe", pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)))
+                spawn=lambda *a, **k: calls.append((a, k)),
+                sha256=hashlib.sha256(b"new").hexdigest())
             text = script.read_text()
             self.assertIn("PID eq 4242", text)
             self.assertIn('copy /Y "%LOCALAGENT_UPDATE_SRC%" '
@@ -165,7 +166,8 @@ class InstallTests(unittest.TestCase):
             calls = []
             script = updater.install_and_restart(
                 downloaded, target=target, pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)))
+                spawn=lambda *a, **k: calls.append((a, k)),
+                sha256=hashlib.sha256(b"new").hexdigest())
             raw = script.read_bytes()
             raw.decode("ascii")  # script itself must stay pure ASCII
             env = calls[0][1]["env"]
@@ -180,7 +182,8 @@ class InstallTests(unittest.TestCase):
             calls = []
             script = updater.install_and_restart(
                 downloaded, target=Path(tmp) / "LocalAgent.exe", pid=4242,
-                spawn=lambda *a, **k: calls.append((a, k)))
+                spawn=lambda *a, **k: calls.append((a, k)),
+                sha256=hashlib.sha256(b"new").hexdigest())
             text = script.read_text()
             # Backup before overwrite, size verify, restore on failure.
             self.assertLess(text.index("LOCALAGENT_UPDATE_BAK"),

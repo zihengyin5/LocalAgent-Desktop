@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QVBoxLayout,
     QHBoxLayout,
-    QListWidget,
     QListWidgetItem,
     QSizePolicy,
     QProgressBar,
@@ -24,7 +23,7 @@ import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
 from glass_widgets import (
-    GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
+    GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, SmoothListWidget, line_icon, shadow,
 )
 from design import COLLAPSE, COMPACT, METRICS, MOTION, SIDEBAR, SHORT, SPACE, THEME, motion_enabled
 from ui import COMPACT_STYLE, STYLE, WORDS, EXTRA, SETUP, SEND_HINT
@@ -461,7 +460,7 @@ class Window(QMainWindow):
         self.historyLabel = QLabel()
         self.historyLabel.setObjectName("sectionTitle")
         side.addWidget(self.historyLabel)
-        self.history = QListWidget()
+        self.history = SmoothListWidget()
         self.history_icon = line_icon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-2 0-2-2V6q0-2 3-2z", THEME["busy"])
         self.history.setMinimumHeight(40)
         self.history.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
@@ -600,7 +599,7 @@ class Window(QMainWindow):
         self.planProgress.setMinimumWidth(0)
         self.planProgress.setCheckable(True)
         self.planProgress.setChecked(True)
-        self.checklist = QListWidget()
+        self.checklist = SmoothListWidget()
         self.planBar = QProgressBar()
         self.planBar.setObjectName("planBar")
         self.planBar.setTextVisible(False)

@@ -4,12 +4,12 @@ import sys
 import core
 import embeddings
 from PySide6.QtGui import QPixmap
-from PySide6.QtCore import Qt, QThread, QSignalBlocker
+from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QVBoxLayout, QGraphicsOpacityEffect,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QListWidgetItem, QPlainTextEdit, QVBoxLayout,
 )
-from glass_widgets import GlassCheckBox, GlassButton as QPushButton
+from glass_widgets import GlassCheckBox, GlassButton as QPushButton, MODEL_CARD_ROLE, ModelCardDelegate, SmoothListWidget
 from design import MOTION, PANEL_SIZE, SPACE, motion_enabled
 from PySide6.QtCore import QPropertyAnimation
 from knowledge import KnowledgeIndex
@@ -141,12 +141,12 @@ class Panel(QDialog):
         heading.setObjectName("panelTitle")
         self.body.addWidget(heading)
         if motion_enabled():
-            fade = QGraphicsOpacityEffect(heading)
-            heading.setGraphicsEffect(fade)
-            self.fade = QPropertyAnimation(fade, b"opacity", self)
+            self.setWindowOpacity(0.0)
+            self.fade = QPropertyAnimation(self, b"windowOpacity", self)
             self.fade.setDuration(MOTION["panel"])
-            self.fade.setStartValue(0.35)
+            self.fade.setStartValue(0.0)
             self.fade.setEndValue(1.0)
+            self.fade.setEasingCurve(QEasingCurve.OutCubic)
             self.fade.start()
         self.notice = QLabel()
         self.notice.setObjectName("notice")
@@ -201,7 +201,7 @@ class MemoryPanel(Panel):
         self.row(self.semantic, pull)
         self.query = self.field("filter")
         self.body.addWidget(self.query)
-        self.entries = QListWidget()
+        self.entries = SmoothListWidget()
         self.entries.setAccessibleName(self.words["memory"])
         self.entries.setTextElideMode(Qt.ElideRight)
         self.body.addWidget(self.entries, 2)
@@ -330,7 +330,7 @@ class SearchPanel(Panel):
         self.query.returnPressed.connect(self.run_query)
         self.query.textChanged.connect(self.reset_results)
         self.row(self.query, self.search)
-        self.results = QListWidget()
+        self.results = SmoothListWidget()
         self.results.setAccessibleName(self.words["search"])
         self.results.setWordWrap(True)
         self.results.currentItemChanged.connect(lambda item: self.insert.setEnabled(item is not None))
@@ -437,7 +437,7 @@ class McpPanel(Panel):
         super().__init__(window, "mcp")
         self.config = window.mcp_config
         self.worker = None
-        self.entries = QListWidget()
+        self.entries = SmoothListWidget()
         self.body.addWidget(self.entries, 1)
         self.name = self.field("server_name")
         self.command = self.field("command")
@@ -603,7 +603,7 @@ class DesktopPanel(Panel):
         dry.toggled.connect(lambda value: setattr(self.computer, "dry_run", value))
         self.body.addWidget(enable)
         self.body.addWidget(dry)
-        self.entries = QListWidget()
+        self.entries = SmoothListWidget()
         self.entries.setAccessibleName(self.words["actions"])
         self.entries.addItems(list(reversed(self.computer.log.data)))
         self.body.addWidget(self.entries)
@@ -629,38 +629,69 @@ class ModelCatalogPanel(Panel):
         self.hardware = hardware
         self.notice.setText(self.words["catalog_hint"])
         self.query = self.field("catalog_filter")
-        self.query.textChanged.connect(self.refresh)
+        self.query.setClearButtonEnabled(True)
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(70)
+        self._filter_timer.timeout.connect(self.refresh)
+        self.query.textChanged.connect(lambda _text: self._filter_timer.start())
         self.body.addWidget(self.query)
-        self.entries = QListWidget()
+        self.entries = SmoothListWidget()
+        self.entries.setObjectName("catalogList")
         self.entries.setAccessibleName(self.words["catalog"])
+        self.entries.setItemDelegate(ModelCardDelegate(self.entries))
+        self.entries.setUniformItemSizes(True)
+        self.entries.setSpacing(2)
+        self.entries.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.entries.itemDoubleClicked.connect(lambda _item: self.choose())
-        self.body.addWidget(self.entries)
-        download = self.button("catalog_download", self.choose)
-        download.setObjectName("primary")
-        self.body.addWidget(download)
+        self.body.addWidget(self.entries, 1)
+        self.download = self.button("catalog_download", self.choose)
+        self.download.setObjectName("primary")
+        self.entries.currentItemChanged.connect(
+            lambda item, _old: self.download.setEnabled(item is not None))
+        self.body.addWidget(self.download)
         self.refresh()
 
     def refresh(self):
         needle = self.query.text().strip().casefold()
-        self.entries.clear()
-        for entry in core.MODEL_CATALOG:
-            tag, size, _need, category, caps = entry
-            haystack = " ".join((tag, category, *caps)).casefold()
-            if needle and needle not in haystack:
-                continue
-            installed = core.model_tag(tag).casefold() in self.installed
-            fit = self.words["catalog_" + core.catalog_fit(entry, self.hardware)]
-            marks = [self.words["cat_" + category],
-                     *(self.words["cap_" + cap] for cap in caps)]
-            if installed:
-                marks.append(self.words["catalog_installed"])
-            item = QListWidgetItem(
-                f"{tag}  ·  ≈{size:g} GiB  ·  {' / '.join(marks)}  ·  {fit}"
-            )
-            item.setData(Qt.UserRole, tag)
-            self.entries.addItem(item)
-        if self.entries.count():
-            self.entries.setCurrentRow(0)
+        current = self.entries.currentItem()
+        selected = current.data(Qt.UserRole) if current else ""
+        scroll = self.entries.verticalScrollBar().value()
+        self.entries.setUpdatesEnabled(False)
+        try:
+            self.entries.clear()
+            for entry in core.MODEL_CATALOG:
+                tag, size, _need, category, caps = entry
+                haystack = " ".join((tag, category, *caps)).casefold()
+                if needle and needle not in haystack:
+                    continue
+                installed = core.model_tag(tag).casefold() in self.installed
+                fit_key = core.catalog_fit(entry, self.hardware)
+                fit = self.words["catalog_" + fit_key]
+                marks = [self.words["cat_" + category],
+                         *(self.words["cap_" + cap] for cap in caps)]
+                if installed:
+                    marks.append("✓ " + self.words["catalog_installed"])
+                item = QListWidgetItem(
+                    f"{tag}  ·  ≈{size:g} GiB  ·  {' / '.join(marks)}  ·  {fit}"
+                )
+                item.setData(Qt.UserRole, tag)
+                item.setData(MODEL_CARD_ROLE, {
+                    "tag": tag, "size": f"≈{size:g} GiB",
+                    "meta": "  ·  ".join(marks), "fit": fit, "fit_key": fit_key,
+                })
+                item.setToolTip(item.text())
+                self.entries.addItem(item)
+                if tag == selected:
+                    self.entries.setCurrentItem(item)
+            if self.entries.count() and self.entries.currentRow() < 0:
+                self.entries.setCurrentRow(0)
+        finally:
+            self.entries.setUpdatesEnabled(True)
+        bar = self.entries.verticalScrollBar()
+        bar.setValue(min(scroll, bar.maximum()))
+        self.entries._scroll_target = bar.value()
+        self.download.setEnabled(self.entries.currentItem() is not None)
 
     def choose(self):
         item = self.entries.currentItem()

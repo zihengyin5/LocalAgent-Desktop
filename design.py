@@ -23,7 +23,8 @@ TYPE = dict(small=12, label=13, body=14, reading=16, heading=20, brand=22)
 SPACE = dict(xs=4, sm=8, md=12, lg=16, xl=20, page=24)
 RADIUS = dict(control=10, card=14, sheet=20)
 SHADOW = (24, 5, (2, 9, 20, 72))
-MOTION = dict(hover=130, press=80, panel=160, stream=40, loading=480)
+MOTION = dict(hover=130, press=80, panel=190, stream=40, loading=480,
+              scroll=300, popup=150, select=170)
 METRICS = ("#81e6cf", "#95c9f7", "#b9bffe", "#a1dce6")
 # A handful of broad ambient lights for the software fallback only.
 LIGHTS = (

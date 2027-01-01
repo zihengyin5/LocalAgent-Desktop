@@ -27,7 +27,13 @@ QPushButton:enabled:pressed {background:%(pressed)s;}
 QListWidget {background:transparent;border:1px solid transparent;border-radius:%(control_radius)dpx;outline:none;}
 QListWidget#steps::indicator {width:14px;height:14px;border-radius:4px;border:1px solid %(border_strong)s;background:%(field)s;}
 QListWidget#steps::indicator:checked {background:%(accent)s;border:2px solid %(ink)s;}
-QDialog QListWidget,QListWidget#steps {background:%(field)s;border-color:%(edge)s;}
+QDialog QListWidget,QListWidget#steps {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(24,40,60,128),stop:1 %(field)s);border-color:%(edge)s;border-radius:14px;padding:5px;}
+QListWidget#catalogList::item {padding:0;margin:0;background:transparent;border:0;}
+QListWidget#catalogList::item:selected,QListWidget#catalogList::item:hover {background:transparent;color:%(text)s;}
+QComboBox QAbstractItemView {border:1px solid %(border)s;border-radius:12px;padding:5px;outline:none;}
+QComboBox QAbstractItemView::item {min-height:30px;padding:4px 9px;border-radius:8px;}
+QComboBox QAbstractItemView::item:selected {background:%(selected)s;color:white;}
+QComboBox QAbstractItemView::item:hover:!selected {background:%(hover)s;}
 QListWidget::item {padding:8px 6px;border-radius:8px;margin-bottom:2px;}
 QListWidget::item:selected {background:%(selected)s;color:white;}
 QListWidget::item:hover:!selected {background:%(hover)s;}
@@ -68,9 +74,10 @@ QProgressBar#planBar::chunk {background:%(accent)s;border-radius:2px;}
 QPushButton#suggest {color:%(accent_hover)s;background:%(sheet)s;padding:0 12px;font-size:%(label)dpx;border-radius:%(card)dpx;min-height:58px;}
 QPushButton#suggest:enabled:hover {background:%(hover)s;}
 QPushButton#suggest:disabled {color:%(warning)s;}
-QScrollBar:vertical {width:9px;background:transparent;}
-QScrollBar:horizontal {height:9px;background:transparent;}
-QScrollBar::handle {background:rgba(212,230,248,95);border-radius:4px;min-height:24px;min-width:24px;}
+QScrollBar:vertical {width:8px;background:transparent;margin:4px 1px;}
+QScrollBar:horizontal {height:8px;background:transparent;margin:1px 4px;}
+QScrollBar::handle {background:rgba(212,230,248,82);border-radius:4px;min-height:34px;min-width:34px;}
+QScrollBar::handle:pressed {background:%(accent)s;}
 QScrollBar::handle:hover {background:%(muted)s;}
 QScrollBar::add-line,QScrollBar::sub-line {height:0;width:0;}
 QScrollBar::add-page,QScrollBar::sub-page {background:transparent;}

@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QTextCursor, QTextBlockFormat, QTextCharFormat, QTextOption
 from PySide6.QtWidgets import QTextBrowser
 from design import MONO, THEME, TYPE
+from glass_widgets import SmoothScrolling
 
 
 @lru_cache(maxsize=1)
@@ -66,9 +67,10 @@ def transcript(messages, roles):
     return "".join(sections)
 
 
-class Conversation(QTextBrowser):
+class Conversation(SmoothScrolling, QTextBrowser):
     def __init__(self):
         super().__init__()
+        self._init_smooth_scrolling()
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
         self.setUndoRedoEnabled(False)
@@ -141,4 +143,6 @@ class Conversation(QTextBrowser):
             cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
         cursor.insertText(text, QTextCharFormat())
         if follow:
+            self._stop_smooth_scroll()
             bar.setValue(bar.maximum())
+            self._scroll_target = bar.value()

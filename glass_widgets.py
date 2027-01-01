@@ -3,11 +3,12 @@
 import os
 import sys
 
-from PySide6.QtCore import Qt, QRectF, QVariantAnimation
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QRectF, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGraphicsDropShadowEffect, QSplitter, QStyle, QStyleOptionButton, QWidget, QPushButton,
+    QAbstractItemView, QCheckBox, QComboBox, QGraphicsDropShadowEffect, QListView,
+    QListWidget, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton, QWidget, QPushButton,
 )
 
 from glass import apply_native_glass, decide_mode
@@ -95,6 +96,209 @@ def line_icon(path, color=THEME["text"], size=18):
     return QIcon(pixmap)
 
 
+class SmoothScrolling:
+    """Pixel scrolling with a short, interruptible ease-out tail.
+
+    Mouse-wheel notches and trackpad deltas accumulate into one target, so
+    rapid input glides instead of restarting from a stale position. Direct
+    manipulation (scrollbar drag, keys, touch-style pixel deltas already
+    handled by Qt) always wins over the animation.
+    """
+
+    def _init_smooth_scrolling(self):
+        if hasattr(self, "setVerticalScrollMode"):
+            self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        bar = self.verticalScrollBar()
+        self._scroll_target = bar.value()
+        self._scroll_animation = QPropertyAnimation(bar, b"value", self)
+        self._scroll_animation.setEasingCurve(QEasingCurve.OutQuint)
+        bar.sliderPressed.connect(self._stop_smooth_scroll)
+        bar.rangeChanged.connect(self._clamp_smooth_scroll)
+
+    def _stop_smooth_scroll(self):
+        self._scroll_animation.stop()
+        self._scroll_target = self.verticalScrollBar().value()
+
+    def _clamp_smooth_scroll(self, minimum, maximum):
+        self._scroll_target = max(minimum, min(maximum, self._scroll_target))
+
+    def smooth_scroll_to(self, value, duration=None):
+        bar = self.verticalScrollBar()
+        target = max(bar.minimum(), min(bar.maximum(), round(value)))
+        self._scroll_target = target
+        if not motion_enabled() or not self.isVisible() or target == bar.value():
+            self._scroll_animation.stop()
+            bar.setValue(target)
+            return target
+        distance = abs(target - bar.value())
+        self._scroll_animation.stop()
+        self._scroll_animation.setDuration(
+            duration or max(170, min(MOTION["scroll"], 150 + distance // 2)))
+        self._scroll_animation.setStartValue(bar.value())
+        self._scroll_animation.setEndValue(target)
+        self._scroll_animation.start()
+        return target
+
+    def wheelEvent(self, event):
+        if not motion_enabled() or event.modifiers() & Qt.ControlModifier:
+            return super().wheelEvent(event)
+        pixel = event.pixelDelta().y()
+        angle = event.angleDelta().y()
+        if event.modifiers() & Qt.ShiftModifier:
+            return super().wheelEvent(event)
+        if pixel:
+            # Trackpads already deliver a stream of small pixel deltas;
+            # applying them directly preserves the OS momentum curve.
+            self._stop_smooth_scroll()
+            bar = self.verticalScrollBar()
+            bar.setValue(max(bar.minimum(), min(bar.maximum(), bar.value() - pixel)))
+            self._scroll_target = bar.value()
+            event.accept()
+            return
+        if not angle:
+            return super().wheelEvent(event)
+        bar = self.verticalScrollBar()
+        if self._scroll_animation.state() != QPropertyAnimation.Running:
+            self._scroll_target = bar.value()
+        # One notch ≈ 1.5 catalog rows; fractional/high-resolution wheels
+        # scale proportionally instead of jumping a whole page.
+        self.smooth_scroll_to(self._scroll_target - angle * 84 / 120)
+        event.accept()
+
+    def keyPressEvent(self, event):
+        self._stop_smooth_scroll()
+        super().keyPressEvent(event)
+        self._scroll_target = self.verticalScrollBar().value()
+
+    def mousePressEvent(self, event):
+        self._stop_smooth_scroll()
+        super().mousePressEvent(event)
+
+
+class SmoothListView(SmoothScrolling, QListView):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._init_smooth_scrolling()
+        self.setUniformItemSizes(True)
+        self.setSpacing(2)
+
+
+class SmoothListWidget(SmoothScrolling, QListWidget):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._init_smooth_scrolling()
+
+    def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
+        if not index.isValid() or not motion_enabled() or not self.isVisible():
+            return super().scrollTo(index, hint)
+        rect = self.visualRect(index)
+        if not rect.isValid():
+            return super().scrollTo(index, hint)
+        bar = self.verticalScrollBar()
+        top = bar.value() + rect.top()
+        bottom = bar.value() + rect.bottom()
+        viewport = self.viewport().height()
+        if hint == QAbstractItemView.PositionAtTop:
+            target = top
+        elif hint == QAbstractItemView.PositionAtBottom:
+            target = bottom - viewport
+        elif hint == QAbstractItemView.PositionAtCenter:
+            target = top - (viewport - rect.height()) // 2
+        elif rect.top() < 0:
+            target = top
+        elif rect.bottom() > viewport:
+            target = bottom - viewport
+        else:
+            return
+        self.smooth_scroll_to(target, MOTION["select"])
+
+
+MODEL_CARD_ROLE = Qt.UserRole + 1
+
+
+class ModelCardDelegate(QStyledItemDelegate):
+    """Two-line premium model rows: name/size, capabilities, fit pill."""
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), 60)
+
+    def paint(self, painter, option, index):
+        data = index.data(MODEL_CARD_ROLE)
+        if not isinstance(data, dict):
+            return super().paint(painter, option, index)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(option.rect).adjusted(3, 3, -3, -3)
+        selected = bool(option.state & QStyle.State_Selected)
+        hovered = bool(option.state & QStyle.State_MouseOver)
+        if selected:
+            fill, edge = QColor(129, 230, 207, 38), QColor(129, 230, 207, 150)
+        elif hovered:
+            fill, edge = QColor(255, 255, 255, 18), QColor(207, 232, 255, 72)
+        else:
+            fill, edge = QColor(255, 255, 255, 8), QColor(207, 232, 255, 34)
+        painter.setBrush(fill)
+        painter.setPen(QPen(edge, 1))
+        painter.drawRoundedRect(rect, 13, 13)
+        if selected:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(THEME["accent"]))
+            painter.drawRoundedRect(QRectF(rect.left() + 7, rect.top() + 13, 3, 28), 1.5, 1.5)
+
+        fit_colors = {"fits": THEME["success"], "tight": THEME["warning"],
+                      "too_big": THEME["error"]}
+        fit_color = QColor(fit_colors.get(data.get("fit_key"), THEME["muted"]))
+        pill_font = QFont(option.font)
+        pill_font.setPixelSize(11)
+        pill_font.setBold(True)
+        pill_text = str(data.get("fit", ""))
+        pill_width = min(150, QFontMetrics(pill_font).horizontalAdvance(pill_text) + 30)
+        pill = QRectF(rect.right() - pill_width - 12, rect.top() + 8, pill_width, 20)
+        pill_fill = QColor(fit_color)
+        pill_fill.setAlpha(34 if selected else 24)
+        painter.setBrush(pill_fill)
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(pill, 10, 10)
+        painter.setBrush(fit_color)
+        painter.drawEllipse(QRectF(pill.left() + 8, pill.center().y() - 3, 6, 6))
+        painter.setFont(pill_font)
+        painter.setPen(fit_color)
+        painter.drawText(pill.adjusted(18, 0, -6, 0),
+                         Qt.AlignVCenter | Qt.AlignLeft, pill_text)
+
+        text_left = rect.left() + 18
+        text_right = pill.left() - 12
+        name_font = QFont(option.font)
+        name_font.setPixelSize(14)
+        name_font.setBold(True)
+        painter.setFont(name_font)
+        painter.setPen(QColor(THEME["text"]))
+        name = QFontMetrics(name_font).elidedText(
+            str(data.get("tag", "")), Qt.ElideRight, max(40, int(text_right - text_left - 78)))
+        painter.drawText(QRectF(text_left, rect.top() + 6, text_right - text_left, 22),
+                         Qt.AlignVCenter | Qt.AlignLeft, name)
+        size_font = QFont(option.font)
+        size_font.setPixelSize(12)
+        size_font.setBold(True)
+        painter.setFont(size_font)
+        painter.setPen(QColor(THEME["accent"] if selected else THEME["muted"]))
+        painter.drawText(QRectF(text_left, rect.top() + 6, text_right - text_left, 22),
+                         Qt.AlignVCenter | Qt.AlignRight, str(data.get("size", "")))
+
+        meta_font = QFont(option.font)
+        meta_font.setPixelSize(12)
+        painter.setFont(meta_font)
+        painter.setPen(QColor(THEME["muted"]))
+        meta = QFontMetrics(meta_font).elidedText(
+            str(data.get("meta", "")), Qt.ElideRight, max(40, int(rect.width() - 36)))
+        painter.drawText(QRectF(text_left, rect.top() + 30, rect.width() - 36, 20),
+                         Qt.AlignVCenter | Qt.AlignLeft, meta)
+        painter.restore()
+
+
 class MetricRing(QWidget):
     def __init__(self, color):
         super().__init__()
@@ -124,12 +328,57 @@ class MetricRing(QWidget):
 
 
 class GlassComboBox(QComboBox):
-    """Draw a consistent disclosure arrow, including in editable pickers."""
+    """Editable picker with pixel-smooth popup and a rotating disclosure."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.setMaxVisibleItems(12)
+        view = SmoothListView(self)
+        view.setMouseTracking(True)
+        self.setView(view)
+        self._arrow = 0.0
+        self._arrow_animation = QVariantAnimation(self)
+        self._arrow_animation.setDuration(MOTION["popup"])
+        self._arrow_animation.setEasingCurve(QEasingCurve.OutCubic)
+        self._arrow_animation.valueChanged.connect(self._set_arrow)
+        self._popup_animation = None
+
+    def _set_arrow(self, value):
+        self._arrow = float(value)
+        self.update()
+
+    def _animate_arrow(self, value):
+        self._arrow_animation.stop()
+        if motion_enabled() and self.isVisible():
+            self._arrow_animation.setStartValue(self._arrow)
+            self._arrow_animation.setEndValue(value)
+            self._arrow_animation.start()
+        else:
+            self._set_arrow(value)
+
+    def showPopup(self):
+        super().showPopup()
+        self._animate_arrow(1.0)
+        popup = self.view().window()
+        if motion_enabled() and popup is not self.window():
+            popup.setWindowOpacity(0.0)
+            self._popup_animation = QPropertyAnimation(popup, b"windowOpacity", self)
+            self._popup_animation.setDuration(MOTION["popup"])
+            self._popup_animation.setStartValue(0.0)
+            self._popup_animation.setEndValue(1.0)
+            self._popup_animation.setEasingCurve(QEasingCurve.OutCubic)
+            self._popup_animation.start()
+
+    def hidePopup(self):
+        super().hidePopup()
+        self._animate_arrow(0.0)
+
     def paintEvent(self, event):
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.translate(self.width() - 17, self.height() // 2)
+            painter.rotate(180 * self._arrow)
             pen = painter.pen()
             pen.setColor(QColor(THEME["muted"]))
             pen.setWidthF(1.6)

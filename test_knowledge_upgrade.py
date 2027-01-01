@@ -239,7 +239,8 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(stats["unchanged"], 1)
         data = storage.read_json(self.profile / "knowledge.json")
         self.assertEqual(data["version"], 2)
-        self.assertEqual(data["root"], str(self.folder_a))  # mirror kept
+        # Mirror kept, canonicalised (Windows 8.3 short names resolve).
+        self.assertEqual(Path(data["root"]), self.folder_a.resolve())
         self.assertEqual(data["files"], {"note.md": info.st_size})
 
     def test_incremental_stats_progress_and_deletion(self):

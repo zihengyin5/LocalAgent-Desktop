@@ -30,7 +30,8 @@ class CleanRecordTests(unittest.TestCase):
         record["result"] = "secret result"
         cleaned = task_history.clean_record(record, started=1, ended=2)
         self.assertEqual(set(cleaned),
-                         {"state", "calls", "events", "started", "ended"})
+                         {"state", "calls", "counts", "events",
+                          "started", "ended"})
         self.assertNotIn("secret", str(cleaned))
 
     def test_non_terminal_and_bad_counts_rejected(self):

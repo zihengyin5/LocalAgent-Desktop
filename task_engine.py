@@ -29,6 +29,10 @@ _TRANSITIONS = {
 }
 MAX_EVENTS = 200
 MAX_CALLS = 20
+# Wall-clock ceiling from creation, pause included.  Pausing
+# freezes the working deadline, but a task left paused for hours
+# must not resume with a fresh budget as if no time had passed.
+HARD_CAP_SECONDS = 3600
 # Only side-effect-free tools may be retried automatically, once.
 RETRYABLE = frozenset({"calculate", "web_search"})
 
@@ -62,6 +66,7 @@ class TaskEngine:
         self.calls_made = 0
         self.failures = 0
         self.successes = 0
+        self.denied = 0
         self._seen = {}
         self._lock = threading.RLock()
         self._paused_at = None
@@ -99,8 +104,11 @@ class TaskEngine:
         with self._lock:
             if self._paused_at is not None:
                 # Paused time does not consume the task deadline:
-                # shift it by the paused duration on resume.
-                self._deadline += self._clock() - self._paused_at
+                # shift it by the paused duration on resume, but
+                # never past the wall-clock hard cap.
+                self._deadline = min(
+                    self._deadline + self._clock() - self._paused_at,
+                    self._started + HARD_CAP_SECONDS)
                 self._paused_at = None
             self.pause_event.set()
             if self.state == "PAUSED":
@@ -115,13 +123,17 @@ class TaskEngine:
         return cancel is None or not cancel.is_set()
 
     def expired(self):
+        if self._clock() - self._started >= HARD_CAP_SECONDS:
+            return True  # hard cap applies even while paused
         if self._paused_at is not None:
-            return False  # deadline is frozen while paused
+            return False  # working deadline is frozen while paused
         return self._clock() >= self._deadline
 
     def remaining(self):
         now = self._paused_at if self._paused_at is not None else self._clock()
-        return max(0.0, self._deadline - now)
+        return max(0.0, min(self._deadline - now,
+                            self._started + HARD_CAP_SECONDS
+                            - self._clock()))
 
     def admit(self, name, args):
         """Gate one tool call. Returns (allowed, reason, fingerprint)."""
@@ -177,6 +189,12 @@ class TaskEngine:
                 return  # late results never rewrite a finished task
             if status == "ok":
                 self.successes += 1
+            elif status == "denied":
+                # A refusal is not a tool failure; keep it separate
+                # so history can tell "user said no" from "it broke".
+                # It still bars a COMPLETED finish via finish().
+                self.denied += 1
+                self.failures += 1
             else:
                 self.failures += 1
             self._log("result_" + str(status)[:20], name)
@@ -214,4 +232,10 @@ class TaskEngine:
         """Persistable summary: counts/states only, no arguments/results."""
         with self._lock:
             return {"state": self.state, "calls": self.calls_made,
+                    # admitted >= ok+failed+denied: an admitted call
+                    # may end withheld/cancelled with no result.
+                    "counts": {"admitted": self.calls_made,
+                               "ok": self.successes,
+                               "failed": self.failures - self.denied,
+                               "denied": self.denied},
                     "events": list(self.events[-MAX_EVENTS:])}

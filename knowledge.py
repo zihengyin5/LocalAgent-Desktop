@@ -208,12 +208,13 @@ def valid_index(data):
         ids = [lib["id"] for lib in libraries]
         if len(set(ids)) != len(ids) or data.get("active") not in ids:
             return False
-        active = libraries[ids.index(data["active"])]
-        # The top-level mirror must match the active library exactly.
-        return (data.get("root") == active["root"]
-                and data.get("files") == active["files"]
-                and data.get("mtimes") == active["mtimes"]
-                and data.get("limited") == active["limited"])
+        # The top-level mirror is derived data for older builds.
+        # A stale or corrupt mirror (older build rewrote the top
+        # level, partial edit) must not lock the whole knowledge
+        # base when the canonical libraries are intact: _normalize
+        # rebuilds the mirror from the active library and the
+        # repaired document is persisted on the next commit.
+        return True
     # Legacy single-library document. An empty root with no files is
     # the pre-v2 "nothing indexed yet" state, not corruption: locking
     # the whole knowledge base over it left no repair path.
@@ -237,7 +238,9 @@ def _normalize(data):
     if not data:
         libraries, active = [_empty_library()], "default"
     elif "libraries" in data:
-        return copy.deepcopy(data)
+        # Rebuild through _document so a stale/corrupt mirror (or
+        # smuggled extra keys) is dropped, never trusted.
+        return _document(copy.deepcopy(data["libraries"]), data["active"])
     else:
         lib = _empty_library()
         lib.update(root=data["root"], files=dict(data["files"]),
@@ -852,12 +855,15 @@ class KnowledgeIndex:
         self.last_stats = {}
         self.last_search_skipped = 0
         self.file = JsonFile(directory / "knowledge.json", {}, valid_index)
-        self._needs_persist = bool(self.file.data) \
-            and "libraries" not in self.file.data
+        self._needs_persist = False
         if not self.file.error:
-            # In-memory migration; persisted on the next commit so a
-            # legacy file is never rewritten just by opening the panel.
-            self.file.data = _normalize(self.file.data)
+            # In-memory migration/repair; persisted on the next
+            # commit so a legacy or mirror-damaged file is never
+            # rewritten just by opening the panel.
+            normalized = _normalize(self.file.data)
+            self._needs_persist = bool(self.file.data) \
+                and normalized != self.file.data
+            self.file.data = normalized
 
     # -- library management --------------------------------------------
     @property

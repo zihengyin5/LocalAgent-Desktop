@@ -438,6 +438,17 @@ class Window(QMainWindow):
         # deferred close and the turn-end success/memory commit must
         # all see a failed write instead of reporting false success.
         self._save_error = ""
+        # Whether the most recent save() call only queued an async
+        # write (True) or landed synchronously (False).  send() and
+        # tools_done() must not present a queued write as saved.
+        self._last_save_queued = False
+        # Tool-loop continuation deferred until its history write
+        # lands: None, or the partial flag for the failure finish.
+        self._deferred_tools = None
+        # (message, draft, chat_id, attached) for a send whose async
+        # write has not landed yet; rolled back on failure while the
+        # turn has produced nothing else.
+        self._unsaved_send = None
         self._pending_memory = []  # queue: slow saves must not drop turns
         self._last_metrics = ""
         self.update_manual = False
@@ -1309,6 +1320,7 @@ class Window(QMainWindow):
             and not self.prompt.composing
             and self.worker is None
             and self.tool_worker is None
+            and self._deferred_tools is None
             and self.services.pull is None
             and self.bootstrap_worker is None
             and (bool(self.model.currentText().strip()) or bool(memory.explicit(text)))
@@ -2210,6 +2222,7 @@ class Window(QMainWindow):
         (chat deletion, explicit remember) waits for any queued write
         and commits before returning.
         """
+        self._last_save_queued = False
         if self.readonly:
             self.setStatus(self.t[19], "warning")
             return False
@@ -2238,6 +2251,10 @@ class Window(QMainWindow):
                             return False
                         self._save_error = ""
                         self._land_pending_memory()
+                        return True
+                # A writer thread owns the snapshot now: queued, not
+                # yet saved.  Callers check _last_save_queued.
+                self._last_save_queued = True
             return True
         with self._save_condition:
             # A synchronous commit supersedes any queued snapshot and
@@ -2298,6 +2315,16 @@ class Window(QMainWindow):
                 timeout)
             return idle and not self._save_error
 
+    def _queued_save_failed(self):
+        """True when the last save() queued async and already failed.
+
+        The writer can finish before the caller regains the UI
+        thread; with nothing else queued, _save_error is that
+        write's outcome even though save_finished has not run yet.
+        """
+        return (self._last_save_queued and bool(self._save_error)
+                and not self._save_busy())
+
     def _save_failed(self, error):
         self.setStatus(self.t[16] + " · " + error, "error")
 
@@ -2318,20 +2345,66 @@ class Window(QMainWindow):
                 status += " · " + self._last_metrics
             self.setStatus(status, "warning" if warnings else "success")
 
+    def _rollback_unsaved_send(self):
+        """Undo a send whose async history write failed.
+
+        Only while the turn produced nothing else: the user message
+        is still last, no worker is running and the draft box is
+        empty.  Otherwise the history stays (a later full-state
+        save self-heals) and the error status is the honest signal.
+        """
+        pending, self._unsaved_send = self._unsaved_send, None
+        if pending is None:
+            return
+        message, draft, chat_id, attached = pending
+        if (self.worker is not None or self.tool_worker is not None
+                or not self.messages or self.messages[-1] is not message
+                or self.prompt.toPlainText().strip()):
+            return
+        self.messages.pop()
+        self.prompt.setPlainText(draft)
+        if attached:
+            self.attachments.add(chat_id)
+        self.render()
+
     def _save_finished(self):
         if self._save_busy():
             return  # a newer write is queued; its outcome decides
+        deferred, self._deferred_tools = self._deferred_tools, None
         if self._save_error:
             # History did not land: drop the deferred memory commit,
             # cancel any deferred close and stay open so the user can
             # fix the cause and retry instead of losing the chat.
             self._pending_memory = []
             self.closing = False
+            self._rollback_unsaved_send()
             self._save_failed(self._save_error)
+            if deferred is not None:
+                # The tool loop must not run further rounds on an
+                # unrecorded result: finish like a synchronous
+                # save failure in tools_done.
+                self._finish_task(ok=False, partial=deferred)
+                self.finish_turn()
+                self.stop.hide()
+                self.stop.setEnabled(True)
+                self.fail(self.status.text())
+                self.unlock()
             return
+        self._unsaved_send = None
         self._land_pending_memory()
         if self.closing:
             self.close()
+            return
+        if deferred is not None:
+            if self.computer.stop.is_set():
+                self._finish_task(partial=True, cancelled=True)
+                self.finish_turn()
+                self.stop.hide()
+                self.stop.setEnabled(True)
+                self.fail("cancelled")
+                self.unlock()
+                return
+            self.request(True)
 
     def confirm(self, text):
         box = QMessageBox(self)
@@ -2866,6 +2939,8 @@ class Window(QMainWindow):
         self.pending_answer, self.pending_calls = "", []
         self.render(preserve_scroll=True)
         saved = self.save()
+        if saved and self._queued_save_failed():
+            saved = False  # async write already failed; not saved
         if stopped or (not saved and not self.readonly):
             if not stopped:
                 self._finish_task(ok=False, partial=bool(worker.results))
@@ -2877,6 +2952,16 @@ class Window(QMainWindow):
             self.unlock()
             if self.closing:
                 self.close()
+            return
+        if self._last_save_queued and self._save_busy():
+            # Queued is not saved: defer the next tool round until
+            # the record of this one lands.  _save_finished resumes
+            # the loop, or finishes the turn honestly on failure.
+            # Controls stay locked; Stop cancels the continuation.
+            self._deferred_tools = bool(worker.results)
+            self.stop.show()
+            self.stop.setEnabled(True)
+            self.setStatus(self.words["saving_history"], "busy")
             return
         self.request(True)
 
@@ -3040,10 +3125,18 @@ class Window(QMainWindow):
         if not self.memory.enabled or attached:
             message["no_memory"] = True
         self.messages.append(message)
-        if not self.save() and not self.readonly:
+        saved = self.save()
+        if saved and self._queued_save_failed():
+            saved = False  # async write already failed; not sent
+        if not saved and not self.readonly:
             self.messages.pop()
             self.render()
             return
+        if self._last_save_queued and self._save_busy():
+            # Generation proceeds (memory/success stay deferred),
+            # but a failed write rolls the draft back instead of
+            # presenting an unsaved message as sent.
+            self._unsaved_send = (message, s, source, attached)
         self.attachments.discard(source)
         self.prompt.clear()
         self.render()

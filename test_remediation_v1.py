@@ -181,3 +181,236 @@ class I18nConsistencyTests(unittest.TestCase):
             self.assertEqual(len(set(counts.values())), 1, counts)
             for text in table.values():
                 self.assertNotIn("||", text)
+
+
+class MirrorFallbackTests(unittest.TestCase):
+    def test_corrupt_mirror_falls_back_to_libraries(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "docs"
+            root.mkdir()
+            (root / "note.md").write_text("alpha beta")
+            index = knowledge.KnowledgeIndex(Path(folder))
+            index.rebuild(str(root))
+            path = Path(folder) / "knowledge.json"
+            data = json.loads(path.read_text())
+            # Simulate an older build / partial edit corrupting only
+            # the derived top-level mirror.
+            data["root"] = "/nonexistent"
+            data["files"] = {"ghost.md": 3}
+            data["limited"] = True
+            path.write_text(json.dumps(data))
+            reopened = knowledge.KnowledgeIndex(Path(folder))
+            self.assertEqual(reopened.file.error, "")
+            self.assertEqual(reopened.root, str(root.resolve())
+                             if str(root) != reopened.root else str(root))
+            self.assertTrue(reopened.search("alpha"))
+            self.assertTrue(reopened._needs_persist)
+            # Next commit persists the repaired mirror.
+            reopened.select_library(reopened.active_id)
+            repaired = json.loads(path.read_text())
+            self.assertEqual(repaired["root"], reopened.root)
+            self.assertNotIn("ghost.md", repaired["files"])
+
+    def test_corrupt_libraries_still_rejected(self):
+        self.assertFalse(knowledge.valid_index(
+            {"version": 2, "active": "default",
+             "libraries": [{"id": "default"}], "root": "", "files": {},
+             "mtimes": {}, "limited": False}))
+
+
+class TaskCountsTests(unittest.TestCase):
+    def test_counts_split_admitted_ok_failed_denied(self):
+        import task_engine
+        import task_history
+        e = task_engine.TaskEngine()
+        e.transition("RUNNING")
+        for name in ("calculate", "web_search", "web_fetch"):
+            self.assertTrue(e.admit(name, {})[0])
+        e.note_result("calculate", "ok")
+        e.note_result("web_search", "denied")
+        e.note_result("web_fetch", "failed")
+        self.assertEqual(e.finish(partial=True), "PARTIAL")
+        record = e.record()
+        self.assertEqual(record["counts"],
+                         {"admitted": 3, "ok": 1, "failed": 1,
+                          "denied": 1})
+        cleaned = task_history.clean_record(record, started=1, ended=2)
+        self.assertEqual(cleaned["counts"], record["counts"])
+        self.assertTrue(task_history.valid_history([cleaned]))
+        # Records written before counts existed still load.
+        legacy = {k: v for k, v in cleaned.items() if k != "counts"}
+        self.assertTrue(task_history.valid_history([legacy]))
+        for bad_counts in (
+                {"admitted": 2, "ok": 1, "failed": 1, "denied": 1},
+                {"admitted": 3, "ok": 3, "failed": 1, "denied": 0},
+                {"admitted": 3, "ok": 1, "failed": 1, "denied": 1,
+                 "prompt": "x"}):
+            bad = dict(record, counts=bad_counts)
+            self.assertIsNone(
+                task_history.clean_record(bad, started=1, ended=2))
+
+
+class DeadlineHardCapTests(unittest.TestCase):
+    def test_pause_cannot_extend_past_hard_cap(self):
+        import task_engine
+        now = [0.0]
+        e = task_engine.TaskEngine(deadline_seconds=600,
+                                   clock=lambda: now[0])
+        e.transition("RUNNING")
+        now[0] = 10.0
+        self.assertTrue(e.pause())
+        now[0] = task_engine.HARD_CAP_SECONDS + 1
+        self.assertTrue(e.expired())  # even while paused
+        self.assertEqual(e.remaining(), 0.0)
+        e.resume()
+        self.assertTrue(e.expired())
+        self.assertFalse(e.admit("calculate", {})[0])
+
+
+class StreamSemaphoreCancelTests(unittest.TestCase):
+    def test_cancel_while_waiting_for_reader_slot(self):
+        import threading
+        import time
+        for _ in range(4):
+            self.assertTrue(core._readers.acquire(timeout=1))
+        cancel = threading.Event()
+        timer = threading.Timer(0.3, cancel.set)
+        try:
+            timer.start()
+            started = time.monotonic()
+            with self.assertRaises(core.StreamCancelled):
+                list(core._stream("/api/chat", {}, cancel=cancel))
+            self.assertLess(time.monotonic() - started, 1.5)
+        finally:
+            timer.cancel()
+            for _ in range(4):
+                core._readers.release()
+
+
+class AsyncSaveDeferralTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        require_qt()
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import main
+        self.main = main
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        p = patch.object(main, "STORE", self.dir / "chat.json")
+        p.start()
+        self.addCleanup(p.stop)
+        self.w = main.Window()
+        self.addCleanup(self._close)
+
+    def _close(self):
+        self.w.flush_save(5)
+        self.w.close()
+        self.app.processEvents()
+
+    def _until(self, condition, timeout=10):
+        import time
+        end = time.monotonic() + timeout
+        while not condition() and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def _fake_tool_worker(self):
+        import threading
+        worker = unittest.mock.Mock()
+        worker.results = [dict(role="tool", tool_name="calculate",
+                               content="2")]
+        worker.calls = [("calculate", {})]
+        worker.cancel_event = threading.Event()
+        worker.error = ""
+        return worker
+
+    def _prime_large_history(self):
+        self.w.SAVE_ASYNC_CHARS = 10
+        self.w.chats = [[dict(role="user", content="x" * 500)]]
+        self.w.states = [core.conversation()]
+        self.w.index = 0
+        self.w.messages = self.w.chats[0]
+        self.w.drafts = [""]
+        self.w.pending_answer = ""
+        self.w.pending_calls = [dict(role="assistant", content="")]
+
+    def test_tools_done_defers_until_save_lands(self):
+        import threading
+        self._prime_large_history()
+        self.w.lock()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real_save = core.save
+
+        def blocking_save(path, chats, states=None):
+            gate.wait(10)
+            real_save(path, chats, states)
+
+        with patch.object(core, "save", side_effect=blocking_save), \
+                patch.object(self.w, "request") as request:
+            self.w.tool_worker = self._fake_tool_worker()
+            self.w.tools_done()
+            # Queued is not saved: next round must wait.
+            request.assert_not_called()
+            self.assertIsNotNone(self.w._deferred_tools)
+            self.assertFalse(self.w.canSend("again"))
+            gate.set()
+            self._until(lambda: request.called)
+            request.assert_called_once_with(True)
+
+    def test_tools_done_save_failure_finishes_honestly(self):
+        import threading
+        self._prime_large_history()
+        self.w.lock()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def failing_save(path, chats, states=None):
+            gate.wait(10)
+            raise OSError("disk full")
+
+        with patch.object(core, "save", side_effect=failing_save), \
+                patch.object(self.w, "request") as request:
+            self.w.tool_worker = self._fake_tool_worker()
+            self.w.tools_done()
+            self.assertIsNotNone(self.w._deferred_tools)
+            gate.set()
+            self._until(lambda: self.w._deferred_tools is None
+                        and not self.w._controls_locked)
+            request.assert_not_called()
+            self.assertIn("disk full", self.w.status.text())
+        self.assertTrue(self.w.save(sync=True))  # land for cleanup
+
+    def test_unsaved_send_rolls_back_draft(self):
+        message = dict(role="user", content="hello unsaved")
+        self.w.messages = [message]
+        self.w.chats = [self.w.messages]
+        self.w._unsaved_send = (message, "hello unsaved",
+                                self.w.states[0]["id"], False)
+        self.w._save_error = "disk full"
+        self.w._save_finished()
+        self.assertEqual(self.w.messages, [])
+        self.assertEqual(self.w.prompt.toPlainText(), "hello unsaved")
+        self.assertIn("disk full", self.w.status.text())
+        self.w.prompt.clear()
+        self.w._save_error = ""
+
+    def test_progressed_send_is_not_rolled_back(self):
+        message = dict(role="user", content="q")
+        answer = dict(role="assistant", content="a")
+        self.w.messages = [message, answer]
+        self.w.chats = [self.w.messages]
+        self.w._unsaved_send = (message, "q",
+                                self.w.states[0]["id"], False)
+        self.w._save_error = "disk full"
+        self.w._save_finished()
+        self.assertEqual(self.w.messages, [message, answer])
+        self.assertEqual(self.w.prompt.toPlainText(), "")
+        self.w._save_error = ""

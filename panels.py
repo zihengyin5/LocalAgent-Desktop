@@ -69,6 +69,8 @@ LABELS = {
     "kb_skipped": ("{n} indexed file(s) could not be read and were skipped",
                    "{n} 个已索引文件无法读取，已跳过",
                    "読み取れない索引済みファイル {n} 件をスキップしました"),
+    "saving_history": ("Saving history…", "正在保存记录…",
+                       "履歴を保存しています…"),
     "attachment_truncated": ("File is larger than 64 KiB; only the first 64 KiB was added to the draft",
                              "文件超过 64 KiB，仅将前 64 KiB 加入草稿",
                              "ファイルが 64 KiB を超えるため、先頭 64 KiB のみ下書きに追加しました"),
@@ -1126,6 +1128,11 @@ class TaskPanel(Panel):
         if not 0 <= row < len(records):
             return
         lines = []
+        counts = records[row].get("counts")
+        if counts:
+            lines.append(
+                f"admitted {counts['admitted']} · ok {counts['ok']} · "
+                f"failed {counts['failed']} · denied {counts['denied']}")
         for event in records[row]["events"]:
             detail = (" · " + event["detail"]) if event["detail"] else ""
             lines.append(f"+{event['t']:.1f}s  {event['kind']}{detail}")

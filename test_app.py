@@ -215,7 +215,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(w.close)
         w.prompt.setDraft("keep")
         with patch.object(main.QFileDialog, "getOpenFileName", return_value=("link.txt", "")) as pick, \
-                patch.object(core, "read_file", side_effect=ValueError("link denied")) as read:
+                patch.object(core, "read_file_excerpt", side_effect=ValueError("link denied")) as read:
             w.file()
         self.assertTrue(pick.call_args.kwargs["options"] & main.QFileDialog.Option.DontResolveSymlinks)
         read.assert_called_once_with("link.txt")

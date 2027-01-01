@@ -75,9 +75,25 @@ def clean_record(record, started=None, ended=None):
         return None
     if ended < started or ended - started > 86400:
         return None
-    return {"state": state, "calls": calls, "events": cleaned,
-            "started": round(float(started), 3),
-            "ended": round(float(ended), 3)}
+    result = {"state": state, "calls": calls, "events": cleaned,
+              "started": round(float(started), 3),
+              "ended": round(float(ended), 3)}
+    counts = record.get("counts")
+    if counts is not None:
+        # Optional for records written before counts existed; when
+        # present it must be exact, consistent with calls, and
+        # carry nothing beyond the four tallies.
+        if not isinstance(counts, dict) \
+                or set(counts) != {"admitted", "ok", "failed", "denied"} \
+                or any(not isinstance(v, int) or isinstance(v, bool)
+                       or not 0 <= v <= MAX_CALLS
+                       for v in counts.values()) \
+                or counts["admitted"] != calls \
+                or counts["ok"] + counts["failed"] + counts["denied"] \
+                > counts["admitted"]:
+            return None
+        result["counts"] = dict(counts)
+    return result
 
 
 def valid_history(data):

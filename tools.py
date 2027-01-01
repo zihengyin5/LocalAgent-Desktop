@@ -173,7 +173,8 @@ def specs(web_enabled=False, mcp_specs=(), desktop_enabled=False):
     return tools
 
 
-def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=None):
+def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=None,
+             engine=None):
     """Serial UI decisions. Never trust a name, flag or approval from the model."""
     if not 0 <= rounds < 4 or not 1 <= len(calls) <= 4:
         raise ToolError("Tool round limit reached")
@@ -182,10 +183,14 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
     for name, args in calls:
         if cancel.is_set():
             break
+        if engine is not None and not engine.wait_if_paused(cancel):
+            break
         result = "Permission denied by user"
         try:
             if name not in allowed:
                 result = "Permission denied: tool unavailable"
+            elif engine is not None and not (gate := engine.admit(name, args))[0]:
+                result = "Permission denied: " + gate[1]
             elif name.startswith("desktop_"):
                 if computer is not None:
                     result = computer.run(name[8:], args, approve, cancel)
@@ -195,8 +200,20 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                 text = describe(name, args, manager)
                 if name == "calculate":
                     text = "calculate\n" + text
+                if engine is not None:
+                    engine.note("approval", name)
                 if approve(text, None) and not cancel.is_set():
-                    result = _execute(name, args, manager, cancel)
+                    try:
+                        result = _execute(name, args, manager, cancel)
+                    except Exception:
+                        # One automatic retry, side-effect-free tools only.
+                        # Desktop/MCP/web_fetch are never replayed.
+                        from task_engine import RETRYABLE
+                        if name not in RETRYABLE or cancel.is_set():
+                            raise
+                        if engine is not None:
+                            engine.note("retry", name)
+                        result = _execute(name, args, manager, cancel)
         except (desktop.Denied, ToolError) as exc:
             result = "Permission denied: " + str(exc)
         except Exception:

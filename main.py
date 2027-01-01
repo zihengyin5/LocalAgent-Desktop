@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import memory, skills, tools as toolreg
+import memory, skills, task_engine, tools as toolreg
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
 from glass_widgets import (
@@ -169,13 +169,14 @@ class ToolWorker(QThread):
 
     needs = Signal(str, object)
 
-    def __init__(self, calls, offered, rounds, manager, computer):
+    def __init__(self, calls, offered, rounds, manager, computer, engine=None):
         super().__init__()
         self.calls = calls
         self.offered = offered
         self.rounds = rounds
         self.manager = manager
         self.computer = computer
+        self.engine = engine or task_engine.TaskEngine()
         self.cancel_event = threading.Event()
         self.decision = threading.Event()
         self.approved = False
@@ -196,8 +197,11 @@ class ToolWorker(QThread):
 
     def run(self):
         try:
+            if self.engine.state == "QUEUED":
+                self.engine.transition("RUNNING")
             self.results = toolreg.dispatch(self.calls, self.offered, self.rounds, self.ask,
-                                            self.cancel_event, self.manager, self.computer)
+                                            self.cancel_event, self.manager, self.computer,
+                                            engine=self.engine)
         except toolreg.ToolError:
             self.cancel_event.set()
 
@@ -419,6 +423,7 @@ class Window(QMainWindow):
         self.turn_specs = []
         self.tool_worker = None
         self.tool_rounds = 0
+        self.task_engine = None
         self.pending_answer = ""
         self.pending_calls = []
         self.skills = skills.Registry(self.directory)
@@ -2034,8 +2039,11 @@ class Window(QMainWindow):
                         calls = [toolreg.parse_call(call) for call in worker.calls]
                         self.pending_answer = answer
                         self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
+                        if self.tool_rounds == 0 or self.task_engine is None:
+                            self.task_engine = task_engine.TaskEngine()
                         self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
-                                                      self.mcp_manager, self.computer)
+                                                      self.mcp_manager, self.computer,
+                                                      engine=self.task_engine)
                         self.worker = None
                         self.tool_worker.needs.connect(self.approve_tool)
                         self.tool_worker.finished.connect(self.tools_done)

@@ -1,0 +1,156 @@
+"""Unified agent task engine: state machine, event log and hard limits.
+
+Pure logic, no Qt and no I/O, so it is unit-testable everywhere.
+The UI/model never decide permissions here; this module only tracks
+lifecycle, deduplicates identical tool calls, enforces a total
+deadline / call budget and records a capped, redacted event log.
+"""
+import hashlib
+import json
+import threading
+import time
+
+STATES = ("QUEUED", "PLANNING", "RUNNING", "WAITING_APPROVAL", "PAUSED",
+          "CANCELLING", "VERIFYING", "COMPLETED", "PARTIAL", "FAILED",
+          "CANCELLED", "INTERRUPTED")
+TERMINAL = frozenset({"COMPLETED", "PARTIAL", "FAILED", "CANCELLED",
+                      "INTERRUPTED"})
+_TRANSITIONS = {
+    "QUEUED": {"PLANNING", "RUNNING", "CANCELLING", "FAILED"},
+    "PLANNING": {"RUNNING", "WAITING_APPROVAL", "PAUSED", "CANCELLING",
+                 "FAILED"},
+    "RUNNING": {"WAITING_APPROVAL", "PAUSED", "VERIFYING", "CANCELLING",
+                "COMPLETED", "PARTIAL", "FAILED", "INTERRUPTED"},
+    "WAITING_APPROVAL": {"RUNNING", "PAUSED", "CANCELLING", "FAILED",
+                         "INTERRUPTED"},
+    "PAUSED": {"RUNNING", "CANCELLING", "FAILED", "INTERRUPTED"},
+    "CANCELLING": {"CANCELLED", "PARTIAL", "FAILED"},
+    "VERIFYING": {"COMPLETED", "PARTIAL", "FAILED", "CANCELLING"},
+}
+MAX_EVENTS = 200
+MAX_CALLS = 20
+# Only side-effect-free tools may be retried automatically, once.
+RETRYABLE = frozenset({"calculate", "web_search"})
+
+
+class TaskError(ValueError):
+    pass
+
+
+def fingerprint(name, args):
+    """Stable identity of a tool call; never stores the raw arguments."""
+    try:
+        payload = json.dumps(args, ensure_ascii=False, sort_keys=True,
+                             allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        payload = repr(type(args))
+    return hashlib.sha256((name + "\0" + payload).encode("utf8")).hexdigest()
+
+
+class TaskEngine:
+    def __init__(self, deadline_seconds=600, max_calls=MAX_CALLS, clock=None):
+        if not 0 < deadline_seconds <= 3600:
+            raise TaskError("Invalid deadline")
+        if not 1 <= max_calls <= MAX_CALLS:
+            raise TaskError("Invalid call budget")
+        self._clock = clock or time.monotonic
+        self._started = self._clock()
+        self._deadline = self._started + deadline_seconds
+        self.max_calls = max_calls
+        self.state = "QUEUED"
+        self.events = []
+        self.calls_made = 0
+        self._seen = {}
+        self._lock = threading.Lock()
+        self.pause_event = threading.Event()
+        self.pause_event.set()  # set = running, clear = paused
+        self._log("created", "")
+
+    def _log(self, kind, detail):
+        # Detail is a tool name / state only: never arguments or results,
+        # so the log is safe to persist and show in a privacy centre.
+        self.events.append({"t": round(self._clock() - self._started, 3),
+                            "kind": kind, "detail": str(detail)[:80]})
+        del self.events[:-MAX_EVENTS]
+
+    def transition(self, state):
+        with self._lock:
+            if state == self.state:
+                return self.state
+            if state not in _TRANSITIONS.get(self.state, set()):
+                raise TaskError(f"Invalid transition {self.state}->{state}")
+            self.state = state
+            self._log("state", state)
+            return state
+
+    def pause(self):
+        if self.state in TERMINAL:
+            return False
+        self.pause_event.clear()
+        if self.state in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
+            self.transition("PAUSED")
+        return True
+
+    def resume(self):
+        self.pause_event.set()
+        if self.state == "PAUSED":
+            self.transition("RUNNING")
+        return True
+
+    def wait_if_paused(self, cancel=None, timeout=0.2):
+        """Cooperative pause: block between steps until resumed/cancelled."""
+        while not self.pause_event.wait(timeout):
+            if cancel is not None and cancel.is_set():
+                return False
+            if self.expired():
+                return False
+        return cancel is None or not cancel.is_set()
+
+    def expired(self):
+        return self._clock() >= self._deadline
+
+    def remaining(self):
+        return max(0.0, self._deadline - self._clock())
+
+    def admit(self, name, args):
+        """Gate one tool call. Returns (allowed, reason, fingerprint)."""
+        fp = fingerprint(name, args)
+        with self._lock:
+            if self.state in TERMINAL:
+                return False, "task finished", fp
+            if self.expired():
+                self._log("deadline", name)
+                return False, "task deadline exceeded", fp
+            if fp in self._seen:
+                self._log("duplicate", name)
+                return False, "duplicate tool call blocked", fp
+            if self.calls_made >= self.max_calls:
+                self._log("budget", name)
+                return False, "tool call budget exceeded", fp
+            self._seen[fp] = name
+            self.calls_made += 1
+            self._log("call", name)
+            return True, "", fp
+
+    def note(self, kind, detail=""):
+        with self._lock:
+            self._log(kind, detail)
+
+    def finish(self, ok=True, partial=False):
+        target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
+        if self.state in TERMINAL:
+            return self.state
+        if self.state == "QUEUED":
+            self.transition("RUNNING")
+        if self.state == "PAUSED":
+            self.resume()
+        if self.state == "WAITING_APPROVAL":
+            self.transition("RUNNING")
+        if self.state == "CANCELLING":
+            target = "PARTIAL" if partial else "CANCELLED"
+        return self.transition(target)
+
+    def record(self):
+        """Persistable summary: counts/states only, no arguments/results."""
+        return {"state": self.state, "calls": self.calls_made,
+                "events": list(self.events[-MAX_EVENTS:])}

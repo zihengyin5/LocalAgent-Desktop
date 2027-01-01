@@ -270,6 +270,12 @@ def _read_bytes(root, name, size):
     # Recheck every component on search, including after an index reload.
     if not safe_relative(name):
         return None
+    try:
+        if visible(root) is None:
+            return None  # root itself is a link/reparse point
+        resolved_root = root.resolve(strict=True)
+    except OSError:
+        return None
     path = root
     for part in Path(name).parts:
         path = path / part
@@ -279,7 +285,7 @@ def _read_bytes(root, name, size):
     if not stat.S_ISREG(info.st_mode) or info.st_size != size \
             or size > file_limit(name):
         return None
-    if not path.resolve(strict=True).is_relative_to(root):
+    if not path.resolve(strict=True).is_relative_to(resolved_root):
         return None
     if os.name == "posix":
         # Traverse by descriptor to prevent component swaps between lstat and open.
@@ -299,7 +305,7 @@ def _read_bytes(root, name, size):
     with stream:
         opened = os.fstat(stream.fileno())
         if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
-                or opened.st_nlink != 1 or not path.resolve(strict=True).is_relative_to(root)):
+                or opened.st_nlink != 1 or not path.resolve(strict=True).is_relative_to(resolved_root)):
             return None
         raw = stream.read(size + 1)
     return raw if len(raw) == size else None

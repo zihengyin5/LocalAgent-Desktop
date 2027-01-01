@@ -18,7 +18,7 @@ class HashAnchorTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.script = pathlib.Path(self.dir.name) / "server.py"
-        self.script.write_text(SERVER)
+        self.script.write_bytes(SERVER.encode())
         self.cfg = {"command": sys.executable, "args": [str(self.script)]}
 
     def test_review_shows_command_and_script_sha256(self):
@@ -37,7 +37,7 @@ class HashAnchorTests(unittest.TestCase):
         info = self.script.stat()
         swapped = SERVER.replace("pass", "pazz")  # same length
         self.assertEqual(len(swapped), len(SERVER))
-        self.script.write_text(swapped)
+        self.script.write_bytes(swapped.encode())
         os.utime(self.script, ns=(info.st_atime_ns, info.st_mtime_ns))
         with patch.object(mcp.subprocess, "Popen") as launch, \
                 self.assertRaises(mcp.McpError):
@@ -108,7 +108,7 @@ class CwdTests(unittest.TestCase):
     def test_default_cwd_is_dedicated_not_app_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = pathlib.Path(tmp) / "server.py"
-            script.write_text(SERVER)
+            script.write_bytes(SERVER.encode())
             cfg = {"command": sys.executable, "args": [str(script)]}
             review = mcp.McpClient("cwdtest", cfg).review()
             data = json.loads(review.split("\n", 1)[1])

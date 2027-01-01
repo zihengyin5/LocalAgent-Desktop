@@ -1410,7 +1410,7 @@ class KnowledgeValidationTests(TempDirCase):
     def test_read_bytes_refusals(self):
         root = self.path / "docs"
         root.mkdir()
-        (root / "a.txt").write_text("hello", encoding="utf-8")
+        (root / "a.txt").write_bytes(b"hello")
         self.assertIsNone(knowledge._read_bytes(root, "../a.txt", 5))
         self.assertIsNone(knowledge._read_bytes(root, ".hidden.txt", 5))
         self.assertIsNone(knowledge._read_bytes(root, "a.exe", 5))

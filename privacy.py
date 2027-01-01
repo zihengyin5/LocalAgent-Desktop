@@ -1,6 +1,13 @@
-"""Best-effort filters for common secrets, never a substitute for user review."""
+"""Best-effort filters for common secrets, never a substitute for user review.
+
+Also hosts the privacy-centre inventory: file names, sizes, counts and
+switch states only. It stats profile files but never opens them, so no
+chat, memory or credential content can leak into the aggregate."""
+import os
 import re
+import stat
 import unicodedata
+from pathlib import Path
 from urllib.parse import unquote_plus
 
 # Strong keywords name a credential by themselves, so a following value is
@@ -67,3 +74,64 @@ def visible(text):
         if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") and c not in "\n\t"
         else c
         for c in text)
+
+
+# Every file the app keeps in the local profile directory. The privacy
+# centre lists exactly these; unknown files are not probed or shown.
+PROFILE_FILES = (
+    "chat.json", "memory.json", "settings.json", "embeddings.json",
+    "knowledge.json", "skills.json", "mcp.json", "desktop-log.json",
+    "tasks.json", "update.json",
+)
+
+
+def _clean_counts(values):
+    result = {}
+    for key, value in (values or {}).items():
+        if (isinstance(key, str) and 0 < len(key) <= 64
+                and type(value) is int and value >= 0):
+            result[key] = value
+    return result
+
+
+def _clean_switches(values):
+    return {key: value for key, value in (values or {}).items()
+            if isinstance(key, str) and 0 < len(key) <= 64
+            and type(value) is bool}
+
+
+def inventory(directory, counts=None, switches=None):
+    """Aggregate local-storage facts without reading any file content.
+
+    Returns {"files": [{"name", "size"}], "total_bytes", "counts",
+    "switches"} where size is None for a missing file or anything that
+    is not a plain regular file (links are never followed). Counts and
+    switches are sanitised to plain ints/bools, so callers cannot smuggle
+    text content into the report through them."""
+    directory = Path(directory)
+    files = []
+    total = 0
+    for name in PROFILE_FILES:
+        size = None
+        try:
+            info = os.lstat(directory / name)
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
+            size = info.st_size
+            total += size
+        files.append({"name": name, "size": size})
+    return {"files": files, "total_bytes": total,
+            "counts": _clean_counts(counts),
+            "switches": _clean_switches(switches)}
+
+
+def format_bytes(size):
+    """Human size for the privacy centre; None (missing) stays explicit."""
+    if size is None:
+        return "—"
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024

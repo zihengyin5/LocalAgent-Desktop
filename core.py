@@ -713,16 +713,36 @@ def chat_title(chat, state=None, fallback="New chat"):
     return first.strip()[:256] or fallback
 
 
-def chat_matches(chat, state, needle):
+CHAT_VIEWS = ("all", "favorites", "archived")
+
+
+def chat_in_view(state, view):
+    """Sidebar library view membership (v1.0).
+
+    "favorites"/"archived" are explicit views, so they show their chats
+    even when also archived/favorited; "all" defers to the search rule
+    in chat_matches (archived hidden until searched)."""
+    state = state or {}
+    if view == "favorites":
+        return bool(state.get("favorite"))
+    if view == "archived":
+        return bool(state.get("archived"))
+    return True
+
+
+def chat_matches(chat, state, needle, view="all"):
     """Full-text history search: title + every message body.
 
     Case-insensitive substring (works for CJK without tokenisation).
-    Empty needle matches everything not archived; archived chats only
-    surface when the user actually searches, so the sidebar stays clean
-    without hiding data."""
+    Empty needle matches everything not archived in the "all" view;
+    archived chats only surface there when the user actually searches,
+    so the sidebar stays clean without hiding data. The favorites and
+    archived views narrow first, then the same search applies."""
+    if not chat_in_view(state, view):
+        return False
     needle = (needle or "").strip().casefold()
     if not needle:
-        return not (state and state.get("archived"))
+        return view != "all" or not (state and state.get("archived"))
     if needle in chat_title(chat, state, "").casefold():
         return True
     return any(needle in str(m.get("content", "")).casefold() for m in chat)

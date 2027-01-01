@@ -106,6 +106,13 @@ class MemoryStore:
             and d.get("language") in (None, "中文", "English", "日本語")
             and d.get("theme") in (None, "auto", "dark", "light")
             and (d.get("model") is None or valid_text(d["model"], 512))
+            and (d.get("model_favorites") is None
+                 or (isinstance(d["model_favorites"], list)
+                     and len(d["model_favorites"]) <= 200
+                     and all(valid_text(t, 512)
+                             for t in d["model_favorites"])
+                     and len(set(d["model_favorites"]))
+                     == len(d["model_favorites"])))
             and (d.get("memory_tombstones") is None
                  or (isinstance(d["memory_tombstones"], list)
                      and len(d["memory_tombstones"]) <= 10000
@@ -165,6 +172,32 @@ class MemoryStore:
         value = value.strip() if isinstance(value, str) else ""
         if value and len(value) <= 512 and value != self.model:
             self.settings.commit(dict(self.settings.data, model=value))
+
+    @property
+    def model_favorites(self):
+        """Favorited catalog model tags, persisted in settings.json
+        (DPAPI-encrypted at rest on Windows via JsonFile)."""
+        if self.settings.error:
+            return []
+        return list(self.settings.data.get("model_favorites") or [])
+
+    def toggle_model_favorite(self, tag):
+        """Flip one catalog favorite; returns True when now favorited."""
+        tag = tag.strip() if isinstance(tag, str) else ""
+        if not valid_text(tag, 512):
+            raise ValueError("Invalid model tag")
+        favorites = self.model_favorites
+        if tag in favorites:
+            favorites.remove(tag)
+            now = False
+        else:
+            if len(favorites) >= 200:
+                raise ValueError("Too many favorite models")
+            favorites.append(tag)
+            now = True
+        self.settings.commit(
+            dict(self.settings.data, model_favorites=sorted(favorites)))
+        return now
 
     @property
     def theme(self):

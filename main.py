@@ -23,7 +23,7 @@ import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, u
 from html import escape
 import memory, skills, task_engine, task_history, tools as toolreg
 from mcp import McpConfig, McpManager
-from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, approval_dialog
+from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, PrivacyPanel, approval_dialog
 from glass_widgets import (
     GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, SmoothListWidget, line_icon, shadow,
 )
@@ -505,7 +505,12 @@ class Window(QMainWindow):
         self.desktopButton.clicked.connect(lambda: self.panel(DesktopPanel))
         self.tasksButton = QPushButton()
         self.tasksButton.clicked.connect(lambda: self.panel(TaskPanel))
-        for button in (self.mcpButton, self.desktopButton, self.tasksButton):
+        self.privacyButton = QPushButton()
+        self.privacyButton.clicked.connect(lambda: self.panel(PrivacyPanel))
+        # Four compact buttons share one row: no extra sidebar height,
+        # so the 800x600 minimum stays reachable.
+        for button in (self.mcpButton, self.desktopButton, self.tasksButton,
+                       self.privacyButton):
             button.setObjectName("compactBtn")
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -513,6 +518,7 @@ class Window(QMainWindow):
         controls.addWidget(self.mcpButton)
         controls.addWidget(self.desktopButton)
         controls.addWidget(self.tasksButton)
+        controls.addWidget(self.privacyButton)
         side.addLayout(controls)
         skill_row = QHBoxLayout()
         self.skill = GlassComboBox()
@@ -529,7 +535,17 @@ class Window(QMainWindow):
         side.addWidget(self.planToggle)
         self.historyLabel = QLabel()
         self.historyLabel.setObjectName("sectionTitle")
-        side.addWidget(self.historyLabel)
+        # Library view switch shares the label row (no extra height).
+        self.history_view = "all"
+        self.historyView = GlassComboBox()
+        self.historyView.setFixedHeight(28)
+        self.historyView.setMinimumWidth(0)
+        self.historyView.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.historyView.currentIndexChanged.connect(self._history_view_changed)
+        history_head = QHBoxLayout()
+        history_head.addWidget(self.historyLabel, 1)
+        history_head.addWidget(self.historyView, 1)
+        side.addLayout(history_head)
         self.historyFilter = QLineEdit()
         self.historyFilter.setObjectName("historyFilter")
         self.historyFilter.setFixedHeight(28)
@@ -1532,6 +1548,9 @@ class Window(QMainWindow):
         self.tasksButton.setText(self.words["tasks"])
         self.tasksButton.setToolTip(self.words["task_history"])
         self.tasksButton.setAccessibleName(self.words["task_history"])
+        self.privacyButton.setText(self.words["privacy_short"])
+        self.privacyButton.setToolTip(self.words["privacy"])
+        self.privacyButton.setAccessibleName(self.words["privacy"])
         self.pause.setText(self.words["task_resume"]
                            if self.task_engine is not None
                            and self.task_engine.state == "PAUSED"
@@ -1572,6 +1591,13 @@ class Window(QMainWindow):
         self.toggleSidebar.setToolTip(self.extra[17])
         self.toggleSidebar.setAccessibleName(self.extra[17])
         self.historyLabel.setText(t[25])
+        with QSignalBlocker(self.historyView):
+            self.historyView.clear()
+            for view in core.CHAT_VIEWS:
+                self.historyView.addItem(self.words["view_" + view], view)
+            self.historyView.setCurrentIndex(
+                max(0, self.historyView.findData(self.history_view)))
+        self.historyView.setAccessibleName(self.words["view_" + self.history_view])
         self.historyFilter.setPlaceholderText(self.words["history_filter"])
         self.historyFilter.setAccessibleName(self.words["history_filter"])
         self.history.setAccessibleName(t[25])
@@ -1647,12 +1673,19 @@ class Window(QMainWindow):
         else:
             bar.setValue(bar.maximum())
 
+    def _history_view_changed(self, _index):
+        view = self.historyView.currentData()
+        if view in core.CHAT_VIEWS:
+            self.history_view = view
+            self.filter_history(self.historyFilter.text())
+
     def filter_history(self, text):
         for row in range(self.history.count()):
             item = self.history.item(row)
             i = item.data(Qt.UserRole)
             state = self.states[i] if i is not None and i < len(self.states) else {}
-            item.setHidden(i is None or not core.chat_matches(self.chats[i], state, text))
+            item.setHidden(i is None or not core.chat_matches(
+                self.chats[i], state, text, self.history_view))
 
     def select_row(self, row):
         item = self.history.item(row) if row >= 0 else None
@@ -1721,6 +1754,11 @@ class Window(QMainWindow):
         self.render()
 
     def create(self):
+        # A fresh chat is neither favorite nor archived; leave those
+        # views so the new row is visible instead of silently hidden.
+        if self.history_view != "all":
+            self.historyView.setCurrentIndex(
+                max(0, self.historyView.findData("all")))
         self.chats.append([])
         self.states.append(core.conversation())
         self.drafts.append("")
@@ -1938,6 +1976,8 @@ class Window(QMainWindow):
             self.mcpButton,
             self.desktopButton,
             self.tasksButton,
+            self.privacyButton,
+            self.historyView,
             self.install,
             self.updateButton,
             self.webToggle,

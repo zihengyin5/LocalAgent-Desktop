@@ -4,6 +4,7 @@ import sys
 import time
 import core
 import embeddings
+import privacy
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import QEasingCurve, Qt, QThread, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
@@ -157,6 +158,31 @@ LABELS = {
     "task_clear": ("Clear task history", "清除任务历史", "タスク履歴を消去"),
     "task_pause": ("Pause", "暂停", "一時停止"),
     "task_resume": ("Resume", "继续", "再開"),
+    "privacy": ("Permissions & privacy", "权限与隐私", "権限とプライバシー"),
+    "privacy_short": ("Privacy", "隐私", "プライバシー"),
+    "privacy_hint": ("Counts, sizes and switch states only — never chat or memory text. Files stay on this device; profile files are DPAPI-encrypted on Windows.",
+                     "只显示计数、大小与开关状态，不显示聊天或记忆正文。文件只在本机，Windows 上经 DPAPI 加密落盘。",
+                     "件数・サイズ・スイッチ状態のみ表示し、会話や記憶の本文は表示しません。ファイルはこの端末内のみで、Windows では DPAPI で暗号化されます。"),
+    "privacy_files": ("Local storage", "本地存储", "ローカル保存"),
+    "privacy_total": ("Total", "合计", "合計"),
+    "privacy_missing": ("not created yet", "尚未创建", "未作成"),
+    "privacy_switches": ("Permissions & network", "权限与联网", "権限とネットワーク"),
+    "privacy_counts": ("Data counts", "数据计数", "データ件数"),
+    "switch_on": ("on", "开", "オン"),
+    "switch_off": ("off", "关", "オフ"),
+    "count_chats": ("Chats", "会话", "会話"),
+    "count_memories": ("Memories", "记忆", "記憶"),
+    "count_tasks": ("Task records", "任务记录", "タスク記録"),
+    "count_skills": ("Custom skills", "自定义技能", "カスタムスキル"),
+    "count_servers": ("MCP servers configured", "已配置 MCP 服务器", "設定済み MCP サーバー"),
+    "privacy_clear_memory": ("Clear all memories", "清除全部记忆", "記憶をすべて消去"),
+    "confirm_clear_tasks": ("Permanently clear all task history?", "永久清除全部任务历史？", "タスク履歴をすべて削除しますか？"),
+    "view_all": ("All chats", "全部", "すべて"),
+    "view_favorites": ("Favorites", "收藏", "お気に入り"),
+    "view_archived": ("Archived", "归档", "アーカイブ済み"),
+    "catalog_favorite": ("★ Favorite", "★ 收藏", "★ お気に入り"),
+    "catalog_unfavorite": ("★ Favorited", "★ 已收藏", "★ お気に入り済み"),
+    "catalog_favorites_only": ("Favorites only", "只看收藏", "お気に入りのみ"),
 }
 
 
@@ -219,7 +245,8 @@ class Panel(QDialog):
 
     def button(self, key, action):
         button = QPushButton(self.words[key])
-        button.setProperty("danger", key in ("delete", "clear"))
+        button.setProperty("danger", key in (
+            "delete", "clear", "task_clear", "privacy_clear_memory"))
         if key in ("save", "insert", "search"):
             button.setObjectName("primary")
         button.setAutoDefault(False)
@@ -735,6 +762,85 @@ class TaskPanel(Panel):
             self.refresh()
 
 
+class PrivacyPanel(Panel):
+    """Permissions & privacy centre: aggregate counts, file sizes and
+    switch states only. The inventory stats profile files without
+    opening them, so no chat/memory/credential text can appear here.
+    Clear actions reuse the existing stores (memory clear tombstones
+    against resurrection; task history clear commits an empty list)."""
+
+    def __init__(self, window):
+        super().__init__(window, "privacy")
+        self.notice.setText(self.words["privacy_hint"])
+        self.entries = SmoothListWidget()
+        self.entries.setAccessibleName(self.words["privacy"])
+        self.entries.setTextElideMode(Qt.ElideRight)
+        self.body.addWidget(self.entries, 1)
+        self.clear_tasks = self.button("task_clear", self.clear_task_history)
+        self.clear_memory = self.button(
+            "privacy_clear_memory", self.clear_memories)
+        self.row(self.clear_tasks, self.clear_memory)
+        self.refresh()
+
+    def _report(self):
+        window = self.window
+        return privacy.inventory(
+            window.directory,
+            counts={
+                "chats": len(window.chats),
+                "memories": len(window.memory.entries),
+                "tasks": len(window.task_history.records),
+                "skills": len(window.skills.file.data),
+                "servers": len(window.mcp_config.servers),
+            },
+            switches={
+                "tools": window.agent.isChecked(),
+                "web": window.webToggle.isChecked(),
+                "mcp": window.mcpToggle.isChecked(),
+                "desktop": bool(window.computer.enabled),
+                "memory": bool(window.memory.enabled),
+            })
+
+    def refresh(self):
+        report = self._report()
+        words = self.words
+        rows = [words["privacy_switches"]]
+        switch_labels = {
+            "tools": words["tools_short"], "web": words["web"],
+            "mcp": words["mcp_on"], "desktop": words["control"],
+            "memory": words["enable"],
+        }
+        for key, label in switch_labels.items():
+            state = words["switch_on" if report["switches"].get(key)
+                          else "switch_off"]
+            rows.append(f"  {label} · {state}")
+        rows.append(words["privacy_counts"])
+        for key in ("chats", "memories", "tasks", "skills", "servers"):
+            rows.append(f"  {words['count_' + key]} · "
+                        f"{report['counts'].get(key, 0)}")
+        rows.append(words["privacy_files"])
+        for entry in report["files"]:
+            size = (words["privacy_missing"] if entry["size"] is None
+                    else privacy.format_bytes(entry["size"]))
+            rows.append(f"  {entry['name']} · {size}")
+        rows.append(f"  {words['privacy_total']} · "
+                    f"{privacy.format_bytes(report['total_bytes'])}")
+        self.entries.clear()
+        self.entries.addItems(rows)
+        self.clear_tasks.setEnabled(report["counts"].get("tasks", 0) > 0)
+        self.clear_memory.setEnabled(report["counts"].get("memories", 0) > 0)
+
+    def clear_task_history(self):
+        if self.window.confirm(self.words["confirm_clear_tasks"]) \
+                and self.commit(self.window.task_history.clear):
+            self.refresh()
+
+    def clear_memories(self):
+        if self.window.confirm(self.words["confirm_clear"]) \
+                and self.commit(self.window.memory.clear):
+            self.refresh()
+
+
 class SettingsPanel(Panel):
     """Appearance settings. The slider previews live on this panel and the
     main window, then persists to settings.json (debounced). The theme
@@ -851,7 +957,9 @@ class ModelCatalogPanel(Panel):
         # Clearing the filter restores the full list at once; typing debounces.
         self.query.textChanged.connect(
             lambda text: self.refresh() if not text else self._filter_timer.start())
-        self.body.addWidget(self.query)
+        self.favorites_only = GlassCheckBox(self.words["catalog_favorites_only"])
+        self.favorites_only.toggled.connect(lambda _value: self.refresh())
+        self.row(self.query, self.favorites_only)
         self.entries = SmoothListWidget()
         self.entries.setObjectName("catalogList")
         self.entries.setAccessibleName(self.words["catalog"])
@@ -863,10 +971,28 @@ class ModelCatalogPanel(Panel):
         self.body.addWidget(self.entries, 1)
         self.download = self.button("catalog_download", self.choose)
         self.download.setObjectName("primary")
+        self.favorite = self.button("catalog_favorite", self.toggle_favorite)
         self.entries.currentItemChanged.connect(
-            lambda item, _old: self.download.setEnabled(item is not None))
-        self.body.addWidget(self.download)
+            lambda item, _old: self._selection_changed(item))
+        self.row(self.download, self.favorite)
         self.refresh()
+
+    def _selection_changed(self, item):
+        self.download.setEnabled(item is not None)
+        self.favorite.setEnabled(item is not None)
+        tag = item.data(Qt.UserRole) if item is not None else ""
+        self.favorite.setText(self.words[
+            "catalog_unfavorite"
+            if tag in self.window.memory.model_favorites
+            else "catalog_favorite"])
+
+    def toggle_favorite(self):
+        item = self.entries.currentItem()
+        if item is None:
+            return
+        tag = item.data(Qt.UserRole)
+        if self.commit(lambda: self.window.memory.toggle_model_favorite(tag)):
+            self.refresh()
 
     def refresh(self):
         needle = self.query.text().strip().casefold()
@@ -876,8 +1002,11 @@ class ModelCatalogPanel(Panel):
         self.entries.setUpdatesEnabled(False)
         try:
             self.entries.clear()
+            favorites = set(self.window.memory.model_favorites)
             for entry in core.MODEL_CATALOG:
                 tag, size, _need, category, caps = entry
+                if self.favorites_only.isChecked() and tag not in favorites:
+                    continue
                 haystack = " ".join((tag, category, *caps)).casefold()
                 if needle and needle not in haystack:
                     continue
@@ -888,8 +1017,9 @@ class ModelCatalogPanel(Panel):
                          *(self.words["cap_" + cap] for cap in caps)]
                 if installed:
                     marks.append("✓ " + self.words["catalog_installed"])
+                star = "★ " if tag in favorites else ""
                 item = QListWidgetItem(
-                    f"{tag}  ·  ≈{size:g} GiB  ·  {' / '.join(marks)}  ·  {fit}"
+                    f"{star}{tag}  ·  ≈{size:g} GiB  ·  {' / '.join(marks)}  ·  {fit}"
                 )
                 item.setData(Qt.UserRole, tag)
                 item.setData(MODEL_CARD_ROLE, {
@@ -907,7 +1037,7 @@ class ModelCatalogPanel(Panel):
         bar = self.entries.verticalScrollBar()
         bar.setValue(min(scroll, bar.maximum()))
         self.entries._scroll_target = bar.value()
-        self.download.setEnabled(self.entries.currentItem() is not None)
+        self._selection_changed(self.entries.currentItem())
 
     def choose(self):
         item = self.entries.currentItem()

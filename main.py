@@ -1155,7 +1155,8 @@ class Window(QMainWindow):
             self.closing = False
             # Start typing-ready: focus the composer, not whichever
             # sidebar field Qt picks first (history search).
-            self.prompt.setFocus()
+            self.activateWindow()
+            self.prompt.setFocus(Qt.OtherFocusReason)
             if "--smoke" not in sys.argv:
                 self.services.start()
                 QTimer.singleShot(3000, self.maybe_auto_update)

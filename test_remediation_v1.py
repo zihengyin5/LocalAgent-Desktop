@@ -79,6 +79,48 @@ class McpJobFailClosedTests(unittest.TestCase):
                 client.start()
             close.assert_called()
 
+    def test_job_api_declares_handle_prototypes(self):
+        # Regression: without argtypes/restype ctypes truncates the
+        # 64-bit job HANDLE to C int; SetInformation/Assign then fail
+        # on machines with large handle values (CI runners) and the
+        # fail-closed path refused every MCP server on Windows.
+        import ctypes
+        from ctypes import wintypes
+        kernel = unittest.mock.Mock()
+        mcp._configure_job_api(kernel)
+        self.assertIs(kernel.CreateJobObjectW.restype, wintypes.HANDLE)
+        self.assertEqual(kernel.CreateJobObjectW.argtypes,
+                         (wintypes.LPVOID, wintypes.LPCWSTR))
+        self.assertEqual(kernel.SetInformationJobObject.argtypes[0],
+                         wintypes.HANDLE)
+        self.assertEqual(kernel.AssignProcessToJobObject.argtypes,
+                         (wintypes.HANDLE, wintypes.HANDLE))
+        self.assertEqual(kernel.CloseHandle.argtypes, (wintypes.HANDLE,))
+        self.assertIs(kernel.SetInformationJobObject.restype, wintypes.BOOL)
+        self.assertEqual(ctypes.sizeof(wintypes.HANDLE), ctypes.sizeof(ctypes.c_void_p))
+
+    def test_job_failure_message_names_the_stage(self):
+        cfg = {"command": "python3", "args": ["server.py"],
+               "cwd": "", "env": {}, "enabled": True}
+        client = mcp.McpClient("probe", cfg)
+        fake_proc = unittest.mock.Mock()
+
+        def fail(proc):
+            proc._job_limit_error = "AssignProcessToJobObject failed (Win32 5)"
+            return None
+
+        with patch.object(mcp, "_launch_details") as launch, \
+                patch.object(mcp.subprocess, "Popen", return_value=fake_proc), \
+                patch.object(mcp, "_apply_job_limits", side_effect=fail), \
+                patch.object(mcp.os, "name", "nt"), \
+                patch.object(client, "close"):
+            launch.return_value = unittest.mock.Mock(
+                command="python3", args=(), cwd=".", env=())
+            client._reviewed = launch.return_value
+            with self.assertRaisesRegex(
+                    mcp.McpError, "AssignProcessToJobObject failed"):
+                client.start()
+
 
 class WorkerFailurePresentationTests(unittest.TestCase):
     @classmethod

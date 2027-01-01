@@ -338,16 +338,48 @@ def _launch_details(name, cfg):
                    exe, (folder.st_dev, folder.st_ino), script)
 
 
+def _configure_job_api(k):
+    """Declare HANDLE prototypes for the job-object calls.
+
+    Without argtypes/restype ctypes passes Python ints as C int and
+    truncates the returned HANDLE to 32 bits, so on 64-bit Windows
+    CreateJobObjectW/SetInformationJobObject/AssignProcessToJobObject
+    can receive a mangled handle and fail (observed on CI runners,
+    where handles are large) even though the same code worked on a
+    desktop with small handle values.  Fail-closed then refused to
+    start every MCP server.
+    """
+    import ctypes
+    from ctypes import wintypes
+    k.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    k.SetInformationJobObject.restype = wintypes.BOOL
+    k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    k.AssignProcessToJobObject.restype = wintypes.BOOL
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k.CloseHandle.restype = wintypes.BOOL
+    return k
+
+
 def _apply_job_limits(proc):
-    """Windows Job Object: kill-on-close, process/memory caps. Best-effort."""
+    """Windows Job Object: kill-on-close, process/memory caps.
+
+    Returns the job handle, or None (with the failing stage and
+    Win32 error recorded on ``proc._job_limit_error``) so the
+    caller can fail closed with a diagnosable message.
+    """
     if os.name != "nt":
         return None
     try:
         import ctypes
         from ctypes import wintypes
-        k = ctypes.windll.kernel32
+        k = _configure_job_api(ctypes.WinDLL("kernel32", use_last_error=True))
         job = k.CreateJobObjectW(None, None)
         if not job:
+            proc._job_limit_error = (
+                f"CreateJobObjectW failed (Win32 {ctypes.get_last_error()})")
             return None
         class Basic(ctypes.Structure):
             _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),("PerJobUserTimeLimit", ctypes.c_int64),
@@ -365,11 +397,16 @@ def _apply_job_limits(proc):
         ext.BasicLimitInformation.ActiveProcessLimit = 32
         ext.JobMemoryLimit = 2 * 1024**3
         if not k.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext)):
+            proc._job_limit_error = (
+                f"SetInformationJobObject failed (Win32 {ctypes.get_last_error()})")
             k.CloseHandle(job); return None
         if not k.AssignProcessToJobObject(job, int(proc._handle)):
+            proc._job_limit_error = (
+                f"AssignProcessToJobObject failed (Win32 {ctypes.get_last_error()})")
             k.CloseHandle(job); return None
         return job
-    except Exception:
+    except Exception as exc:
+        proc._job_limit_error = f"{type(exc).__name__}: {exc}"
         return None
 
 
@@ -428,8 +465,10 @@ class McpClient:
             # Fail closed on Windows: an MCP server must not run
             # without the kill-on-close / process / memory limits
             # the approval dialog promises.
+            detail = getattr(self.proc, "_job_limit_error", "")
             self.close()
-            raise McpError("Could not apply Windows job limits; server not started")
+            raise McpError("Could not apply Windows job limits; server not started"
+                           + (f" ({detail})" if detail else ""))
         try:
             result = self._request("initialize", {
                 "protocolVersion": PROTOCOL,
@@ -556,7 +595,9 @@ class McpClient:
         job, self._job = getattr(self, '_job', None), None
         if job:
             try:
-                import ctypes; ctypes.windll.kernel32.CloseHandle(job)
+                import ctypes
+                _configure_job_api(
+                    ctypes.WinDLL("kernel32", use_last_error=True)).CloseHandle(job)
             except Exception: pass
         if proc is None:
             return None

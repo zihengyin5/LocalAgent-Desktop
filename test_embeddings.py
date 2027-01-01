@@ -45,17 +45,18 @@ class RetrievalTests(unittest.TestCase):
         store.set_semantic(True)
         store.retrieve("train")
         path = self.root / "embeddings.json"
-        rows = json.loads(path.read_text())
+        # DPAPI envelope on Windows: read back through storage, not raw JSON.
+        rows = storage.read_json(path)
         self.assertEqual(rows[0]["vector"], [0, 1])
         self.assertNotIn("station", path.read_text())
         store.edit(store.entries[0]["id"], "bus depot")
-        self.assertEqual(len(json.loads(path.read_text())), 1)
+        self.assertEqual(len(storage.read_json(path)), 1)
         store.retrieve("bus")
         self.embed.assert_called_with(["bus depot"])
         store.delete(store.entries[0]["id"])
-        self.assertEqual(len(json.loads(path.read_text())), 1)
+        self.assertEqual(len(storage.read_json(path)), 1)
         store.clear()
-        self.assertEqual(json.loads(path.read_text()), [])
+        self.assertEqual(storage.read_json(path), [])
 
     def test_dim_mismatch_offline_corruption_and_cancel(self):
         self.store.set_semantic(True)

@@ -66,8 +66,12 @@ THEMES = {"dark": _DARK, "light": _LIGHT}
 
 def _saved_theme():
     try:
+        # settings.json is DPAPI-encrypted at rest on Windows; reading it
+        # raw would always miss the saved choice there. storage is
+        # standard-library-only, so importing it here cannot cycle.
+        import storage
         path = Path.home() / ".localagent-desktop" / "settings.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = storage.read_json(path)
         if isinstance(data, dict) and data.get("theme") in ("dark", "light", "auto"):
             return data["theme"]
     except (OSError, ValueError):
@@ -177,11 +181,16 @@ _motion = None
 
 def motion_enabled():
     """False for painted/off glass, LOCALAGENT_MOTION=off, or when Windows
-    client-area animation is disabled (the OS reduced-motion signal)."""
+    client-area animation is disabled (the OS reduced-motion signal).
+    An explicit LOCALAGENT_MOTION=on overrides both fallbacks, mirroring
+    how LOCALAGENT_THEME overrides the system theme."""
     global _motion
-    if os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() in ("off", "painted"):
+    motion = os.getenv("LOCALAGENT_MOTION", "auto").strip().lower()
+    if motion in ("on", "1", "true"):
+        return True
+    if motion in ("off", "0", "false"):
         return False
-    if os.getenv("LOCALAGENT_MOTION", "auto").strip().lower() in ("off", "0", "false"):
+    if os.getenv("LOCALAGENT_GLASS", "auto").strip().lower() in ("off", "painted"):
         return False
     if _motion is not None:
         return _motion

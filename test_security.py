@@ -1,5 +1,5 @@
 """Pure-logic security regression tests (no Qt, no network)."""
-import gzip, json, tempfile, threading, unittest, zlib
+import gzip, json, os, tempfile, threading, unittest, zlib
 from pathlib import Path
 from unittest.mock import Mock, patch
 import core, desktop, privacy, storage, tools, web
@@ -196,7 +196,11 @@ class StorageHardening(unittest.TestCase):
             p = Path(d) / "x.json"
             f = storage.JsonFile(p, {}, lambda x: isinstance(x, dict))
             f.commit({"a": "记忆"})
-            self.assertEqual(json.loads(p.read_text("utf8")), {"a": "记忆"})
+            # On Windows the file is a DPAPI envelope, not plaintext
+            # JSON: read back through storage, secret absent on disk.
+            self.assertEqual(storage.read_json(p), {"a": "记忆"})
+            if os.name == "nt":
+                self.assertNotIn("记忆", p.read_text("utf8"))
 
     def test_write_through_symlinked_parent_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -402,3 +406,45 @@ class DpapiEnvelopeTests(unittest.TestCase):
                 self.assertEqual(storage.read_json(path), {"k": "s2"})
         finally:
             storage._dpapi = orig
+
+    def test_envelope_overhead_does_not_break_size_limit(self):
+        # Real DPAPI adds a fixed header/MAC (~150 bytes observed on
+        # Windows CI: 97-byte document -> 358-byte file), so with a
+        # small MAX_JSON the envelope exceeds both MAX_JSON and the old
+        # 2*MAX_JSON writer cap, and read_json used to reject files
+        # write_json had just written. Simulate that overhead here so
+        # the size semantics are covered on non-Windows too.
+        import base64
+
+        def fake_dpapi(data, protect):
+            return b"H" * 160 + data if protect else data[160:]
+
+        with patch.object(storage, "_dpapi", fake_dpapi), \
+                patch.object(storage, "MAX_JSON", 96), \
+                tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "chat.json"
+            storage.write_json(path, {"chats": [[]]}, encrypt=True)
+            before = path.read_bytes()
+            self.assertGreater(len(before), storage.MAX_JSON)
+            self.assertLessEqual(len(before),
+                                 storage._disk_limit(storage.MAX_JSON))
+            self.assertEqual(storage.read_json(path), {"chats": [[]]})
+            # Oversized logical document: rejected, original preserved.
+            with self.assertRaises(storage.JsonTooLarge):
+                storage.write_json(path, {"x": "界" * 50}, encrypt=True)
+            self.assertEqual(path.read_bytes(), before)
+            # Oversized plaintext file: still rejected, envelope or not.
+            path.write_bytes(b"[]" + b" " * 96)
+            with self.assertRaises(storage.JsonTooLarge):
+                storage.read_json(path)
+            # Envelope whose decrypted plaintext exceeds the limit.
+            big = json.dumps({"x": "y" * 200}).encode()
+            path.write_text(json.dumps(
+                {storage._ENVELOPE: base64.b64encode(fake_dpapi(big, True)).decode()}))
+            with self.assertRaises(storage.JsonTooLarge):
+                storage.read_json(path)
+            # Envelope-looking file beyond the on-disk cap.
+            path.write_bytes(b'{"' + storage._ENVELOPE.encode() + b'":"'
+                             + b"A" * storage._disk_limit(96) + b'"}')
+            with self.assertRaises(storage.JsonTooLarge):
+                storage.read_json(path)

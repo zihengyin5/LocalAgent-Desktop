@@ -1702,21 +1702,37 @@ class Window(QMainWindow):
                 error = str(e)
             with self._save_condition:
                 self._save_writing = False
-                # Record before notifying: flush_save waiters and the
-                # deferred-close handler must see this outcome, and a
-                # newer queued write overwrites it with its own.
+                # Record the outcome before anyone is told about it:
+                # the finished slot and flush_save waiters must see
+                # this result, and a newer queued write overwrites it
+                # with its own.
                 self._save_error = error
-                self._save_condition.notify_all()
+            # Emit before notifying flush_save waiters.  The signals
+            # are queued to the UI thread, so a waiter that returns
+            # and then pumps events must find them already posted;
+            # notifying first let flush_save return in the gap before
+            # the emit, and the completion slot (memory commit,
+            # deferred close) then landed at an arbitrary later
+            # event-loop turn -- in tests, after the profile temp
+            # directory had already been cleaned up.
             if error:
                 self.save_failed.emit(error)
             self.save_finished.emit()
+            with self._save_condition:
+                self._save_condition.notify_all()
 
     def _save_busy(self):
         with self._save_condition:
             return self._save_pending is not None or self._save_writing
 
     def flush_save(self, timeout=None):
-        """Wait for queued history writes; True only if they landed."""
+        """Wait for queued history writes; True only if they landed.
+
+        When this returns because the writer went idle, the
+        save_finished signal is already queued to the UI thread, so
+        pumping events next deterministically delivers the completion
+        handling (status, memory commit, deferred close).
+        """
         with self._save_condition:
             idle = self._save_condition.wait_for(
                 lambda: self._save_pending is None and not self._save_writing,

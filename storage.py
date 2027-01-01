@@ -4,6 +4,12 @@ Profile files are encrypted at rest with Windows DPAPI (per-user)
 when available; elsewhere owner-only permissions apply. Legacy
 plaintext files are read transparently and re-encrypted on next write
 on Windows.
+
+MAX_JSON bounds the logical (plaintext) document. A DPAPI envelope on
+disk is larger -- base64 expansion plus DPAPI's fixed header/MAC -- so
+the file itself is bounded by _disk_limit(MAX_JSON) instead, and
+read_json enforces both bounds. Anything reading a profile file must
+go through read_json/JsonFile, never raw json.loads on the file bytes.
 """
 import base64
 import copy
@@ -17,6 +23,22 @@ from pathlib import Path
 
 MAX_JSON = 32 * 1024 * 1024
 _ENVELOPE = "__localagent_dpapi_v1__"
+
+
+def _disk_limit(limit):
+    """On-disk cap for a DPAPI envelope holding `limit` plaintext bytes.
+
+    Base64 expands the DPAPI blob by 4/3 and DPAPI adds a fixed
+    header/MAC of a few hundred bytes, so an envelope is always larger
+    than its plaintext -- for a tiny plaintext, several times larger.
+    2x plus a fixed allowance covers that with margin while staying a
+    hard cap on what read_json will load and parse.
+    """
+    return 2 * limit + 4096
+
+
+class JsonTooLarge(ValueError):
+    """History/profile JSON exceeds MAX_JSON (distinct from disk errors)."""
 
 
 def _dpapi(data, protect):
@@ -41,16 +63,19 @@ def _dpapi(data, protect):
 
 def _maybe_unwrap(value):
     if isinstance(value, dict) and set(value) == {_ENVELOPE}:
-        raw = base64.b64decode(value[_ENVELOPE], validate=True)
+        encoded = value[_ENVELOPE]
+        if not isinstance(encoded, str):
+            raise ValueError("Invalid encrypted profile")
+        raw = base64.b64decode(encoded, validate=True)
         plain = _dpapi(raw, False)
         if plain is None:
             raise ValueError("Encrypted profile requires Windows DPAPI")
+        if len(plain) > MAX_JSON:
+            raise JsonTooLarge("File too large")
         return decode_json(plain)
     return value
 
 
-class JsonTooLarge(ValueError):
-    """History/profile JSON exceeds MAX_JSON (distinct from disk errors)."""
 PROFILE = Path.home() / ".localagent-desktop"
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -106,7 +131,7 @@ def read_json(path):
     if ".." in Path(path).parts:
         raise ValueError("Parent traversal in profile path")
     info = regular_file_info(path)
-    if info.st_size > MAX_JSON:
+    if info.st_size > _disk_limit(MAX_JSON):
         raise JsonTooLarge("File too large")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if os.name == "posix":
@@ -119,7 +144,20 @@ def read_json(path):
         raw = handle.read(info.st_size + 1)
     if len(raw) != info.st_size:
         raise ValueError("Profile changed while reading")
-    return _maybe_unwrap(decode_json(raw))
+    # Only an envelope may exceed MAX_JSON on disk (see _disk_limit);
+    # reject oversized plaintext before parsing it. A file that merely
+    # starts like an envelope is re-checked after parsing, and the
+    # decrypted plaintext is bounded in _maybe_unwrap.
+    head = raw[:128]
+    envelope = head.lstrip().startswith(b"{") and _ENVELOPE.encode() in head
+    if len(raw) > MAX_JSON and not envelope:
+        raise JsonTooLarge("File too large")
+    value = decode_json(raw)
+    if isinstance(value, dict) and set(value) == {_ENVELOPE}:
+        return _maybe_unwrap(value)
+    if len(raw) > MAX_JSON:
+        raise JsonTooLarge("File too large")
+    return value
 
 
 class _LimitedWriter:
@@ -178,15 +216,32 @@ def write_json(path, data, limit=None, encrypt=False):
     tmp = Path(handle.name)
     try:
         with handle:
-            payload = data
-            if encrypt and os.name == "nt":
+            if encrypt:
+                # `limit` bounds the logical document; the envelope on
+                # disk may exceed it up to _disk_limit(limit), which is
+                # exactly what read_json accepts. DPAPI failure raises
+                # (never silently fall back to plaintext on Windows);
+                # _dpapi returns None only where DPAPI is unavailable.
                 raw = json.dumps(data, ensure_ascii=False, allow_nan=False,
                                  separators=(",", ":")).encode("utf8")
                 if len(raw) > limit:
                     raise JsonTooLarge(f"File too large (limit {limit:,} bytes)")
-                payload = {_ENVELOPE: base64.b64encode(_dpapi(raw, True)).decode("ascii")}
-            json.dump(payload, _LimitedWriter(handle, limit * 2 if payload is not data else limit),
-                      ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                protected = _dpapi(raw, True)
+                if protected is None:
+                    # No DPAPI here: plaintext, same writer/limit as
+                    # the unencrypted path below.
+                    json.dump(data, _LimitedWriter(handle, limit),
+                              ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":"))
+                else:
+                    payload = {_ENVELOPE: base64.b64encode(protected).decode("ascii")}
+                    json.dump(payload, _LimitedWriter(handle, _disk_limit(limit)),
+                              ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":"))
+            else:
+                json.dump(data, _LimitedWriter(handle, limit),
+                          ensure_ascii=False, allow_nan=False,
+                          separators=(",", ":"))
             handle.flush()
             os.fsync(handle.fileno())
         if os.name == "posix":

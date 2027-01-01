@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,6 +20,13 @@ class MotionTests(unittest.TestCase):
         from PySide6.QtWidgets import QAbstractItemView
         from glass_widgets import SmoothListWidget
 
+        # Force motion on: the ambient setting follows the OS, and
+        # Windows runners disable client-area animation, which would
+        # route wheel events to Qt's default handler instead of the
+        # glide under test.
+        patcher = patch.dict(os.environ, LOCALAGENT_MOTION="on")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         view = SmoothListWidget()
         self.addCleanup(view.close)
         view.resize(420, 240)

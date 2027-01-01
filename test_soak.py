@@ -132,7 +132,15 @@ class ProfileSoak(unittest.TestCase):
                 value = {"revision": i, "note": "東京" * (1 + i % 12)}
                 state.commit(value)
                 before = path.read_bytes()
-                self.assertLessEqual(len(before), storage.MAX_JSON)
+                # MAX_JSON bounds the logical document; a DPAPI
+                # envelope on disk is larger (base64 + fixed
+                # overhead) but still capped by _disk_limit.
+                self.assertLessEqual(
+                    len(json.dumps(value, ensure_ascii=False,
+                                   separators=(",", ":")).encode("utf8")),
+                    storage.MAX_JSON)
+                self.assertLessEqual(len(before),
+                                     storage._disk_limit(storage.MAX_JSON))
                 with self.assertRaises(ValueError):
                     state.commit({"note": "界" * 100})
                 self.assertEqual(path.read_bytes(), before)

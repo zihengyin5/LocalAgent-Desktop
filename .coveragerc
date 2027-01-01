@@ -1,0 +1,33 @@
+# Coverage configuration.  The CI coverage job runs
+#   coverage run --source=. --omit="test_*.py,shot.py,..." -m unittest ...
+#   coverage report -m
+#   coverage xml -o coverage.xml
+# (see .github/workflows/desktop.yml).
+#
+# Why the shiboken omits: PySide6 loads its signature support from an
+# embedded zip (shiboken6's EmbeddableZipImporter), so those modules
+# carry relative pseudo-paths such as "shibokensupport/__init__.py"
+# and "signature_bootstrap.py" instead of real filesystem paths.
+# coverage absolutises them against the working directory, which puts
+# them inside --source=. and records them as if they were project
+# files; the report step then fails with
+#   No source for code: '<repo>/shibokensupport/__init__.py'
+# because no such file exists on disk.  They are third-party embedded
+# code, never project source, so omit them.
+#
+# Both sections are needed: a command-line --omit replaces the
+# [run] omit list entirely (it does not merge), so in CI the [run]
+# list below is overridden and only [report] omit -- which the
+# report and xml commands apply to already-collected data -- keeps
+# the bogus entries out.  [run] omit still keeps the data file clean
+# for local runs that pass no --omit.
+
+[run]
+omit =
+    */shibokensupport/*
+    */signature_bootstrap.py
+
+[report]
+omit =
+    */shibokensupport/*
+    */signature_bootstrap.py

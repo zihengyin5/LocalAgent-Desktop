@@ -153,12 +153,24 @@ class ComposerTests(unittest.TestCase):
                     round(origin.x() * ratio), round(origin.y() * ratio),
                     round(view.width() * ratio), round(view.height() * ratio),
                 )
-            # Exclude the first glyph and caret. Only hint text is bright here.
-            return any(
-                image.pixelColor(x, y).red() > 150
+            # Exclude the first glyph and caret. Count "ink" pixels far
+            # from the viewport's dominant background colour: the hint's
+            # muted text contrasts with the field in both themes, whereas
+            # a fixed brightness threshold only works on the dark theme
+            # (on light, the background itself is bright and the hint
+            # text is dark).
+            from collections import Counter
+            pixels = [
+                image.pixelColor(x, y).getRgb()[:3]
                 for y in range(image.height())
                 for x in range(round(50 * ratio), image.width())
+            ]
+            background = Counter(pixels).most_common(1)[0][0]
+            ink = sum(
+                sum(abs(channel - base) for channel, base in zip(pixel, background)) > 120
+                for pixel in pixels
             )
+            return ink > 20
 
         self.assertTrue(hint_visible())
         QTest.keyClick(self.prompt, Qt.Key_A)

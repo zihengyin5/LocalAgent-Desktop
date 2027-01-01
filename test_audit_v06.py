@@ -38,8 +38,27 @@ class WindowCase(unittest.TestCase):
 
     def _close(self):
         self.w.flush_save(5)
-        self.w.close()
         app.processEvents()
+        self.w.close()
+        # closeEvent retries a failed write and defers the close
+        # until that writer lands; the save_finished slot then
+        # retries close() (or, if the retry also failed, leaves the
+        # window open with no writer active).  Drain that here,
+        # deterministically: flush_save blocks until the writer is
+        # idle with its finished signal already queued, and
+        # processEvents delivers the slot.  Returning while the
+        # retry writer is still running lets the TemporaryDirectory
+        # cleanup race it -- the writer recreates its temp file in
+        # the directory being removed (OSError Errno 39, Directory
+        # not empty, on Ubuntu CI).
+        deadline = time.monotonic() + 10
+        while self.w._save_busy():
+            self.w.flush_save(max(0, deadline - time.monotonic()))
+            app.processEvents()
+            if time.monotonic() >= deadline:
+                break
+        app.processEvents()
+        self.assertFalse(self.w._save_busy())
 
     def until(self, condition, timeout=10):
         end = time.monotonic() + timeout
@@ -131,11 +150,13 @@ class HistoryLimitTests(WindowCase):
                 patch.object(core, "_stream",
                              return_value=[{"message": {"content": "OK"}}]):
             self.w.create()
-            self.w.flush_save(5)
+            # At the cap the queued write cannot land; flush_save
+            # must say so, not report the queueing as success.
+            self.assertFalse(self.w.flush_save(5))
             self.w.prompt.setDraft("hello")
             self.w.send()
             self.until(lambda: self.w.worker is None)
-            self.w.flush_save(5)
+            self.assertFalse(self.w.flush_save(5))
             app.processEvents()
         self.assertEqual([m["content"] for m in self.w.messages],
                          ["hello", "OK"])

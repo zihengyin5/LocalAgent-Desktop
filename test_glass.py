@@ -112,6 +112,7 @@ class GlassWindowTests(unittest.TestCase):
     def test_transparent_native_root_and_painted_override(self):
         import os
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import design
         import glass_widgets
         import main
 
@@ -122,7 +123,13 @@ class GlassWindowTests(unittest.TestCase):
                 patch.object(glass_widgets, "apply_native_glass", return_value="acrylic") as api, \
                 patch.dict(os.environ, LOCALAGENT_GLASS="auto", LOCALAGENT_NO_BOOTSTRAP="1"):
             window = main.Window()
+            # Pin the dark theme: the alpha expectations below are for
+            # dark glass, and the ambient theme follows the OS (light on
+            # a default Windows runner, dark on Linux). Registered
+            # before close so cleanups close first, then restore.
+            self.addCleanup(window.apply_theme, design.THEME_NAME)
             self.addCleanup(window.close)
+            window.apply_theme("dark")
             window.show()
             app.processEvents()
             api.assert_called_once_with(int(window.winId()), dark=True)

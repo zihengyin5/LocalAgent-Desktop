@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from glass import apply_native_glass, decide_mode
+import design
 from design import LIGHTS, MOTION, RADIUS, SHADOW, THEME, THEME_NAME, motion_enabled
 
 class SidebarSplitter(QSplitter):
@@ -50,7 +51,11 @@ class GlassBackdrop(QWidget):
     def activate(self, hwnd):
         override = os.getenv("LOCALAGENT_GLASS", "auto").strip().lower()
         if override not in ("painted", "off") and sys.platform == "win32":
-            self.native_status = apply_native_glass(hwnd, dark=THEME_NAME == "dark")
+            # Read the live theme name, not the import-time copy: a
+            # set_theme() switch that bypasses Window.apply_theme would
+            # otherwise leave the native dark flag stale.
+            self.native_status = apply_native_glass(
+                hwnd, dark=design.THEME_NAME == "dark")
         self.mode = decide_mode(sys.platform, override, self.native_status)
         self.update()
 

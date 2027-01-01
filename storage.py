@@ -19,7 +19,12 @@ MAX_JSON = 32 * 1024 * 1024
 # On-disk cap: a DPAPI+base64 envelope of a MAX_JSON plaintext is
 # larger than MAX_JSON, so the file cap must exceed the plaintext
 # cap or a successfully written profile could never be read back.
-MAX_FILE_BYTES = MAX_JSON * 2 + 16384
+def _disk_limit(limit):
+    """On-disk cap for an envelope of a `limit`-byte plaintext."""
+    return limit * 2 + 4096
+
+
+MAX_FILE_BYTES = _disk_limit(MAX_JSON)
 _ENVELOPE = "__localagent_dpapi_v1__"
 
 
@@ -118,7 +123,7 @@ def read_json(path):
     if ".." in Path(path).parts:
         raise ValueError("Parent traversal in profile path")
     info = regular_file_info(path)
-    if info.st_size > MAX_FILE_BYTES:
+    if info.st_size > _disk_limit(MAX_JSON):
         raise JsonTooLarge("File too large")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if os.name == "posix":
@@ -195,14 +200,19 @@ def write_json(path, data, limit=None, encrypt=False):
     try:
         with handle:
             payload = data
-            if encrypt and os.name == "nt":
+            if encrypt:
                 raw = json.dumps(data, ensure_ascii=False, allow_nan=False,
                                  separators=(",", ":")).encode("utf8")
                 if len(raw) > limit:
                     raise JsonTooLarge(f"File too large (limit {limit:,} bytes)")
-                payload = {_ENVELOPE: base64.b64encode(_dpapi(raw, True)).decode("ascii")}
+                # DPAPI on Windows; None elsewhere means plaintext
+                # with owner-only permissions. A DPAPI failure on
+                # Windows raises, never silently downgrades.
+                encrypted = _dpapi(raw, True)
+                if encrypted is not None:
+                    payload = {_ENVELOPE: base64.b64encode(encrypted).decode("ascii")}
             json.dump(payload, _LimitedWriter(
-                handle, limit * 2 + 8192 if payload is not data else limit),
+                handle, _disk_limit(limit) if payload is not data else limit),
                       ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             handle.flush()
             os.fsync(handle.fileno())

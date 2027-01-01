@@ -13,8 +13,14 @@ app = main.QApplication.instance() or main.QApplication([])
 
 @contextmanager
 def mock_chat(window, **kwargs):
+    # Planning pre-call (agent turns) goes through core.local_request;
+    # answer it with a valid structured plan so no socket is touched.
+    plan = {"message": {"content":
+            '{"steps":[{"title":"Calculate","tool":"calculate"}]}'}}
     with patch.object(core, "models", return_value=[window.model.currentText().strip()]), \
+            patch.object(core, "local_request") as request, \
             patch.object(core, "_stream", **kwargs) as stream:
+        request.return_value.__enter__.return_value.json.return_value = plan
         yield stream
 
 

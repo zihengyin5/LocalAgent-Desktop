@@ -18,7 +18,8 @@ from task_engine import MAX_CALLS, MAX_EVENTS, TERMINAL
 
 MAX_RECORDS = 100
 _KINDS = frozenset({"created", "state", "call", "duplicate", "budget",
-                    "deadline", "approval", "retry"})
+                    "deadline", "approval", "retry", "plan",
+                    "plan_invalid", "plan_step"})
 # Event detail is a tool name or a state; anything else is dropped so a
 # hand-edited or corrupted record cannot smuggle chat content into the
 # timeline (or back out through an export of the profile).

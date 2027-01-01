@@ -36,9 +36,10 @@ class BoundaryTests(unittest.TestCase):
                 core.pull_progress(event)
 
     def test_vision_duplicate_coordinate(self):
-        with patch.object(embeddings, "local_model"), patch.object(core, "local_request") as req:
-            req.return_value.__enter__.return_value.json.return_value = {
-                "response": '{"x":1,"x":2,"y":3,"confidence":1}'}
+        with patch.object(core, "local_request") as req:
+            req.return_value.__enter__.return_value.json.side_effect = [
+                {"models": [{"name": desktop.VISION_MODEL}]},
+                {"response": '{"x":1,"x":2,"y":3,"confidence":1}'}]
             with self.assertRaises(ValueError):
                 desktop.ollama_vision(b"synthetic", 50, 50, "x")
 

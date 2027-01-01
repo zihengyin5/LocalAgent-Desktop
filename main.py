@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import generation, memory, skills, task_engine, task_history, tools as toolreg
+import agent_plan, generation, memory, model_client, skills, task_engine, task_history, tools as toolreg
 from mcp import McpConfig, McpManager
 from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, PrivacyPanel, approval_dialog
 from glass_widgets import (
@@ -69,6 +69,7 @@ class Worker(QThread):
     chunk = Signal()
     failed = Signal(str)
     result = Signal(list)
+    plan_ready = Signal()
 
     def __init__(self, kind, data, prepare=None):
         super().__init__()
@@ -107,7 +108,8 @@ class Worker(QThread):
                 if self.cancel_event.is_set():
                     raise core.StreamCancelled
                 total = 0
-                for x in core.stream("/api/chat", self.data, cancel=self.cancel_event):
+                for x in model_client.select_client().stream_chat(
+                        self.data, cancel=self.cancel_event):
                     self.metrics.note_event(x)
                     message = x.get("message", {})
                     if not isinstance(message, dict):
@@ -150,12 +152,9 @@ class Worker(QThread):
                         if wake:
                             self.chunk.emit()
             elif self.kind == "delete":
-                with core.local_request(
-                    "DELETE", "/api/delete", json={"model": self.data}, timeout=30
-                ):
-                    pass
+                model_client.select_client().delete_model(self.data)
             elif self.kind == "refresh":
-                names = core.models()
+                names = model_client.select_client().list_models()
                 # Probe capabilities here, off the UI thread, so the
                 # result handler can tell a custom embedding model
                 # (unknown name, embedding-only) from a chat model.
@@ -446,6 +445,9 @@ class Window(QMainWindow):
         self.task_history = task_history.TaskHistory(self.directory)
         self.task_started_at = None
         self.task_recorded = True
+        self.agent_plan = None
+        self._plan_events = []
+        self._plan_warning = ""
         self.pending_answer = ""
         self.pending_calls = []
         self.skills = skills.Registry(self.directory)
@@ -993,10 +995,21 @@ class Window(QMainWindow):
             self.skill.setCurrentIndex(self.skill.findData(selected))
 
 
+    def _visible_agent_plan(self):
+        tracker = self.agent_plan
+        if tracker is not None and self.states \
+                and tracker.chat_id == self.states[self.index]["id"]:
+            return tracker
+        return None
+
     def update_progress(self):
-        steps = self.states[self.index]["plan"]
-        total = len(steps)
-        done = sum(step["done"] for step in steps)
+        tracker = self._visible_agent_plan()
+        if tracker is not None:
+            total, done = tracker.total, tracker.done
+        else:
+            steps = self.states[self.index]["plan"]
+            total = len(steps)
+            done = sum(step["done"] for step in steps)
         expanded = self.planProgress.isChecked()
         arrow = "▾" if expanded else "▸"
         self.planProgress.setText(f"{arrow}  {self.words['plan']}   {done} / {total}")
@@ -1009,14 +1022,28 @@ class Window(QMainWindow):
 
     def show_plan(self):
         self.update_progress()
-        steps = self.states[self.index]["plan"]
+        tracker = self._visible_agent_plan()
         with QSignalBlocker(self.checklist):
             self.checklist.clear()
-            for step in steps:
+            if tracker is not None:
+                # Live agent plan: titles stay in memory, progress is
+                # driven only by real tool results (see tools_done).
+                for step in tracker.steps:
+                    prefix = "▶ " if step["state"] == "active" else ""
+                    suffix = " · " + step["tool"] if step["tool"] else ""
+                    item = QListWidgetItem(
+                        prefix + step["title"] + suffix, self.checklist)
+                    self.style_step(item, step["state"] == "done")
+                return
+            for step in self.states[self.index]["plan"]:
                 item = QListWidgetItem(step["text"], self.checklist)
                 self.style_step(item, step["done"])
 
     def check_step(self, item):
+        if self._visible_agent_plan() is not None:
+            # Agent progress is not user-editable; revert the toggle.
+            self.show_plan()
+            return
         step = self.states[self.index]["plan"][self.checklist.row(item)]
         old = step["done"]
         step["done"] = item.checkState() == Qt.Checked
@@ -1970,6 +1997,7 @@ class Window(QMainWindow):
         self.answer_chunks = []
         self.worker = Worker(k, d, prepare)
         self.worker.chunk.connect(self.chunk)
+        self.worker.plan_ready.connect(self._plan_ready)
         self.worker.failed.connect(self.fail)
         self.worker.result.connect(self.result)
         self.worker.finished.connect(self.done)
@@ -2110,6 +2138,16 @@ class Window(QMainWindow):
             # the chat model; fall back to the suggestion to pull.
             self.model.setCurrentText(self.suggest)
 
+    def _plan_ready(self):
+        tracker = self._visible_agent_plan()
+        if tracker is None:
+            return
+        self.planProgress.setChecked(True)
+        self.show_plan()
+        done, total, title = tracker.progress()
+        self.setStatus(
+            f"{self.words['plan']} {done}/{total} · {title}", "busy")
+
     def chunk(self):
         if self.sender() == self.worker and not self.stream_timer.isActive():
             self.stream_timer.start()
@@ -2142,6 +2180,9 @@ class Window(QMainWindow):
         if (worker.kind == "chat" and isinstance(worker.data, dict)
                 and worker.data.get("tools_unsupported")):
             warnings.append(self.words["tools_unsupported"])
+        if worker.kind == "chat" and self._plan_warning:
+            warnings.append(self._plan_warning)
+            self._plan_warning = ""
         if worker.kind == "delete" and not self.error:
             core.forget_capabilities(worker.data)
             self.installed_models = [
@@ -2189,6 +2230,16 @@ class Window(QMainWindow):
                             self.task_engine = task_engine.TaskEngine()
                             self.task_started_at = time.time()
                             self.task_recorded = False
+                            for kind, detail in self._plan_events:
+                                self.task_engine.note(kind, detail)
+                            self._plan_events = []
+                        tracker = self._visible_agent_plan()
+                        if tracker is not None:
+                            for name, _args in calls:
+                                tracker.begin(name)
+                            self.task_engine.note(
+                                "plan_step", tracker.event_detail())
+                            self.show_plan()
                         self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
                                                       self.mcp_manager, self.computer,
                                                       engine=self.task_engine)
@@ -2338,7 +2389,12 @@ class Window(QMainWindow):
         if worker is None or worker.cancel_event.is_set() or self.sender() != worker:
             return
         try:
-            self.setStatus(f"{self.words['approve_tool']}  ·  {self.tool_rounds + 1}/4", "busy")
+            tracker = self._visible_agent_plan()
+            plan = ""
+            if tracker is not None:
+                done, total, title = tracker.progress()
+                plan = f"  ·  {self.words['plan']} {done}/{total} · {title}"
+            self.setStatus(f"{self.words['approve_tool']}  ·  {self.tool_rounds + 1}/4{plan}", "busy")
             prompt = self.words["approve_tool"] + "\n" + text
             if preview or len(prompt) > 480:
                 worker.approved = approval_dialog(self, prompt, preview)
@@ -2352,6 +2408,13 @@ class Window(QMainWindow):
     def tools_done(self):
         worker, self.tool_worker = self.tool_worker, None
         worker.deleteLater()
+        tracker = self._visible_agent_plan()
+        if tracker is not None:
+            for (name, _args), result in zip(worker.calls, worker.results):
+                tracker.complete(name, not result["content"].startswith(
+                    ("Permission denied", "Tool failed",
+                     "Tool result withheld")))
+            self.show_plan()
         self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
@@ -2422,7 +2485,7 @@ class Window(QMainWindow):
             # model whose /api/show capabilities lack "completion"
             # (embedding-only, insert-only) cannot chat, whatever its
             # name suggests.  Unknown capabilities (older Ollama) pass.
-            caps = core.model_capabilities(payload["model"])
+            caps = model_client.select_client().capabilities(payload["model"])
             if caps is not None and "completion" not in caps:
                 raise core.LocalModelError(
                     "Choose an installed local chat model.")
@@ -2441,9 +2504,12 @@ class Window(QMainWindow):
                 if caps is not None and "tools" not in caps:
                     # e.g. qwen2.5vl vision models: Ollama 400s on tools.
                     # Answer as plain chat and warn, never fail the turn.
+                    # No plan either: planning needs reliable tool use.
                     payload["tools_unsupported"] = True
                 else:
                     payload["tools"] = self.turn_specs
+                    if first:
+                        self._make_agent_plan(payload["model"], query, cancel)
 
         if self.computer.stop.is_set():
             self.finish_turn()
@@ -2454,6 +2520,44 @@ class Window(QMainWindow):
             self.start("chat", payload, prepare)
             stage = self.words["plan"] if self.planning else self.t[12]
             self.setStatus(stage + "  ·  " + self.t[14], "busy")
+
+    def _make_agent_plan(self, model, query, cancel):
+        """Best-effort structured plan before any tool execution.
+
+        Runs on the worker thread against the user's selected local
+        model only. Any failure degrades to direct execution: the
+        reason category is recorded for the task timeline and a
+        warning is shown, but the turn never fails over a plan.
+        """
+        allowed = toolreg.registry(self.turn_specs, self.mcp_manager)
+        try:
+            text = model_client.select_client().chat_once(
+                model,
+                [{"role": "system",
+                  "content": agent_plan.plan_prompt(allowed)},
+                 {"role": "user", "content": query[:2000]}],
+                timeout=(2, 20),
+                options={"temperature": 0, "num_predict": 320})
+            if cancel.is_set():
+                raise core.StreamCancelled
+            steps = agent_plan.parse_plan(text, allowed)
+        except core.StreamCancelled:
+            raise
+        except agent_plan.PlanError as exc:
+            self._plan_events = [("plan_invalid", exc.reason)]
+            self._plan_warning = self.words["plan_invalid"]
+            return
+        except Exception:
+            self._plan_events = [("plan_invalid", "unavailable")]
+            self._plan_warning = self.words["plan_invalid"]
+            return
+        tracker = agent_plan.PlanTracker(
+            steps, chat_id=self.states[self.index]["id"])
+        self.agent_plan = tracker
+        self._plan_events = [("plan", tracker.event_detail())]
+        worker = self.worker
+        if worker is not None and hasattr(worker, "plan_ready"):
+            worker.plan_ready.emit()
 
     def insert_attachment(self, text):
         self.prompt.appendPlainText(text)
@@ -2513,6 +2617,10 @@ class Window(QMainWindow):
         self._finish_task(ok=False, partial=True)
         self.task_engine = None
         self.task_recorded = True
+        self.agent_plan = None
+        self._plan_events = []
+        self._plan_warning = ""
+        self.show_plan()
         self.request(self.agent.isChecked() and not self.planning)
 
     def file(self):

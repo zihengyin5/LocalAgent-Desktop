@@ -57,11 +57,8 @@ def local_model(name):
 
 
 def ollama_embed(texts):
-    import core
-    local_model(MODEL)
-    with core.local_request("POST", "/api/embed", json={"model": MODEL, "input": texts},
-                            timeout=(2, 15)) as response:
-        return response.json()["embeddings"]
+    from model_client import select_client
+    return select_client().embed(MODEL, texts)
 
 
 def cosine(x, y, norm=None):

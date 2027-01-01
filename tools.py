@@ -2,8 +2,12 @@
 
 Every call is described to the user and needs explicit approval before
 execution. Results are capped and labelled untrusted where external.
+The registry below is the single source for tool metadata (risk,
+approval, retryability, parameter schema summary); dispatch validates
+every call against it and rejects unknown tools before approval.
 """
 import copy
+from dataclasses import dataclass
 import json
 
 from privacy import sensitive, visible
@@ -173,12 +177,103 @@ def specs(web_enabled=False, mcp_specs=(), desktop_enabled=False):
     return tools
 
 
+@dataclass(frozen=True)
+class ToolMeta:
+    """Registry metadata for one tool; the dispatch policy source."""
+
+    name: str
+    risk: str  # "low" | "medium" | "high"
+    approval: bool
+    retryable: bool
+    required: tuple = ()
+    properties: tuple = ()
+    source: str = "builtin"
+
+
+# Approval is required for every tool today, including calculate: the
+# registry records that policy centrally instead of each call site
+# deciding. Only side-effect-free tools are retryable, exactly once;
+# this set must stay equal to task_engine.RETRYABLE (tested).
+_BUILTIN_META = {
+    "calculate": ToolMeta("calculate", "low", True, True,
+                          ("expression",), ("expression",)),
+    "web_search": ToolMeta("web_search", "medium", True, True,
+                           ("query",), ("query",)),
+    "web_fetch": ToolMeta("web_fetch", "medium", True, False,
+                          ("url",), ("url",)),
+}
+_DESKTOP_RISK = {
+    "launch": "high", "open_url": "high", "open_folder": "medium",
+    "clipboard_read": "medium", "clipboard_write": "high",
+    "focus": "medium", "type": "high", "click": "high",
+}
+
+
+def _schema_summary(spec):
+    params = spec.get("parameters") if isinstance(spec, dict) else None
+    if not isinstance(params, dict):
+        return (), ()
+    props = params.get("properties")
+    properties = tuple(sorted(props)) if isinstance(props, dict) else ()
+    required = params.get("required")
+    required = tuple(k for k in required if k in properties) \
+        if isinstance(required, list) else ()
+    return required, properties
+
+
+def meta_for(name, offered=(), manager=None):
+    """Registry entry for a tool name, or None when unknown.
+
+    Built-ins and desktop operations are known statically. An MCP tool
+    is known only when the manager owns it or it was actually offered
+    in this turn's specs; a model-invented mcp__ name is unknown.
+    """
+    if not isinstance(name, str):
+        return None
+    if name in _BUILTIN_META:
+        return _BUILTIN_META[name]
+    if name.startswith("desktop_"):
+        op = name[8:]
+        if op in desktop.OPERATIONS:
+            keys = tuple(desktop.OPERATIONS[op][1])
+            return ToolMeta(name, _DESKTOP_RISK.get(op, "high"), True,
+                            False, keys, keys, "desktop")
+        return None
+    if name.startswith("mcp__"):
+        for spec in offered or ():
+            function = spec.get("function") if isinstance(spec, dict) else None
+            if isinstance(function, dict) and function.get("name") == name:
+                required, properties = _schema_summary(function)
+                return ToolMeta(name, "high", True, False, required,
+                                properties, "mcp")
+        if manager is not None and manager.owns(name):
+            return ToolMeta(name, "high", True, False, (), (), "mcp")
+    return None
+
+
+def registry(offered=(), manager=None):
+    """Metadata for every offered tool, keyed by name (unknown skipped)."""
+    entries = {}
+    for spec in offered or ():
+        function = spec.get("function") if isinstance(spec, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        meta = meta_for(name, offered, manager)
+        if meta is not None:
+            entries[name] = meta
+    return entries
+
+
+def approval_required(name, offered=(), manager=None):
+    meta = meta_for(name, offered, manager)
+    return bool(meta and meta.approval)
+
+
 def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=None,
              engine=None):
     """Serial UI decisions. Never trust a name, flag or approval from the model."""
     if not 0 <= rounds < 4 or not 1 <= len(calls) <= 4:
         raise ToolError("Tool round limit reached")
-    allowed = {spec["function"]["name"] for spec in offered}
+    allowed = set(registry(offered, manager))
     results = []
     for name, args in calls:
         if cancel.is_set():
@@ -186,9 +281,15 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         if engine is not None and not engine.wait_if_paused(cancel):
             break
         result = "Permission denied by user"
+        meta = meta_for(name, offered, manager)
         try:
-            if name not in allowed:
+            if name not in allowed or meta is None:
+                # Not offered this turn, or unknown to the registry:
+                # rejected before approval, budget or execution.
                 result = "Permission denied: tool unavailable"
+            elif not isinstance(args, dict) or \
+                    any(key not in args for key in meta.required):
+                result = "Permission denied: missing required arguments"
             elif engine is not None and not (gate := engine.admit(name, args))[0]:
                 result = "Permission denied: " + gate[1]
             elif name.startswith("desktop_"):
@@ -202,14 +303,15 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     text = "calculate\n" + text
                 if engine is not None:
                     engine.note("approval", name)
-                if approve(text, None) and not cancel.is_set():
+                if (not meta.approval or approve(text, None)) \
+                        and not cancel.is_set():
                     try:
                         result = _execute(name, args, manager, cancel)
                     except Exception:
-                        # One automatic retry, side-effect-free tools only.
-                        # Desktop/MCP/web_fetch are never replayed.
-                        from task_engine import RETRYABLE
-                        if name not in RETRYABLE or cancel.is_set():
+                        # One automatic retry, registry-retryable
+                        # (side-effect-free) tools only. Desktop/MCP/
+                        # web_fetch are never replayed.
+                        if not meta.retryable or cancel.is_set():
                             raise
                         if engine is not None:
                             engine.note("retry", name)

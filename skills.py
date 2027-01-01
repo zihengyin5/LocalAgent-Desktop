@@ -12,7 +12,10 @@ PLAN_PROMPT = ("Produce a practical plan in the user's language. Output only num
                "one action per line, starting with 1. and continuing with 2. etc. "
                "Do not execute any step.")
 PLAN = re.compile(r"^(?:plan\b|计划|計画)", re.I)
-STEP = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?[0-9０-９]{1,3}[.)．）、:：]\s*(?:\[[ xX]\]\s*)?(.+?)\s*$")
+# ASCII "." / ")" need following space so decimals ("3.14 is pi") and
+# versions ("1.5 hours") are not mistaken for steps; CJK delimiters may
+# touch the text ("３、完了").
+STEP = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?[0-9０-９]{1,3}(?:[.)](?:\s+|(?=\[))|[．）、:：]\s*)(?:\[[ xX]\]\s*)?(.+?)\s*$")
 
 
 def wants_plan(text):

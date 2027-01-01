@@ -45,3 +45,8 @@ class SkillTests(unittest.TestCase):
         self.assertFalse(any(s["done"] for s in parsed))
         self.assertEqual(skills.parse_plan("No list"), [])
         self.assertEqual(len(skills.parse_plan("1. step\n"*100)), 50)
+        # Decimals and versions at line start are prose, not steps.
+        self.assertEqual(
+            [s["text"] for s in skills.parse_plan(
+                "3.14 is pi\n1.5 hours of work\n1. real step\n2、第二步")],
+            ["real step", "第二步"])

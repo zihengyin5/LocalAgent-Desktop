@@ -321,6 +321,7 @@ class Window(QMainWindow):
             self.resize(min(1180, screen.width()), min(800, screen.height()))
         self.setStyleSheet(STYLE)
         self.worker = None
+        self._controls_locked = False
         self.stream_timer = QTimer(self)
         self.stream_timer.setSingleShot(True)
         self.stream_timer.setInterval(MOTION["stream"])
@@ -597,7 +598,9 @@ class Window(QMainWindow):
         self.webToggle.setMinimumWidth(0)
         bar.addWidget(self.webToggle)
         self.mcpToggle = GlassCheckBox()
-        self.agent.toggled.connect(self.update_tool_switches)
+        self.agent.toggled.connect(self._agent_toggled)
+        self.webToggle.toggled.connect(self._tool_dependency)
+        self.mcpToggle.toggled.connect(self._tool_dependency)
         self.planToggle.toggled.connect(self.update_tool_switches)
         self.update_tool_switches()
         self.mcpToggle.setMinimumWidth(0)
@@ -656,10 +659,27 @@ class Window(QMainWindow):
         self.translate(self.lang.currentText())
 
     def update_tool_switches(self):
-        available = not self.planToggle.isChecked() and self.planToggle.isEnabled()
+        # Web/MCP stay clickable: turning one on enables its tool
+        # dependency automatically instead of leaving a dead, greyed-out
+        # switch with no explanation. Only a running task locks them.
+        available = not self._controls_locked
         self.agent.setEnabled(available)
-        self.webToggle.setEnabled(available and self.agent.isChecked())
-        self.mcpToggle.setEnabled(available and self.agent.isChecked())
+        self.webToggle.setEnabled(available)
+        self.mcpToggle.setEnabled(available)
+
+    def _tool_dependency(self, checked):
+        if checked:
+            if self.planToggle.isChecked():
+                self.planToggle.setChecked(False)
+            if not self.agent.isChecked():
+                self.agent.setChecked(True)
+        self.update_tool_switches()
+
+    def _agent_toggled(self, checked):
+        if not checked:
+            self.webToggle.setChecked(False)
+            self.mcpToggle.setChecked(False)
+        self.update_tool_switches()
 
     def update_copy(self, selected=False):
         if hasattr(self, "words"):
@@ -1080,6 +1100,9 @@ class Window(QMainWindow):
             "error" if error else "warning" if cancelled else "success",
         )
         self.unlock()
+        if not error and not cancelled:
+            # A re-pull may have replaced the build behind the same tag.
+            core.forget_capabilities(self.lastModel)
         if not error and not cancelled and self.lastModel != embeddings.MODEL:
             self.hasLocalModels = True
             self.updateSetupButton()
@@ -1295,6 +1318,7 @@ class Window(QMainWindow):
         self.worker.start()
 
     def lock(self):
+        self._controls_locked = True
         if self.bootstrap_worker is not None and not self._bootstrap_locked:
             # A manual model operation supersedes an in-flight setup probe.
             # Its stale results must not overwrite the new model selection.
@@ -1327,6 +1351,7 @@ class Window(QMainWindow):
         self.setStatus(self.t[14], "busy")
 
     def unlock(self):
+        self._controls_locked = False
         for b in self.controls:
             b.setEnabled(True)
         self.remove.setEnabled(not self.readonly)
@@ -1382,8 +1407,12 @@ class Window(QMainWindow):
     def done(self):
         worker = self.worker
         worker.deleteLater()
-        warning = ""
+        warnings = []
+        if (worker.kind == "chat" and isinstance(worker.data, dict)
+                and worker.data.get("tools_unsupported")):
+            warnings.append(self.words["tools_unsupported"])
         if worker.kind == "delete" and not self.error:
+            core.forget_capabilities(worker.data)
             for i in reversed(range(self.model.count())):
                 if core.model_tag(self.model.itemText(i)) == core.model_tag(worker.data):
                     self.model.removeItem(i)
@@ -1429,7 +1458,7 @@ class Window(QMainWindow):
                             self.planProgress.setChecked(True)
                             self.show_plan()
                         else:
-                            warning = self.words["no_steps"]
+                            warnings.append(self.words["no_steps"])
             except (KeyError, TypeError, ValueError) as e:
                 self.fail(str(e))
             if self.error:
@@ -1465,7 +1494,7 @@ class Window(QMainWindow):
         if worker.kind == "chat":
             self.finish_turn()
             if self.mcp_manager.errors:
-                warning = "MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"]
+                warnings.append("MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"])
         self.retryChat.setVisible(bool(self._retry_text))
         self.worker = None
         self.stop.hide()
@@ -1477,8 +1506,9 @@ class Window(QMainWindow):
                 try:
                     self.memory.complete(self.messages, self.states[self.index]["id"])
                 except (OSError, ValueError) as exc:
-                    warning = self.words["failed"] + " · " + str(exc)
-            self.setStatus(warning or self.t[6], "warning" if warning else "success")
+                    warnings.append(self.words["failed"] + " · " + str(exc))
+            self.setStatus(" · ".join(warnings) or self.t[6],
+                           "warning" if warnings else "success")
         if self.closing:
             self.closing = False
             self.close()
@@ -1593,7 +1623,13 @@ class Window(QMainWindow):
                 raise core.StreamCancelled
             payload["messages"] = toolreg.chat_messages(self.messages, prefix, self.turn_context)
             if tools:
-                payload["tools"] = self.turn_specs
+                caps = core.model_capabilities(payload["model"])
+                if caps is not None and "tools" not in caps:
+                    # e.g. qwen2.5vl vision models: Ollama 400s on tools.
+                    # Answer as plain chat and warn, never fail the turn.
+                    payload["tools_unsupported"] = True
+                else:
+                    payload["tools"] = self.turn_specs
 
         if self.computer.stop.is_set():
             self.finish_turn()

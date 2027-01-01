@@ -77,6 +77,9 @@ LABELS = {
     "test_server": ("Test connection", "测试连接", "接続テスト"),
     "approve_tool": ("Allow this tool call?", "允许本次工具调用？", "このツール呼び出しを許可しますか？"),
     "tool_rounds": ("Tool round limit reached", "已达到工具轮次上限", "ツール回数の上限に達しました"),
+    "tools_unsupported": ("This model does not support tools; answered without web/tools. Pick a tool-capable model such as qwen2.5:7b for web search.",
+                          "当前模型不支持工具，已不联网直接回答。要联网搜索请换支持工具的模型，如 qwen2.5:7b。",
+                          "このモデルはツール非対応のため、Webなしで回答しました。Web検索には qwen2.5:7b など対応モデルを選んでください。"),
 }
 
 

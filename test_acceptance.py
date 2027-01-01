@@ -169,18 +169,32 @@ class InterfaceTests(unittest.TestCase):
 
     def test_tool_dependencies_survive_plan_and_worker_transitions(self):
         w = self.window
-        self.assertFalse(w.mcpToggle.isEnabled())
-        w.agent.setChecked(True)
-        w.webToggle.setChecked(True)
+        # Web/MCP are clickable from the start; enabling one turns the
+        # tool switch on instead of leaving a dead greyed-out control.
+        self.assertTrue(w.webToggle.isEnabled())
         self.assertTrue(w.mcpToggle.isEnabled())
+        self.assertFalse(w.agent.isChecked())
+        w.webToggle.setChecked(True)
+        self.assertTrue(w.agent.isChecked())
+        self.assertTrue(w.webToggle.isChecked())
+        # Plan mode does not strand the switch: re-enabling web exits it.
         w.planToggle.setChecked(True)
+        w.webToggle.setChecked(False)
+        w.webToggle.setChecked(True)
+        self.assertFalse(w.planToggle.isChecked())
+        self.assertTrue(w.agent.isChecked())
+        # A running task still locks every switch, then releases them.
         w.lock()
-        w.unlock()
         self.assertFalse(w.agent.isEnabled())
         self.assertFalse(w.webToggle.isEnabled())
-        w.planToggle.setChecked(False)
+        self.assertFalse(w.mcpToggle.isEnabled())
+        w.unlock()
         self.assertTrue(w.webToggle.isEnabled())
         self.assertTrue(w.webToggle.isChecked())
+        # Turning tools off clears the dependent switches honestly.
+        w.agent.setChecked(False)
+        self.assertFalse(w.webToggle.isChecked())
+        self.assertFalse(w.mcpToggle.isChecked())
 
     def test_stream_wakes_once_per_batch_and_keeps_partial_text(self):
         import main

@@ -93,9 +93,26 @@ def local_request(method, endpoint, **kwargs):
         with client.request(
             method, BASE + endpoint, allow_redirects=False, stream=True, **kwargs
         ) as response:
-            response.raise_for_status()
             if not 200 <= response.status_code < 300:
-                raise RuntimeError("Unexpected Ollama response")
+                # Surface Ollama's own reason (e.g. "model does not support
+                # tools") instead of a bare HTTP status the user cannot act on.
+                detail = ""
+                try:
+                    body = bytearray()
+                    for chunk in response.iter_content(chunk_size=4096):
+                        body.extend(chunk)
+                        if len(body) > 8192:
+                            break
+                    parsed = decode_json(bytes(body[:8192]))
+                    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+                        detail = "".join(
+                            c for c in parsed["error"] if c.isprintable()
+                        )[:300]
+                except Exception:
+                    detail = ""
+                raise RuntimeError(
+                    f"Ollama {response.status_code}: {detail or 'request rejected'}"
+                )
             yield response if streaming else _JsonReply(response)
 
 
@@ -157,6 +174,59 @@ def require_local_model(name, installed=None):
     raise LocalModelError("Local model unavailable. Choose an installed local model.")
 
 
+_capabilities = {}
+_capabilities_unknown_until = {}
+_UNKNOWN_CAPABILITIES_TTL = 60.0
+
+
+def forget_capabilities(name=None):
+    """Drop cached capabilities after a model is deleted or re-pulled.
+
+    The same tag can be replaced by a different build, so a cached answer
+    must not outlive the install it described.
+    """
+    if name is None:
+        _capabilities.clear()
+        _capabilities_unknown_until.clear()
+        return
+    for key in {name, model_tag(name)}:
+        _capabilities.pop(key, None)
+        _capabilities_unknown_until.pop(key, None)
+
+
+def model_capabilities(name):
+    """Capabilities from /api/show, or None when Ollama does not report them.
+
+    Vision models such as qwen2.5vl report no "tools" capability and Ollama
+    rejects any /api/chat request that carries tools with HTTP 400, so the
+    caller must know before sending instead of failing the whole turn.
+    """
+    # "qwen2.5" and "qwen2.5:latest" are the same install; share one entry.
+    key = model_tag(name) if isinstance(name, str) else name
+    if key in _capabilities:
+        return _capabilities[key]
+    if time.monotonic() < _capabilities_unknown_until.get(key, 0):
+        # Older Ollama builds never report capabilities. Do not pay an
+        # /api/show round trip on every turn; retry after the TTL in case
+        # Ollama was upgraded or the model was replaced meanwhile.
+        return None
+    require_local_model(name)
+    try:
+        with local_request("POST", "/api/show", json={"model": name}, timeout=5) as r:
+            data = r.json()
+    except Exception:
+        _capabilities_unknown_until[key] = time.monotonic() + _UNKNOWN_CAPABILITIES_TTL
+        return None
+    caps = data.get("capabilities") if isinstance(data, dict) else None
+    if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+        _capabilities_unknown_until[key] = time.monotonic() + _UNKNOWN_CAPABILITIES_TTL
+        return None
+    result = frozenset(caps)
+    _capabilities[key] = result
+    _capabilities_unknown_until.pop(key, None)
+    return result
+
+
 class StreamCancelled(Exception):
     pass
 
@@ -181,11 +251,30 @@ def records(response, stopped):
         yield bytes(pending)
 
 
+def _without_tools(payload):
+    """Same conversation with every tool artefact removed for plain chat."""
+    retry = {k: v for k, v in payload.items() if k != "tools"}
+    messages = []
+    for message in retry.get("messages", []):
+        if not isinstance(message, dict):
+            messages.append(message)
+            continue
+        plain = {k: v for k, v in message.items()
+                 if k not in ("tool_calls", "tool_name")}
+        if plain.get("role") == "tool":
+            plain["role"] = "user"
+        messages.append(plain)
+    retry["messages"] = messages
+    return retry
+
+
 def stream(endpoint, payload, cancel=None, deadline=600):
     if cancel is not None and cancel.is_set():
         raise StreamCancelled
     # Check the exact model sent, including direct callers and tool follow-ups.
+    original = payload
     payload = dict(payload)
+    payload.pop("tools_unsupported", None)
     if endpoint == "/api/chat":
         require_local_model(payload.get("model"))
     elif endpoint == "/api/pull":
@@ -193,7 +282,21 @@ def stream(endpoint, payload, cancel=None, deadline=600):
             raise LocalModelError("Cloud models are not supported")
     else:
         raise ValueError("Unsupported streaming endpoint")
-    yield from _stream(endpoint, payload, cancel, deadline)
+    sent = 0
+    try:
+        for event in _stream(endpoint, payload, cancel, deadline):
+            sent += 1
+            yield event
+    except RuntimeError as exc:
+        # Older Ollama builds do not report capabilities; a model without
+        # tool support then fails the first request before any token. Retry
+        # once as plain chat and flag it so the UI can warn honestly instead
+        # of silently pretending web/tools were available.
+        if (endpoint != "/api/chat" or sent or "tools" not in payload
+                or "does not support tools" not in str(exc)):
+            raise
+        original["tools_unsupported"] = True
+        yield from _stream(endpoint, _without_tools(payload), cancel, deadline)
 
 
 def _stream(endpoint, payload, cancel=None, deadline=600):

@@ -137,6 +137,16 @@ class SafetyTests(unittest.TestCase):
                                   [{"function": {"name": "mcp__srv__x"}}], 0,
                                   lambda *_: True, threading.Event(), manager)
         self.assertNotIn("secret", result["content"])
+        # Ordinary phrases with weak keywords are not credentials and must
+        # stay searchable / rememberable; assignments still block.
+        from privacy import sensitive
+        for text in ("token economy trends", "secret recipe for ramen",
+                     "authorization required", "I like token economies"):
+            self.assertFalse(sensitive(text), text)
+        for text in ("my password is hunter2", "password hunter2",
+                     "Bearer abc123xyz", "token: abc", "api key abc123",
+                     "client_secret=abc", "密码是 hunter2"):
+            self.assertTrue(sensitive(text), text)
 
     def test_invalid_json_numbers_and_surrogates(self):
         for arg in (float("nan"), "\ud800"):

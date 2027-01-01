@@ -221,5 +221,107 @@ class ToolHardening(unittest.TestCase):
         with self.assertRaises(tools.ToolError):
             tools.parse_call({"function": {"name": "x" * 129, "arguments": {}}})
 
+class ToolSupportFallback(unittest.TestCase):
+    """Vision models (qwen2.5vl) have no tools capability; Ollama 400s."""
+
+    def test_capabilities_read_from_show_and_cached(self):
+        core._capabilities.pop("qwen2.5vl:7b", None)
+        reply = Mock()
+        reply.__enter__ = Mock(return_value=Mock(
+            json=lambda: {"capabilities": ["completion", "vision"]}))
+        reply.__exit__ = Mock(return_value=False)
+        with patch.object(core, "require_local_model"), \
+                patch.object(core, "local_request", return_value=reply) as request:
+            self.assertEqual(core.model_capabilities("qwen2.5vl:7b"),
+                             frozenset({"completion", "vision"}))
+            self.assertEqual(core.model_capabilities("qwen2.5vl:7b"),
+                             frozenset({"completion", "vision"}))
+            request.assert_called_once()
+        core._capabilities.pop("qwen2.5vl:7b", None)
+
+    def test_unknown_capabilities_stay_unknown(self):
+        core.forget_capabilities("old:1b")
+        reply = Mock()
+        reply.__enter__ = Mock(return_value=Mock(json=lambda: {}))
+        reply.__exit__ = Mock(return_value=False)
+        with patch.object(core, "require_local_model"), \
+                patch.object(core, "local_request", return_value=reply) as request:
+            self.assertIsNone(core.model_capabilities("old:1b"))
+            # Unknown is cached briefly: no /api/show on every turn.
+            self.assertIsNone(core.model_capabilities("old:1b"))
+            request.assert_called_once()
+        core.forget_capabilities("old:1b")
+
+    def test_capabilities_alias_shared_and_forgettable(self):
+        core.forget_capabilities("demo")
+        reply = Mock()
+        reply.__enter__ = Mock(return_value=Mock(
+            json=lambda: {"capabilities": ["completion", "tools"]}))
+        reply.__exit__ = Mock(return_value=False)
+        with patch.object(core, "require_local_model"), \
+                patch.object(core, "local_request", return_value=reply) as request:
+            self.assertIn("tools", core.model_capabilities("demo"))
+            # Implicit :latest is the same install, served from cache.
+            self.assertIn("tools", core.model_capabilities("demo:latest"))
+            request.assert_called_once()
+            # After delete/re-pull the cached answer must not survive.
+            core.forget_capabilities("demo:latest")
+            self.assertIn("tools", core.model_capabilities("demo"))
+            self.assertEqual(request.call_count, 2)
+        core.forget_capabilities("demo")
+
+    def test_400_does_not_support_tools_retries_plain_chat(self):
+        payload = {"model": "qwen2.5vl:7b", "stream": True,
+                   "tools": tools.specs(True),
+                   "messages": [{"role": "user", "content": "make a game"},
+                                {"role": "assistant", "content": "",
+                                 "tool_calls": [{"function": {"name": "web_search",
+                                                              "arguments": {}}}]},
+                                {"role": "tool", "tool_name": "web_search",
+                                 "content": "result"}]}
+        attempts = []
+
+        def fake_stream(endpoint, sent, cancel=None, deadline=600):
+            attempts.append(sent)
+            if "tools" in sent:
+                raise RuntimeError(
+                    "Ollama 400: registry.ollama.ai/library/qwen2.5vl:7b "
+                    "does not support tools")
+            yield {"message": {"content": "OK"}, "done": True}
+
+        with patch.object(core, "require_local_model"), \
+                patch.object(core, "_stream", side_effect=fake_stream):
+            events = list(core.stream("/api/chat", payload))
+        self.assertEqual(events[0]["message"]["content"], "OK")
+        self.assertTrue(payload["tools_unsupported"])
+        self.assertEqual(len(attempts), 2)
+        retry = attempts[1]
+        self.assertNotIn("tools", retry)
+        self.assertNotIn("tools_unsupported", retry)
+        self.assertEqual([m["role"] for m in retry["messages"]],
+                         ["user", "assistant", "user"])
+        self.assertNotIn("tool_calls", retry["messages"][1])
+
+    def test_other_400_is_not_retried(self):
+        payload = {"model": "demo", "tools": tools.specs(True), "messages": []}
+        with patch.object(core, "require_local_model"), \
+                patch.object(core, "_stream",
+                             side_effect=RuntimeError("Ollama 400: bad request")):
+            with self.assertRaisesRegex(RuntimeError, "bad request"):
+                list(core.stream("/api/chat", payload))
+        self.assertNotIn("tools_unsupported", payload)
+
+    def test_ollama_error_body_is_surfaced(self):
+        with patch.object(core.requests, "Session") as session:
+            client = session.return_value.__enter__.return_value
+            reply = client.request.return_value.__enter__.return_value
+            reply.status_code = 400
+            reply.iter_content.return_value = [
+                b'{"error":"qwen2.5vl:7b does not support tools"}']
+            with self.assertRaisesRegex(RuntimeError, "does not support tools"):
+                with core.local_request("POST", "/api/chat", json={}):
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()

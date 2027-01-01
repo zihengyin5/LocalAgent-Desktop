@@ -59,16 +59,69 @@ def hardware(sample_gpu=True):
     }
 
 
-def recommend(h):
+def memory_budget(h):
     # Leave room for the OS and context cache. Do not double count shared RAM.
     ram = min(h["ram"] * 0.75, h.get("available", h["ram"])) - 1
     free = h.get("free_vram")
     gpu = (free if free is not None else h["vram"] * 0.75) - 0.75
-    budget = max(ram, gpu)
+    return max(ram, gpu)
+
+
+def recommend(h):
+    budget = memory_budget(h)
     for minimum, tag in [(12, "14b"), (6.5, "7b"), (3, "3b"), (1.6, "1.5b")]:
         if budget >= minimum:
             return "qwen2.5:" + tag
     return "qwen2.5:0.5b"
+
+
+# Downloadable Ollama models offered in the catalog. Sizes are the approximate
+# on-disk download in GiB; "need" is the memory budget (see memory_budget)
+# below which the model will swap or fail to load. Capabilities are what the
+# app relies on: tools = function calling / web search, vision = images,
+# code / reasoning / embedding are descriptive. No cloud tags, ever.
+MODEL_CATALOG = (
+    # tag, size_gib, need_gib, category, capabilities
+    ("qwen2.5:0.5b", 0.4, 1.0, "general", ("tools",)),
+    ("qwen2.5:1.5b", 1.0, 1.6, "general", ("tools",)),
+    ("qwen2.5:3b", 1.9, 3.0, "general", ("tools",)),
+    ("qwen2.5:7b", 4.7, 6.5, "general", ("tools",)),
+    ("qwen2.5:14b", 9.0, 12.0, "general", ("tools",)),
+    ("qwen2.5:32b", 20.0, 24.0, "general", ("tools",)),
+    ("qwen3:4b", 2.5, 4.0, "general", ("tools", "reasoning")),
+    ("qwen3:8b", 5.2, 7.5, "general", ("tools", "reasoning")),
+    ("qwen3:14b", 9.3, 12.0, "general", ("tools", "reasoning")),
+    ("llama3.2:1b", 1.3, 2.0, "general", ("tools",)),
+    ("llama3.2:3b", 2.0, 3.5, "general", ("tools",)),
+    ("llama3.1:8b", 4.9, 7.0, "general", ("tools",)),
+    ("gemma3:4b", 3.3, 5.0, "general", ("vision",)),
+    ("gemma3:12b", 8.1, 11.0, "general", ("vision",)),
+    ("phi4:14b", 9.1, 12.0, "general", ("reasoning",)),
+    ("mistral:7b", 4.1, 6.0, "general", ("tools",)),
+    ("deepseek-r1:7b", 4.7, 6.5, "reasoning", ("reasoning",)),
+    ("deepseek-r1:14b", 9.0, 12.0, "reasoning", ("reasoning",)),
+    ("qwen2.5vl:7b", 6.0, 8.0, "vision", ("vision",)),
+    ("llava:7b", 4.7, 6.5, "vision", ("vision",)),
+    ("minicpm-v:8b", 5.5, 7.5, "vision", ("vision",)),
+    ("qwen2.5-coder:7b", 4.7, 6.5, "code", ("code", "tools")),
+    ("qwen2.5-coder:14b", 9.0, 12.0, "code", ("code", "tools")),
+    ("codellama:7b", 3.8, 5.5, "code", ("code",)),
+    ("nomic-embed-text", 0.3, 0.8, "embedding", ("embedding",)),
+    ("mxbai-embed-large", 0.7, 1.2, "embedding", ("embedding",)),
+    ("bge-m3", 1.2, 2.0, "embedding", ("embedding",)),
+)
+
+CATALOG_CATEGORIES = ("general", "reasoning", "vision", "code", "embedding")
+
+
+def catalog_fit(entry, h):
+    """'fits', 'tight' or 'too_big' for a catalog entry on this hardware."""
+    budget = memory_budget(h)
+    if budget >= entry[2]:
+        return "fits"
+    if budget >= entry[2] * 0.75:
+        return "tight"
+    return "too_big"
 
 
 class _JsonReply:

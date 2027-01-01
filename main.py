@@ -22,7 +22,7 @@ import bootstrap, core, desktop, embeddings
 from html import escape
 import memory, skills, tools as toolreg
 from mcp import McpConfig, McpManager
-from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, approval_dialog
+from panels import labels, MemoryPanel, SearchPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
 from glass_widgets import (
     GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, line_icon, shadow,
 )
@@ -503,6 +503,14 @@ class Window(QMainWindow):
         self.buttons[1].setIcon(line_icon("M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4"))
         self.buttons[2].setIcon(trash)
         self.buttons[2].setProperty("danger", True)
+        self.catalogButton = QPushButton()
+        self.catalogButton.setIcon(line_icon("M4 5h16 M4 12h16 M4 19h10 M18 16l3 3-3 3"))
+        self.catalogButton.setIconSize(QSize(18, 18))
+        self.catalogButton.setObjectName("compactBtn")
+        self.catalogButton.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.catalogButton.setMinimumWidth(50)
+        self.catalogButton.clicked.connect(self.open_catalog)
+        bar.insertWidget(4, self.catalogButton)
         row = QHBoxLayout()
         row.setSpacing(8)
         layout.addLayout(row)
@@ -1135,6 +1143,8 @@ class Window(QMainWindow):
         self.memoryButton.setText(self.words["memory"] + (
             " · " + self.memory.vectors.mode if self.memory.semantic else ""))
         self.filesButton.setText(self.words["files"])
+        self.catalogButton.setText(self.words["catalog"])
+        self.catalogButton.setToolTip(self.words["catalog"])
         self.mcpButton.setText("MCP")
         self.mcpButton.setToolTip(self.words["mcp"])
         self.desktopButton.setText(("● " if self.computer.enabled else "") + self.words["desktop"])
@@ -1325,7 +1335,7 @@ class Window(QMainWindow):
             self._bootstrap_busy = True
             self.bootstrap_worker.cancel()
         self.retry.hide()
-        self.controls = self.buttons + [
+        self.controls = self.buttons + [self.catalogButton,
             self.info,
             self.new,
             self.remove,
@@ -1518,6 +1528,17 @@ class Window(QMainWindow):
 
     def pull(self):
         self.confirmPull(self.model.currentText().strip())
+
+    def open_catalog(self):
+        installed = [self.model.itemText(i) for i in range(self.model.count())]
+        panel = ModelCatalogPanel(self, installed, self.stats)
+        if panel.exec() and panel.chosen:
+            if core.model_tag(panel.chosen).casefold() in {
+                core.model_tag(name).casefold() for name in installed
+            }:
+                self.model.setCurrentText(panel.chosen)
+            else:
+                self.confirmPull(panel.chosen)
 
     def confirmPull(self, m):
         if core.cloud_model(m):

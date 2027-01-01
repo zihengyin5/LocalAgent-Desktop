@@ -1,6 +1,7 @@
 """Local agent controls. All folder work starts with an explicit dialog action."""
 import threading
 import sys
+import core
 import embeddings
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import Qt, QThread, QSignalBlocker
@@ -80,6 +81,26 @@ LABELS = {
     "tools_unsupported": ("This model does not support tools; answered without web/tools. Pick a tool-capable model such as qwen2.5:7b for web search.",
                           "当前模型不支持工具，已不联网直接回答。要联网搜索请换支持工具的模型，如 qwen2.5:7b。",
                           "このモデルはツール非対応のため、Webなしで回答しました。Web検索には qwen2.5:7b など対応モデルを選んでください。"),
+    "catalog": ("Model catalog", "模型目录", "モデルカタログ"),
+    "catalog_hint": ("Pick a model to download. Sizes are approximate; fit is judged against this machine's free memory.",
+                     "选择要下载的模型。大小为约数，适配按本机可用内存判断。",
+                     "ダウンロードするモデルを選んでください。サイズは概算、適合はこのPCの空きメモリで判定します。"),
+    "catalog_filter": ("Filter by name, e.g. qwen / vision / code", "按名称筛选，如 qwen / vision / code", "名前で絞り込む（例 qwen / vision / code）"),
+    "catalog_download": ("Download selected", "下载所选模型", "選択モデルを取得"),
+    "catalog_installed": ("installed", "已安装", "インストール済み"),
+    "catalog_fits": ("fits this machine", "本机可跑", "このPCで動作"),
+    "catalog_tight": ("tight on memory", "内存紧张", "メモリ逼迫"),
+    "catalog_too_big": ("too big for this machine", "超出本机内存", "このPCには大きすぎます"),
+    "cat_general": ("General", "通用", "汎用"),
+    "cat_reasoning": ("Reasoning", "推理", "推論"),
+    "cat_vision": ("Vision", "视觉", "画像"),
+    "cat_code": ("Code", "代码", "コード"),
+    "cat_embedding": ("Embedding", "向量", "埋め込み"),
+    "cap_tools": ("tools", "工具", "ツール"),
+    "cap_vision": ("vision", "视觉", "画像"),
+    "cap_code": ("code", "代码", "コード"),
+    "cap_reasoning": ("reasoning", "推理", "推論"),
+    "cap_embedding": ("embedding", "向量", "埋め込み"),
 }
 
 
@@ -579,3 +600,53 @@ class DesktopPanel(Panel):
     def clear(self):
         if self.commit(lambda: self.computer.log.commit([])):
             self.entries.clear()
+
+
+class ModelCatalogPanel(Panel):
+    """Browse downloadable Ollama models; accept() leaves .chosen set."""
+
+    def __init__(self, window, installed, hardware):
+        super().__init__(window, "catalog")
+        self.chosen = ""
+        self.installed = {core.model_tag(name).casefold() for name in installed}
+        self.hardware = hardware
+        self.notice.setText(self.words["catalog_hint"])
+        self.query = self.field("catalog_filter")
+        self.query.textChanged.connect(self.refresh)
+        self.body.addWidget(self.query)
+        self.entries = QListWidget()
+        self.entries.setAccessibleName(self.words["catalog"])
+        self.entries.itemDoubleClicked.connect(lambda _item: self.choose())
+        self.body.addWidget(self.entries)
+        download = self.button("catalog_download", self.choose)
+        download.setObjectName("primary")
+        self.body.addWidget(download)
+        self.refresh()
+
+    def refresh(self):
+        needle = self.query.text().strip().casefold()
+        self.entries.clear()
+        for entry in core.MODEL_CATALOG:
+            tag, size, _need, category, caps = entry
+            haystack = " ".join((tag, category, *caps)).casefold()
+            if needle and needle not in haystack:
+                continue
+            installed = core.model_tag(tag).casefold() in self.installed
+            fit = self.words["catalog_" + core.catalog_fit(entry, self.hardware)]
+            marks = [self.words["cat_" + category],
+                     *(self.words["cap_" + cap] for cap in caps)]
+            if installed:
+                marks.append(self.words["catalog_installed"])
+            item = QListWidgetItem(
+                f"{tag}  ·  ≈{size:g} GiB  ·  {' / '.join(marks)}  ·  {fit}"
+            )
+            item.setData(Qt.UserRole, tag)
+            self.entries.addItem(item)
+        if self.entries.count():
+            self.entries.setCurrentRow(0)
+
+    def choose(self):
+        item = self.entries.currentItem()
+        if item is not None:
+            self.chosen = item.data(Qt.UserRole)
+            self.accept()

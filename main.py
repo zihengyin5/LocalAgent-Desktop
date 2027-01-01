@@ -125,10 +125,14 @@ class Worker(QThread):
                         raise ValueError("Invalid message content")
                     if thinking:
                         self.metrics.note_text(thinking, time.monotonic())
-                        # Reasoning models (qwen3, deepseek-r1) may think
-                        # for a long time before any answer token; show it
-                        # live instead of a blank chat. It is not saved as
-                        # the answer unless no answer ever arrives.
+                        # Reasoning models (gpt-oss, qwen3, deepseek-r1)
+                        # may think for a long time before any answer
+                        # token.  Thinking is counted for metrics and
+                        # shown only as a "thinking" status, never as
+                        # chat text: gpt-oss reasoning leaked into the
+                        # transcript as an assistant message before a
+                        # tool call.  Only final content is displayed
+                        # or saved.
                         thinking.encode("utf8")
                         total += len(thinking)
                         if total > 1024 * 1024:
@@ -1149,6 +1153,9 @@ class Window(QMainWindow):
         if not self.started:
             self.started = True
             self.closing = False
+            # Start typing-ready: focus the composer, not whichever
+            # sidebar field Qt picks first (history search).
+            self.prompt.setFocus()
             if "--smoke" not in sys.argv:
                 self.services.start()
                 QTimer.singleShot(3000, self.maybe_auto_update)
@@ -1785,7 +1792,11 @@ class Window(QMainWindow):
             t[19] if self.readonly else "Ollama   ·   127.0.0.1:11434",
             "warning" if self.readonly else "normal",
         )
-        problem = self.memory.file.error or self.memory.settings.error or self.skills.file.error
+        problem = (self.memory.file.error or self.memory.settings.error
+                   or self.skills.file.error
+                   or self.memory.file.migration_error
+                   or self.memory.settings.migration_error
+                   or self.skills.file.migration_error)
         if problem and not self.readonly:
             self.setStatus(self.words["failed"] + " · " + problem, "warning")
         self.remove.setEnabled(not self.readonly)
@@ -2406,8 +2417,12 @@ class Window(QMainWindow):
                 return
             self.request(True)
 
-    def confirm(self, text):
+    def confirm(self, text, title=None):
         box = QMessageBox(self)
+        # Without a title Qt falls back to the executable name
+        # ("python" from source) and the box shrinks to its text.
+        box.setWindowTitle(title or "LocalAgent Desktop")
+        box.setMinimumSize(380, 160)
         box.setTextFormat(Qt.PlainText)
         box.setText(text)
         yes = box.addButton(self.t[17], QMessageBox.AcceptRole)
@@ -2456,6 +2471,7 @@ class Window(QMainWindow):
 
     def start(self, k, d, prepare=None):
         self.error = False
+        self._thinking_seen = False
         self.answer_chunks = []
         self.worker = Worker(k, d, prepare)
         self.worker.chunk.connect(self.chunk)
@@ -2628,16 +2644,21 @@ class Window(QMainWindow):
     def flush_stream(self):
         if self.worker is None:
             return
-        if thinking := self.worker.take_thinking():
-            self.chat.append_stream(thinking)
+        # Drain thinking without rendering it: reasoning text must
+        # never appear as (or inside) the assistant message.
+        if self.worker.take_thinking():
+            self._thinking_seen = True
         if text := self.worker.take_chunks():
             self.answer_chunks.append(text)
             self.chat.append_stream(text)
         if self.worker.kind == "chat":
             # Live, measured-only metrics beside the busy status.
+            stage = (self.words["thinking"]
+                     if getattr(self, "_thinking_seen", False)
+                     and not self.answer_chunks else self.t[14])
             metrics = self._metrics_text(self.worker)
             if metrics:
-                self.setStatus(self.t[14] + " · " + metrics, "busy")
+                self.setStatus(stage + " · " + metrics, "busy")
 
     def done(self):
         worker = self.worker
@@ -2680,8 +2701,6 @@ class Window(QMainWindow):
             self.stream_timer.stop()
             self.answer_chunks.append(worker.take_chunks())
             answer = "".join(self.answer_chunks)
-            if not answer.strip() and worker.thinking:
-                answer = "".join(worker.thinking)
             self.answer_chunks.clear()
             try:
                 if worker.cancel_event.is_set() and not self.error:
@@ -2880,7 +2899,8 @@ class Window(QMainWindow):
             if preview or len(prompt) > 480:
                 worker.approved = approval_dialog(self, prompt, preview)
             else:
-                worker.approved = self.confirm(prompt)
+                worker.approved = self.confirm(
+                    prompt, title=self.words["approve_tool"])
         finally:
             if not worker.cancel_event.is_set():
                 self.setStatus(f"{self.t[13]}  ·  {self.tool_rounds + 1}/4  ·  {self.t[14]}", "busy")
@@ -3021,7 +3041,10 @@ class Window(QMainWindow):
                     payload["tools_unsupported"] = True
                 else:
                     payload["tools"] = self.turn_specs
-                    if first:
+                    if first and self.planning:
+                        # Plan toggle off: no structured plan, no
+                        # plan steps, no plan_invalid timeline event
+                        # -- the user did not ask for a plan.
                         self._make_agent_plan(payload["model"], query,
                                               cancel, query_untrusted)
 
@@ -3240,6 +3263,7 @@ class Window(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setApplicationName("LocalAgent Desktop")
     app.setApplicationVersion(__version__)
     if "--smoke" in sys.argv:
         import tempfile

@@ -25,6 +25,7 @@ def _disk_limit(limit):
 
 
 MAX_FILE_BYTES = _disk_limit(MAX_JSON)
+_WINDOWS = os.name == "nt"
 _ENVELOPE = "__localagent_dpapi_v1__"
 _ENVELOPE_V2 = "__localagent_dpapi_v2__"
 
@@ -130,7 +131,15 @@ def decode_json(raw):
 
 
 def read_json(path):
-    """Bound both the initial size and the actual read if a file changes."""
+    return _read_json(path)[0]
+
+
+def _read_json(path):
+    """Bound both the initial size and the actual read if a file changes.
+
+    Returns (value, was_envelope): whether the on-disk form was a
+    DPAPI envelope, so callers can migrate legacy plaintext.
+    """
     if ".." in Path(path).parts:
         raise ValueError("Parent traversal in profile path")
     info = regular_file_info(path)
@@ -151,7 +160,9 @@ def read_json(path):
     if not (isinstance(value, dict) and set(value) in ({_ENVELOPE}, {_ENVELOPE_V2})) \
             and len(raw) > MAX_JSON:
         raise JsonTooLarge("File too large")
-    return _maybe_unwrap(value, Path(path).name)
+    envelope = isinstance(value, dict) and set(value) in (
+        {_ENVELOPE}, {_ENVELOPE_V2})
+    return _maybe_unwrap(value, Path(path).name), envelope
 
 
 class _LimitedWriter:
@@ -264,8 +275,13 @@ class JsonFile:
         self._lock = threading.Lock()
         self.data = default
         self.error = ""
+        # Legacy-plaintext migration failure (Windows DPAPI rewrite
+        # or POSIX permission tightening).  Data still loads and
+        # future commits retry encryption; the failure is surfaced
+        # here instead of silently leaving plaintext at rest.
+        self.migration_error = ""
         try:
-            data = read_json(self.path)
+            data, was_envelope = _read_json(self.path)
             if not validate(data):
                 raise ValueError("Invalid data")
             self.data = data
@@ -273,6 +289,32 @@ class JsonFile:
             pass
         except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.error = f"{self.path.name}: {exc}"
+        else:
+            if not was_envelope:
+                self._migrate_plaintext()
+
+    def _migrate_plaintext(self):
+        """Encrypt a legacy plaintext profile file at startup.
+
+        Previously migration only happened on the next commit, so a
+        file that is read but never rewritten (e.g. memory.json
+        with no new memories) stayed plaintext forever on Windows.
+        The rewrite goes through commit()/write_json: complete temp
+        file, fsync, atomic replace -- on any failure the original
+        plaintext file is untouched and no data is lost, and a
+        DPAPI failure raises instead of downgrading.  Off Windows
+        there is no DPAPI; the file stays plaintext JSON with
+        owner-only 0600 permissions, tightened here if needed.
+        """
+        try:
+            if _WINDOWS:
+                self.commit(self.data)
+            elif os.name == "posix":
+                os.chmod(self.path, 0o600)
+        except Exception as exc:  # surfaced, never silent
+            self.migration_error = (
+                f"{self.path.name}: {exc}" if str(exc)
+                else f"{self.path.name}: {type(exc).__name__}")
 
     def commit(self, data):
         # Serialise writers (e.g. vector cache from a worker thread vs a

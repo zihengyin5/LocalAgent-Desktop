@@ -98,6 +98,7 @@ LABELS = {
     "add_server": ("Add server", "添加服务器", "サーバー追加"),
     "test_server": ("Test connection", "测试连接", "接続テスト"),
     "approve_tool": ("Allow this tool call?", "允许本次工具调用？", "このツール呼び出しを許可しますか？"),
+    "thinking": ("Thinking", "思考中", "考え中"),
     "tool_rounds": ("Tool round limit reached", "已达到工具轮次上限", "ツール回数の上限に達しました"),
     "tools_unsupported": ("This model does not support tools; answered without web/tools. Pick a tool-capable model such as qwen2.5:7b for web search.",
                           "当前模型不支持工具，已不联网直接回答。要联网搜索请换支持工具的模型，如 qwen2.5:7b。",
@@ -386,6 +387,14 @@ class Panel(QDialog):
         self.notice.setTextFormat(Qt.PlainText)
         self.notice.setWordWrap(True)
         self.body.addWidget(self.notice)
+        # Static description shown under the heading (settings /
+        # privacy / catalog hints).  A successful commit restores
+        # it instead of blanking the line until the panel reopens.
+        self._notice_default = ""
+
+    def set_default_notice(self, text):
+        self._notice_default = text
+        self.set_notice(text)
 
     def set_notice(self, text, level="normal"):
         self.notice.setProperty("level", level)
@@ -432,7 +441,7 @@ class Panel(QDialog):
             # with an unexpected exception type; report it instead.
             self.set_notice(self.words["failed"] + " · " + (str(exc) or type(exc).__name__), "error")
             return False
-        self.set_notice("")
+        self.set_notice(self._notice_default)
         return True
 
 
@@ -1023,6 +1032,7 @@ def approval_dialog(window, text, preview=None, title=None):
     """Scrollable plain text preserves the complete target. Escape always rejects."""
     box = QDialog(window)
     box.setWindowTitle(title or window.words["approve_tool"])
+    box.setMinimumSize(480, 300)
     layout = QVBoxLayout(box)
     layout.setContentsMargins(*([SPACE["lg"]] * 4))
     layout.setSpacing(SPACE["md"])
@@ -1152,7 +1162,7 @@ class PrivacyPanel(Panel):
 
     def __init__(self, window):
         super().__init__(window, "privacy")
-        self.notice.setText(self.words["privacy_hint"])
+        self.set_default_notice(self.words["privacy_hint"])
         self.entries = SmoothListWidget()
         self.entries.setAccessibleName(self.words["privacy"])
         self.entries.setTextElideMode(Qt.ElideRight)
@@ -1234,7 +1244,7 @@ class SettingsPanel(Panel):
 
     def __init__(self, window):
         super().__init__(window, "settings")
-        self.notice.setText(self.words["glass_opacity_hint"])
+        self.set_default_notice(self.words["glass_opacity_hint"])
         self.value = QLabel()
         self.value.setObjectName("metric")
         heading = QLabel(self.words["glass_opacity"])
@@ -1555,7 +1565,7 @@ class ModelCatalogPanel(Panel):
         # also holds the suggested/last-used name, which is not proof.
         self.installed = {core._model_key(name) for name in installed}
         self.hardware = hardware
-        self.notice.setText(self.words["catalog_hint"])
+        self.set_default_notice(self.words["catalog_hint"])
         self.query = self.field("catalog_filter")
         self.query.setClearButtonEnabled(True)
         self._filter_timer = QTimer(self)

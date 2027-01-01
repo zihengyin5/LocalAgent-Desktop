@@ -427,7 +427,7 @@ class Window(QMainWindow):
         # deferred close and the turn-end success/memory commit must
         # all see a failed write instead of reporting false success.
         self._save_error = ""
-        self._pending_memory = None
+        self._pending_memory = []  # queue: slow saves must not drop turns
         self._last_metrics = ""
         self.update_manual = False
         self.pending_release = None
@@ -2206,7 +2206,21 @@ class Window(QMainWindow):
                     self._save_thread = threading.Thread(
                         target=self._save_loop, daemon=True,
                         name="localagent-history-save")
-                    self._save_thread.start()
+                    try:
+                        self._save_thread.start()
+                    except RuntimeError:
+                        # Thread creation failed: write inline rather
+                        # than leaving a queued snapshot nobody drains.
+                        self._save_thread = None
+                        self._save_pending = None
+                        try:
+                            core.save(snapshot[0], snapshot[1], snapshot[2])
+                        except Exception as e:
+                            self._save_error = str(e)
+                            self.setStatus(self.t[16] + " · " + str(e), "error")
+                            return False
+                        self._save_error = ""
+                        self._land_pending_memory()
             return True
         with self._save_condition:
             # A synchronous commit supersedes any queued snapshot and
@@ -2216,7 +2230,7 @@ class Window(QMainWindow):
                 self._save_condition.wait()
         try:
             core.save(STORE, chats, states)
-        except (OSError, ValueError, RecursionError) as e:
+        except Exception as e:
             with self._save_condition:
                 self._save_error = str(e)
             self.setStatus(self.t[16] + " · " + str(e), "error")
@@ -2239,8 +2253,11 @@ class Window(QMainWindow):
             error = ""
             try:
                 core.save(snapshot[0], snapshot[1], snapshot[2])
-            except (OSError, ValueError, RecursionError) as e:
-                error = str(e)
+            except Exception as e:
+                # Any failure (TypeError/MemoryError included) must
+                # clear _save_writing below; an escaping exception
+                # would wedge flush/close forever.
+                error = str(e) or type(e).__name__
             with self._save_condition:
                 self._save_writing = False
                 # Record before notifying: flush_save waiters and the
@@ -2268,14 +2285,16 @@ class Window(QMainWindow):
         self.setStatus(self.t[16] + " · " + error, "error")
 
     def _land_pending_memory(self):
-        pending, self._pending_memory = self._pending_memory, None
-        if pending is None:
+        pending, self._pending_memory = self._pending_memory, []
+        if not pending:
             return
-        messages, source, warnings = pending
-        try:
-            self.memory.complete(messages, source)
-        except (OSError, ValueError) as exc:
-            warnings.append(self.words["failed"] + " · " + str(exc))
+        warnings = []
+        for messages, source, turn_warnings in pending:
+            warnings.extend(turn_warnings)
+            try:
+                self.memory.complete(messages, source)
+            except (OSError, ValueError) as exc:
+                warnings.append(self.words["failed"] + " · " + str(exc))
         if self.worker is None and not self.closing:
             status = " · ".join(warnings) or self.t[6]
             if self._last_metrics:
@@ -2289,7 +2308,7 @@ class Window(QMainWindow):
             # History did not land: drop the deferred memory commit,
             # cancel any deferred close and stay open so the user can
             # fix the cause and retry instead of losing the chat.
-            self._pending_memory = None
+            self._pending_memory = []
             self.closing = False
             self._save_failed(self._save_error)
             return
@@ -2685,9 +2704,9 @@ class Window(QMainWindow):
             # Queued is not saved.  Defer the memory commit and the
             # success status until the writer lands; _save_finished
             # drops both if the write fails.
-            self._pending_memory = (
+            self._pending_memory.append((
                 copy.deepcopy(self.messages),
-                self.states[self.index]["id"], warnings)
+                self.states[self.index]["id"], warnings))
             self.setStatus(self.t[14], "busy")
         elif not self.error and saved:
             if worker.kind == "chat":

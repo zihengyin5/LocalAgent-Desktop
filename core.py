@@ -413,9 +413,13 @@ def _response_parts(response):
 def records(response, stopped):
     """Bound incomplete NDJSON records before they can grow without limit."""
     pending = bytearray()
+    total = 0
     for part in _response_parts(response):
         if stopped.is_set():
             return
+        total += len(part)
+        if total > 128 * 1024 * 1024:
+            raise ValueError("Oversized Ollama response")
         for piece in part.splitlines(keepends=True):
             pending.extend(piece)
             if len(pending) > 1024 * 1024:
@@ -462,6 +466,7 @@ def stream(endpoint, payload, cancel=None, deadline=600):
     else:
         raise ValueError("Unsupported streaming endpoint")
     sent = 0
+    expires = time.monotonic() + deadline
     try:
         for event in _stream(endpoint, payload, cancel, deadline):
             sent += 1
@@ -483,7 +488,12 @@ def stream(endpoint, payload, cancel=None, deadline=600):
                 "Embedding models cannot chat. Choose an installed local chat model.")
         require_local_model(payload.get("model"))
         original["tools_unsupported"] = True
-        yield from _stream(endpoint, _without_tools(payload), cancel, deadline)
+        # The tools-unsupported retry shares the original deadline;
+        # it must not double the total wait.
+        remaining = expires - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Ollama response timed out")
+        yield from _stream(endpoint, _without_tools(payload), cancel, remaining)
 
 
 def _stream(endpoint, payload, cancel=None, deadline=600):

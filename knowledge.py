@@ -214,10 +214,13 @@ def valid_index(data):
                 and data.get("files") == active["files"]
                 and data.get("mtimes") == active["mtimes"]
                 and data.get("limited") == active["limited"])
-    # Legacy single-library document.
-    if not _valid_root(data.get("root")) or type(data.get("limited")) is not bool:
-        return False
+    # Legacy single-library document. An empty root with no files is
+    # the pre-v2 "nothing indexed yet" state, not corruption: locking
+    # the whole knowledge base over it left no repair path.
     files = data.get("files")
+    if not _valid_root(data.get("root"), allow_empty=files == {}) \
+            or type(data.get("limited")) is not bool:
+        return False
     if not isinstance(files, dict):
         return False
     mtimes = data.get("mtimes", {name: 0 for name in files})
@@ -1112,12 +1115,19 @@ class KnowledgeIndex:
                 if lib["id"] != active["id"] and lib["root"]:
                     prefixes.update(digest(str(Path(lib["root"]) / name))
                                     for name in lib["files"])
+            # Commit the index first: if vector pruning then fails,
+            # stale vectors are ignored by search (files no longer
+            # listed), whereas pruning first and failing the index
+            # commit would destroy vectors for the still-live index.
+            self._commit(libraries, self.active_id)
             cache = self.vectors.file
             keep = [r for r in cache.data if r["kind"] != "chunk"
                     or r["id"].partition(":")[0] in prefixes]
             if len(keep) != len(cache.data):
-                cache.commit(keep)
-            self._commit(libraries, self.active_id)
+                try:
+                    cache.commit(keep)
+                except (OSError, ValueError):
+                    pass
         self.last_stats = stats
         return stats
 

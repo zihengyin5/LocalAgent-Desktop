@@ -26,6 +26,7 @@ def _disk_limit(limit):
 
 MAX_FILE_BYTES = _disk_limit(MAX_JSON)
 _ENVELOPE = "__localagent_dpapi_v1__"
+_ENVELOPE_V2 = "__localagent_dpapi_v2__"
 
 
 def _dpapi(data, protect):
@@ -40,7 +41,7 @@ def _dpapi(data, protect):
     src = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
     dst = Blob()
     fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
-    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(dst)):  # CRYPTPROTECT_UI_FORBIDDEN
         raise OSError("DPAPI operation failed")
     try:
         return ctypes.string_at(dst.pbData, dst.cbData)
@@ -48,9 +49,10 @@ def _dpapi(data, protect):
         ctypes.windll.kernel32.LocalFree(dst.pbData)
 
 
-def _maybe_unwrap(value):
-    if isinstance(value, dict) and set(value) == {_ENVELOPE}:
-        encoded = value[_ENVELOPE]
+def _maybe_unwrap(value, purpose=""):
+    if isinstance(value, dict) and set(value) in ({_ENVELOPE}, {_ENVELOPE_V2}):
+        version2 = set(value) == {_ENVELOPE_V2}
+        encoded = value[_ENVELOPE_V2 if version2 else _ENVELOPE]
         if not isinstance(encoded, str):
             raise ValueError("Invalid encrypted profile envelope")
         try:
@@ -62,7 +64,16 @@ def _maybe_unwrap(value):
             raise ValueError("Encrypted profile requires Windows DPAPI")
         if len(plain) > MAX_JSON:
             raise JsonTooLarge("Decrypted profile too large")
-        return decode_json(plain)
+        data = decode_json(plain)
+        if version2:
+            # Purpose-bound envelope: a file transplanted from
+            # another profile slot (e.g. old memory over MCP
+            # secrets) must not decrypt into the wrong place.
+            if not isinstance(data, dict) or data.get("purpose") != purpose \
+                    or set(data) != {"purpose", "data"}:
+                raise ValueError("Encrypted profile purpose mismatch")
+            return data["data"]
+        return data
     return value
 
 
@@ -137,10 +148,10 @@ def read_json(path):
     if len(raw) != info.st_size:
         raise ValueError("Profile changed while reading")
     value = decode_json(raw)
-    if not (isinstance(value, dict) and set(value) == {_ENVELOPE}) \
+    if not (isinstance(value, dict) and set(value) in ({_ENVELOPE}, {_ENVELOPE_V2})) \
             and len(raw) > MAX_JSON:
         raise JsonTooLarge("File too large")
-    return _maybe_unwrap(value)
+    return _maybe_unwrap(value, Path(path).name)
 
 
 class _LimitedWriter:
@@ -185,6 +196,9 @@ def write_json(path, data, limit=None, encrypt=False):
         raise ValueError("Parent traversal in profile path")
     if limit is None:
         limit = MAX_JSON
+    if not 0 < limit <= MAX_JSON:
+        # A larger limit would write a file read_json refuses.
+        raise ValueError("Invalid JSON size limit")
     _check_parent_chain(path)
     try:
         if regular_file_info(path).st_nlink != 1:
@@ -201,7 +215,8 @@ def write_json(path, data, limit=None, encrypt=False):
         with handle:
             payload = data
             if encrypt:
-                raw = json.dumps(data, ensure_ascii=False, allow_nan=False,
+                raw = json.dumps({"purpose": path.name, "data": data},
+                                 ensure_ascii=False, allow_nan=False,
                                  separators=(",", ":")).encode("utf8")
                 if len(raw) > limit:
                     raise JsonTooLarge(f"File too large (limit {limit:,} bytes)")
@@ -210,7 +225,7 @@ def write_json(path, data, limit=None, encrypt=False):
                 # Windows raises, never silently downgrades.
                 encrypted = _dpapi(raw, True)
                 if encrypted is not None:
-                    payload = {_ENVELOPE: base64.b64encode(encrypted).decode("ascii")}
+                    payload = {_ENVELOPE_V2: base64.b64encode(encrypted).decode("ascii")}
             json.dump(payload, _LimitedWriter(
                 handle, _disk_limit(limit) if payload is not data else limit),
                       ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -265,9 +280,10 @@ class JsonFile:
         with self._lock:
             if self.error:
                 raise ValueError(self.error)
-            if not self.validate(data):
+            # Snapshot first: a deepcopy failure must not leave the
+            # disk updated while memory keeps the old state.
+            snapshot = copy.deepcopy(data)
+            if not self.validate(snapshot):
                 raise ValueError("Invalid data")
-            write_json(self.path, data, MAX_JSON, encrypt=True)
-            # Snapshot: later caller mutation must not silently diverge the
-            # in-memory state from what is on disk.
-            self.data = copy.deepcopy(data)
+            write_json(self.path, snapshot, MAX_JSON, encrypt=True)
+            self.data = snapshot

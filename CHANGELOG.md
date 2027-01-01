@@ -7,6 +7,21 @@ v1.0 is being developed in this tree and is **not released**; no
 until final acceptance, and the latest public release is still
 v0.5.1. Landed so far, all unreleased:
 
+- Final polish, third batch (final-audit fixes): the first-run
+  confirmation names the actual hardware-sized model and download
+  size that will be pulled; approval-dialog timer expiry is recorded
+  as a timeout, never a refusal; ResumeThread must report exactly
+  the suspended count; MCP job handles are closed on every failure
+  path and reaping falls back to kill; migration failures from every
+  profile JsonFile (mcp/knowledge/tasks/update included) reach the
+  status summary; task history rejects COMPLETED records carrying
+  failed/denied/timeout/blocked counts or events; closing the window
+  settles an open task (including a deferred tool round) into
+  history; an interrupted quarantine move is completed on retry;
+  manual model downloads get the same disk-space precheck and a
+  failed hardware probe falls back to a smaller model; tool results
+  carry a structured status from their source instead of a
+  text-prefix guess.
 - Final polish, second batch: task-history counts can no longer be
   invalidated by pre-admission rejections (blocked/timeout counted
   separately, old records still readable, append failures visible);

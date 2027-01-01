@@ -372,6 +372,8 @@ def _apply_job_limits(proc):
     """
     if os.name != "nt":
         return None
+    job = None
+    k = None
     try:
         import ctypes
         from ctypes import wintypes
@@ -399,15 +401,25 @@ def _apply_job_limits(proc):
         if not k.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext)):
             proc._job_limit_error = (
                 f"SetInformationJobObject failed (Win32 {ctypes.get_last_error()})")
-            k.CloseHandle(job); return None
+            return None
         if not k.AssignProcessToJobObject(job, int(proc._handle)):
             proc._job_limit_error = (
                 f"AssignProcessToJobObject failed (Win32 {ctypes.get_last_error()})")
-            k.CloseHandle(job); return None
-        return job
+            return None
+        handle, job = job, None  # ownership passes to the caller
+        return handle
     except Exception as exc:
         proc._job_limit_error = f"{type(exc).__name__}: {exc}"
         return None
+    finally:
+        if job:
+            # Any failure after CreateJobObjectW (including an
+            # exception, not just a False return) closes the handle
+            # instead of leaking a kill-on-close job per attempt.
+            try:
+                k.CloseHandle(job)
+            except Exception:
+                pass
 
 
 CREATE_SUSPENDED = 0x00000004
@@ -464,7 +476,12 @@ def _resume_suspended(proc):
                     if not thread:
                         return False
                     try:
-                        return k.ResumeThread(thread) != 0xFFFFFFFF
+                        # CREATE_SUSPENDED starts at suspend count 1;
+                        # ResumeThread returns the previous count, so
+                        # exactly 1 means this call resumed it.  0
+                        # (already running) or 0xFFFFFFFF (error) are
+                        # both failures: fail closed and kill it.
+                        return k.ResumeThread(thread) == 1
                     finally:
                         k.CloseHandle(thread)
                 entry.dwSize = ctypes.sizeof(entry)
@@ -642,6 +659,11 @@ class McpClient:
         return tools
 
     def call(self, tool, arguments, cancel=None):
+        return self.call_with_status(tool, arguments, cancel)[0]
+
+    def call_with_status(self, tool, arguments, cancel=None):
+        """(text, status): isError is structured, never sniffed
+        back out of the text prefix by the dispatcher."""
         self.cancel = cancel
         if self.proc is None:
             raise McpError("Server disconnected")
@@ -659,7 +681,7 @@ class McpClient:
                 key, _, value = arg.partition("=")
                 if SECRET_ARG.search(key) or SECRET_FLAG.fullmatch(key):
                     secrets.add(value)
-        return format_result(result, secrets)
+        return format_result_with_status(result, secrets)
 
     def close(self, wait=0.1):
         """Kill the process tree; return the reaper thread (or None).
@@ -682,7 +704,20 @@ class McpClient:
 
         def reap():
             _kill_tree(proc)
-            proc.wait()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                # Tree kill did not land (or wait itself failed):
+                # kill the leader directly rather than leaving a
+                # hung reaper and a surviving server behind.
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
             for pipe in (proc.stdin, proc.stdout):
                 try:
                     pipe.close()
@@ -719,6 +754,10 @@ def _kill_tree(proc):
 
 
 def format_result(result, secrets=()):
+    return format_result_with_status(result, secrets)[0]
+
+
+def format_result_with_status(result, secrets=()):
     parts = []
     content = result.get("content", []) if isinstance(result, dict) else []
     for item in content if isinstance(content, list) else []:
@@ -744,9 +783,11 @@ def format_result(result, secrets=()):
         if value:
             text = text.replace(value, "\0")
     text = visible(text).strip() or "(empty result)"
-    if isinstance(result, dict) and result.get("isError"):
+    failed = isinstance(result, dict) and bool(result.get("isError"))
+    if failed:
         text = "Tool error: " + text
-    return text[:MAX_RESULT].replace("\0", "[redacted]")[:MAX_RESULT]
+    text = text[:MAX_RESULT].replace("\0", "[redacted]")[:MAX_RESULT]
+    return text, "failed" if failed else "ok"
 
 
 def tool_name(server, tool):
@@ -847,11 +888,14 @@ class McpManager:
         return name in self._map
 
     def call(self, name, arguments, cancel=None):
+        return self.call_with_status(name, arguments, cancel)[0]
+
+    def call_with_status(self, name, arguments, cancel=None):
         server, tool = self._map[name]
         client = self.clients[server]
         if self.config.enabled_servers().get(server) != client.cfg:
             raise McpError("Server configuration changed")
-        return client.call(tool, arguments, cancel)
+        return client.call_with_status(tool, arguments, cancel)
 
     def describe(self, name, arguments):
         server, tool = self._map[name]

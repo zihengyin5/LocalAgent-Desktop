@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
 )
-import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
+import bootstrap, core, design, desktop, embeddings, glass_widgets, knowledge, rendering, storage, ui, updater
 from html import escape
 import agent_plan, branches, generation, memory, model_center, model_client, skills, task_engine, task_history, tools as toolreg, writeguard
 from mcp import McpConfig, McpManager
@@ -196,6 +196,11 @@ class Window(QMainWindow):
         self.pending_answer = ""
         self.pending_calls = []
         self.skills = skills.Registry(self.directory)
+        # Loaded at startup (and shared with SearchPanel) so a
+        # knowledge.json migration failure is surfaced with the
+        # rest instead of only when the panel first opens.
+        self.knowledge = knowledge.KnowledgeIndex(
+            self.directory, self.memory.vectors, self.memory.semantic)
         self.states = []
         self.planning = False
         self.history_recovery = ""
@@ -912,7 +917,10 @@ class Window(QMainWindow):
         if worker is None or worker.cancel_event.is_set():
             return
         path = "\n" + str(worker.executable) if worker.executable else ""
-        approved = self.confirm(self.setup["prompt"] + path)
+        model = worker.model or bootstrap.default_model()
+        prompt = self.setup["prompt"].format(
+            model=model, size=bootstrap.model_size_label(model))
+        approved = self.confirm(prompt + path)
         if self.bootstrap_worker is not worker or worker.cancel_event.is_set():
             return
         if not approved:
@@ -941,7 +949,9 @@ class Window(QMainWindow):
         }.get(stage, "checking")
         text = self.setup[key]
         if stage == "pull" and not detail:
-            text += " " + bootstrap.default_model()
+            worker = self.bootstrap_worker
+            text += " " + (worker.model if worker is not None
+                           and worker.model else bootstrap.default_model())
         if detail:
             text += " · " + detail
         self.setStatus(text, "busy")
@@ -1260,6 +1270,9 @@ class Window(QMainWindow):
                     self.setStatus(
                         self.words["update_failed"] + " · " + str(exc), "error")
                     return
+                # quit() bypasses a deferred closeEvent; settle
+                # the task record first (idempotent).
+                self._finish_task(partial=True, cancelled=True)
                 self.close()
                 QApplication.quit()
             else:
@@ -1542,11 +1555,18 @@ class Window(QMainWindow):
             "warning" if self.readonly or self.history_recovery
             else "normal",
         )
+        # Every profile JsonFile, not just memory/skills: mcp.json
+        # (holds server secrets), knowledge, tasks, update state
+        # and the desktop log can each fail to load or to migrate
+        # off legacy plaintext, and none of that may stay silent.
         problem = (self.memory.file.error or self.memory.settings.error
                    or self.skills.file.error
-                   or self.memory.file.migration_error
-                   or self.memory.settings.migration_error
-                   or self.skills.file.migration_error)
+                   or self.mcp_config.error
+                   or self.knowledge.file.error
+                   or self.task_history.file.error
+                   or self.update_state.file.error
+                   or self.computer.log.error
+                   or "; ".join(storage.migration_errors()))
         if problem and not self.readonly:
             self.setStatus(self.words["failed"] + " · " + problem, "warning")
         self.remove.setEnabled(not self.readonly)
@@ -2155,6 +2175,12 @@ class Window(QMainWindow):
         self._unsaved_send = None
         self._land_pending_memory()
         if self.closing:
+            if deferred is not None:
+                # Tools already executed and their results just
+                # landed; closing must still settle the task into
+                # history instead of dropping the deferred round.
+                self._finish_task(partial=deferred, cancelled=True)
+                self.finish_turn()
             self.close()
             return
         if deferred is not None:
@@ -2168,7 +2194,8 @@ class Window(QMainWindow):
                 return
             self.request(True)
 
-    def confirm(self, text, title=None, timeout_ms=None, paused=None):
+    def confirm(self, text, title=None, timeout_ms=None, paused=None,
+                timed_out=None):
         box = QMessageBox(self)
         # Without a title Qt falls back to the executable name
         # ("python" from source) and the box shrinks to its text.
@@ -2186,9 +2213,19 @@ class Window(QMainWindow):
             # Pausing freezes the deadline, so only unpaused time
             # counts toward the timeout.
             timer = QTimer(box)
+
+            def expire():
+                # Record *why* the box closed before rejecting: a
+                # timer reject is a deadline timeout, not the user
+                # answering no, and the worker cannot tell them
+                # apart from the decision event alone.
+                if timed_out is not None:
+                    timed_out.append(True)
+                box.reject()
+
             if paused is None:
                 timer.setSingleShot(True)
-                timer.timeout.connect(box.reject)
+                timer.timeout.connect(expire)
                 timer.start(max(0, int(timeout_ms)))
             else:
                 remaining = [max(0, int(timeout_ms))]
@@ -2198,7 +2235,7 @@ class Window(QMainWindow):
                         remaining[0] -= 100
                         if remaining[0] <= 0:
                             timer.stop()
-                            box.reject()
+                            expire()
                 timer.timeout.connect(tick)
                 timer.start(100)
         try:
@@ -2687,16 +2724,24 @@ class Window(QMainWindow):
             prompt = self.words["approve_tool"] + "\n" + text
             timeout_ms = max(0, int(worker.engine.remaining() * 1000))
             paused = lambda: worker.engine.state == "PAUSED"
+            timed_out = []
             if preview or len(prompt) > 480:
                 result = approval_dialog(self, prompt, preview,
                                          timeout_ms=timeout_ms,
-                                         paused=paused)
+                                         paused=paused,
+                                         timed_out=timed_out)
             else:
                 result = self.confirm(
                     prompt, title=self.words["approve_tool"],
-                    timeout_ms=timeout_ms, paused=paused)
+                    timeout_ms=timeout_ms, paused=paused,
+                    timed_out=timed_out)
             if worker._pending_seq == seq:
                 worker.approved = result
+                # Set before decision.set() in the finally below:
+                # ask() reads the flag as soon as it wakes, and a
+                # dialog-timer reject must classify as timeout,
+                # never as the user refusing.
+                worker.approval_timed_out = bool(timed_out)
         finally:
             if worker._pending_seq == seq:
                 if not worker.cancel_event.is_set():
@@ -3062,6 +3107,10 @@ class Window(QMainWindow):
             # a running QThread (abnormal exit) or lose queued history.
             e.ignore()
         else:
+            # Settle any task still open (deferred tool round,
+            # planning, between rounds): executed tools must leave
+            # a history record.  Idempotent when already recorded.
+            self._finish_task(partial=True, cancelled=True)
             self.mcp_manager.close()
             self.started = False
             e.accept()

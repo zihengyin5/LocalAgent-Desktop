@@ -649,7 +649,9 @@ class SkillPanel(Panel):
 class SearchPanel(Panel):
     def __init__(self, window):
         super().__init__(window, "files")
-        self.index = KnowledgeIndex(window.directory, window.memory.vectors, window.memory.semantic)
+        self.index = getattr(window, "knowledge", None) or KnowledgeIndex(
+            window.directory, window.memory.vectors, window.memory.semantic)
+        self.index.semantic = window.memory.semantic
         self.worker = None
         self.closing = False
         # Library picker + search scope reuse the old path-label row,
@@ -987,7 +989,7 @@ class McpPanel(Panel):
 
 
 def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
-                    paused=None):
+                    paused=None, timed_out=None):
     """Scrollable plain text preserves the complete target. Escape always rejects.
 
     With timeout_ms the dialog auto-rejects at the task deadline so
@@ -1027,9 +1029,17 @@ def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
     timer = None
     if timeout_ms is not None:
         timer = QTimer(box)
+
+        def expire():
+            # See Window.confirm: mark the timeout before rejecting
+            # so it is never misrecorded as a user refusal.
+            if timed_out is not None:
+                timed_out.append(True)
+            box.reject()
+
         if paused is None:
             timer.setSingleShot(True)
-            timer.timeout.connect(box.reject)
+            timer.timeout.connect(expire)
             timer.start(max(0, int(timeout_ms)))
         else:
             # Pausing freezes the task deadline, so the dialog's
@@ -1042,7 +1052,7 @@ def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
                     remaining[0] -= 100
                     if remaining[0] <= 0:
                         timer.stop()
-                        box.reject()
+                        expire()
             timer.timeout.connect(tick)
             timer.start(100)
     try:

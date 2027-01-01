@@ -100,6 +100,23 @@ def clean_record(record, started=None, ended=None):
                 + counts.get("timeout", 0) > counts["admitted"]:
             return None
         result["counts"] = dict(counts)
+    if state == "COMPLETED":
+        # finish() bars COMPLETED after any failed/denied/timed-out/
+        # blocked call, in every version that wrote counts or these
+        # event kinds; a record claiming both is corrupt or forged.
+        # Other terminal states stay permissive: FAILED/CANCELLED
+        # with successes and PARTIAL without are all reachable.
+        # Pre-counts records are judged by their events alone, and
+        # the four-key counts form simply has no blocked/timeout.
+        counts = result.get("counts", {})
+        if any(counts.get(key, 0) for key in
+               ("failed", "denied", "timeout", "blocked")):
+            return None
+        if any(event["kind"] in ("result_failed", "result_denied",
+                                 "result_timeout", "result_blocked",
+                                 "result_withheld")
+               for event in cleaned):
+            return None
     return result
 
 

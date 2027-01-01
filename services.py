@@ -3,6 +3,7 @@
 import json
 from PySide6.QtCore import QObject, Signal, QUrl, QTimer, QRunnable, QThreadPool
 from PySide6.QtNetwork import QNetworkRequest, QNetworkProxy, QNetworkAccessManager
+import bootstrap
 import core
 from storage import decode_json
 
@@ -118,6 +119,13 @@ class Services(QObject):
             return
         if core.cloud_model(model):
             self.finished.emit("Cloud models are not supported", False)
+            return
+        try:
+            # Same disk-space precheck as first-run setup: refuse a
+            # multi-GB pull the disk cannot hold, before it starts.
+            bootstrap.check_disk_space(model)
+        except bootstrap.BootstrapError as exc:
+            self.finished.emit(str(exc), False)
             return
         self.buffer = b""
         self.error = ""

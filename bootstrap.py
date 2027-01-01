@@ -35,6 +35,9 @@ import core
 from storage import JsonFile, quarantine, regular_file_info
 
 DEFAULT_MODEL = "qwen2.5:7b"
+# Hardware probe failed: RAM is unknown, so fall back to a model a
+# modest machine can actually run instead of assuming 7b fits.
+FALLBACK_MODEL = "qwen2.5:3b"
 
 
 def default_model(stats=None):
@@ -47,7 +50,7 @@ def default_model(stats=None):
         return core.recommend(
             core.hardware(False) if stats is None else stats)
     except Exception:
-        return DEFAULT_MODEL
+        return FALLBACK_MODEL
 
 
 def model_download_bytes(model):
@@ -56,6 +59,12 @@ def model_download_bytes(model):
         if tag == model:
             return int(size_gib * 1024**3)
     return 0
+
+
+def model_size_label(model):
+    """Approximate download size for the confirmation prompt."""
+    size = model_download_bytes(model)
+    return f"{size / 1024**3:.1f}" if size else "?"
 
 
 def check_disk_space(model, path=None, free_bytes=None):

@@ -194,7 +194,12 @@ class ToolWorker(QThread):
                                               self.engine.remaining())))
         self._pending_seq = None  # consumed; late dialog answers are stale
         if self.engine.expired():
-            if not self.decision.is_set():
+            if not self.decision.is_set() or self.approved:
+                # No answer by the deadline, or an approval that
+                # only arrived after it: both are timeouts.  A
+                # refusal the dialog reported (approval_timed_out
+                # already set by the dialog timer, or a plain no
+                # clicked before expiry) keeps its classification.
                 self.approval_timed_out = True
             self.approved = False
         try:
@@ -263,6 +268,9 @@ class BootstrapWorker(QThread):
         self.outcome = (False, "cancelled", "")
         self.models = []
         self.executable = None
+        # Decided before the confirmation prompt so the model the
+        # user approves is exactly the model that gets downloaded.
+        self.model = ""
 
     def approve(self, value):
         self.approved = value
@@ -288,6 +296,7 @@ class BootstrapWorker(QThread):
                 self.executable = bootstrap.find_ollama()
                 if self.executable is None:
                     raise bootstrap.BootstrapError("Ollama path changed. Retry setup.")
+            self.model = bootstrap.default_model()
             self.needs.emit(reason)
             self.decision.wait()
             if self.cancel_event.is_set():
@@ -301,6 +310,7 @@ class BootstrapWorker(QThread):
                     stage, percent, detail
                 ),
                 cancel=self.cancel_event,
+                model=self.model,
                 expected_executable=self.executable,
             )
             self.outcome = (True, "", model)

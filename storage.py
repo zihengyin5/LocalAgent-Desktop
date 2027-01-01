@@ -282,9 +282,34 @@ def quarantine(path):
     can neither read nor overwrite; nothing is deleted."""
     path = Path(path)
     try:
-        if regular_file_info(path).st_nlink != 1:
-            return None
+        info = regular_file_info(path)
     except (OSError, ValueError):
+        return None
+    if info.st_nlink != 1:
+        # A crash between link() and unlink() below leaves the
+        # corrupt file and its backup as two names for one inode;
+        # refusing forever (nlink != 1) deadlocks recovery.  When
+        # exactly one sibling backup shares the inode, that is our
+        # own interrupted move: complete it.  Any other link layout
+        # is not ours to touch.
+        if info.st_nlink == 2:
+            try:
+                twins = [
+                    sibling for sibling in path.parent.glob(
+                        path.name + ".corrupt-*")
+                    if sibling != path
+                    and (sibling.lstat().st_dev, sibling.lstat().st_ino)
+                    == (info.st_dev, info.st_ino)
+                    and stat.S_ISREG(sibling.lstat().st_mode)
+                    and not stat.S_ISLNK(sibling.lstat().st_mode)]
+            except OSError:
+                twins = []
+            if len(twins) == 1:
+                try:
+                    path.unlink()
+                except OSError:
+                    return None
+                return twins[0]
         return None
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for suffix in range(100):
@@ -306,6 +331,30 @@ def quarantine(path):
             return None
         return backup
     return None
+
+
+# Every JsonFile that failed its legacy-plaintext migration, keyed
+# by path, so the UI summary covers all profile files (mcp.json
+# with its secrets, knowledge, tasks, update, ...) instead of the
+# few call sites that remembered to check.  A later successful
+# commit for the same path clears its entry.
+_MIGRATION_ERRORS = {}
+_MIGRATION_LOCK = threading.Lock()
+
+
+def migration_errors():
+    """Current migration failures across all loaded JsonFiles."""
+    with _MIGRATION_LOCK:
+        return [message for _path, message in
+                sorted(_MIGRATION_ERRORS.items())]
+
+
+def _note_migration(path, message):
+    with _MIGRATION_LOCK:
+        if message:
+            _MIGRATION_ERRORS[str(path)] = message
+        else:
+            _MIGRATION_ERRORS.pop(str(path), None)
 
 
 class JsonFile:
@@ -334,6 +383,10 @@ class JsonFile:
         else:
             if was_envelope < 2:
                 self._migrate_plaintext(was_envelope)
+        if not self.migration_error:
+            # Loaded clean (or missing): drop any stale entry an
+            # earlier instance of this path left in the registry.
+            _note_migration(self.path, "")
 
     def _migrate_plaintext(self, envelope=0):
         """Encrypt a legacy plaintext profile file at startup.
@@ -361,6 +414,7 @@ class JsonFile:
             self.migration_error = (
                 f"{self.path.name}: {exc}" if str(exc)
                 else f"{self.path.name}: {type(exc).__name__}")
+            _note_migration(self.path, self.migration_error)
 
     def commit(self, data):
         # Serialise writers (e.g. vector cache from a worker thread vs a
@@ -376,3 +430,4 @@ class JsonFile:
             write_json(self.path, snapshot, MAX_JSON, encrypt=True)
             self.data = snapshot
             self.migration_error = ""
+            _note_migration(self.path, "")

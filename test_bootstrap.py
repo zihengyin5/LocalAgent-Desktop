@@ -471,7 +471,8 @@ class WindowSetupTests(unittest.TestCase):
         self.assertEqual(ensure.call_args.kwargs["expected_executable"], exe)
 
     def test_cancel_unlocks_draft_and_permits_retry(self):
-        def wait_for_cancel(progress, cancel, expected_executable=None):
+        def wait_for_cancel(progress, cancel, model=None,
+                            expected_executable=None):
             cancel.wait(3)
             raise bootstrap.BootstrapCancelled
 

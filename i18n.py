@@ -189,7 +189,7 @@ EXTRA = {'中文': {'checking': '检测中',
          'cancelling': '中止しています…'}}
 
 SETUP = {'中文': {'prompt': '首次设置：LocalAgent 需要本地引擎 Ollama 才能运行模型。确认后将自动检测，未安装则从官网下载安装（约 2 GB），并在没有本地聊天模型时下载 '
-                  'qwen2.5:7b（约 4.7 GB）。可以请求取消，已完成的更改会保留。开始设置？',
+                  '{model}（约 {size} GB）。可以请求取消，已完成的更改会保留。开始设置？',
         'checking': '正在检测 Ollama…',
         'downloading_installer': '正在下载 Ollama 安装包…',
         'verifying_signature': '正在验证 Ollama 签名…',
@@ -201,7 +201,7 @@ SETUP = {'中文': {'prompt': '首次设置：LocalAgent 需要本地引擎 Olla
         'cancelled': '已取消自动设置'},
  'English': {'prompt': 'First-time setup: LocalAgent needs the local Ollama engine to run models. '
                        'On confirm it checks for Ollama, downloads and installs it from the '
-                       'official site if missing (about 2 GB), and downloads qwen2.5:7b (about 4.7 '
+                       'official site if missing (about 2 GB), and downloads {model} (about {size} '
                        'GB) if no local chat model is installed. You can request cancellation. '
                        'Completed changes remain. Start setup?',
              'checking': 'Checking for Ollama…',
@@ -216,7 +216,7 @@ SETUP = {'中文': {'prompt': '首次设置：LocalAgent 需要本地引擎 Olla
              'cancelled': 'Automatic setup cancelled'},
  '日本語': {'prompt': '初回セットアップ：LocalAgent にはローカルエンジン Ollama '
                    'が必要です。確認すると自動で検出し、未導入なら公式サイトからダウンロードしてインストールし（約2GB）、ローカルチャットモデルがなければ '
-                   'qwen2.5:7b（約4.7GB）を取得します。中止を要求できます。完了した変更は残ります。開始しますか？',
+                   '{model}（約{size}GB）を取得します。中止を要求できます。完了した変更は残ります。開始しますか？',
          'checking': 'Ollama を確認中…',
          'downloading_installer': 'Ollama インストーラーをダウンロード中…',
          'verifying_signature': '署名を検証中…',

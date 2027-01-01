@@ -163,6 +163,13 @@ class Desktop:
         return True
 
     def run(self, op, args, approve, cancel):
+        return self.run_with_status(op, args, approve, cancel)[0]
+
+    def run_with_status(self, op, args, approve, cancel):
+        """(text, status): a dry run is a simulation (failed), a
+        clipboard payload is data (ok) even if it happens to start
+        with words the old text-prefix classifier treated as an
+        error.  Denials still raise Denied."""
         dry_run = self.dry_run
 
         def stopped():
@@ -203,7 +210,7 @@ class Desktop:
                 confirm("DRY RUN\n" + label)
                 if not self.record(op, "dry run"):
                     raise Denied("Desktop log unavailable")
-                return "Dry run only. No desktop change."
+                return "Dry run only. No desktop change.", "failed"
             if p is None:
                 raise Denied("Windows required")
             if op == "launch":
@@ -261,7 +268,7 @@ class Desktop:
                 confirm("Send to chat history and selected model?\n" + json.dumps(text))
                 if not self.record(op, "released"):
                     raise Denied("Desktop log unavailable. Clipboard text withheld.")
-                return text
+                return text, "ok"
             elif op == "clipboard_write":
                 confirm(label)
                 p.write(args["text"])
@@ -293,8 +300,9 @@ class Desktop:
                     check()
                     p.click(window, x, y)
             if not self.record(op, "executed"):
-                return "Desktop action executed. Logging failed. Do not repeat the action."
-            return "Desktop action executed"
+                return ("Desktop action executed. Logging failed. "
+                        "Do not repeat the action.", "ok")
+            return "Desktop action executed", "ok"
         except Exception as exc:
             if not self.log.error:
                 self.record(op, "denied" if isinstance(exc, Denied) else "failed")

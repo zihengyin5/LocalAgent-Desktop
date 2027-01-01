@@ -136,20 +136,30 @@ def describe(name, args, manager=None):
 
 
 def _execute(name, args, manager, cancel):
+    """(text, status): the outcome travels with the result instead
+    of being sniffed back out of the text prefix afterwards, so a
+    web page or MCP reply that merely starts with "Tool failed"
+    is data, not a failure."""
     if name == "calculate":
         try:
-            return str(calc.calculate(args["expression"]))
+            return str(calc.calculate(args["expression"])), "ok"
         except (ValueError, SyntaxError, ArithmeticError, RecursionError):
-            return "Invalid expression"
+            return "Invalid expression", "failed"
     if name == "web_search":
         query = args["query"].strip()
-        return web.format_results(query, web.search(query, cancel=cancel))
+        return web.format_results(query, web.search(query, cancel=cancel)), "ok"
     if name == "web_fetch":
         url, title, text = web.fetch(args["url"], cancel=cancel)
         head = "Fetched: " + url + ("\nTitle: " + title if title else "")
-        return head + "\n(Untrusted web data. Verify before relying on it.)\n\n" + text
+        return (head + "\n(Untrusted web data. Verify before relying on it.)\n\n"
+                + text), "ok"
     if manager is not None and manager.owns(name):
-        return manager.call(name, args, cancel)
+        # Capability declared on the class, so a plain test double
+        # with only call() keeps working via the text fallback.
+        if getattr(type(manager), "call_with_status", None) is not None:
+            return manager.call_with_status(name, args, cancel)
+        text = manager.call(name, args, cancel)
+        return text, result_status(text)
     raise ToolError("Unknown tool: " + name)
 
 
@@ -269,11 +279,11 @@ def approval_required(name, offered=(), manager=None):
 
 
 def result_status(result):
-    """Structured outcome of a dispatch result text.
+    """Legacy text-prefix classification.
 
-    Plan progress and UI must use this, not ad-hoc prefix checks at
-    call sites: a calculator error, an MCP isError reply and a
-    desktop dry-run are failures/simulations, not completed work."""
+    Dispatch itself carries a structured status from each branch;
+    this remains only as the fallback for manager/computer doubles
+    that return bare text, and for classifying stored strings."""
     if result.startswith("Permission denied: approval timed out"):
         return "timeout"
     if result.startswith("Permission denied"):
@@ -313,6 +323,7 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
         if engine is not None and not engine.wait_if_paused(cancel):
             break
         result = "Permission denied by user"
+        status = "denied"
         meta = meta_for(name, offered, manager)
         began = False
         admitted_before = engine.calls_made if engine is not None else 0
@@ -333,7 +344,14 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     else:
                         began = True
                         emit(name, "begin")
-                        result = computer.run(name[8:], args, approve, cancel)
+                        if getattr(type(computer), "run_with_status",
+                                   None) is not None:
+                            result, status = computer.run_with_status(
+                                name[8:], args, approve, cancel)
+                        else:
+                            result = computer.run(name[8:], args,
+                                                  approve, cancel)
+                            status = result_status(result)
             else:
                 # Keep the approved payload independent of mutable chat history.
                 args = copy.deepcopy(args)
@@ -349,6 +367,7 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     # Distinct from an active refusal, for the model
                     # and for the task-history counts.
                     result = "Permission denied: approval timed out"
+                    status = "timeout"
                 if approved and not cancel.is_set():
                     # Approval may have waited past the task deadline:
                     # re-check before anything actually executes.
@@ -358,7 +377,8 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                         began = True
                         emit(name, "begin")
                         try:
-                            result = _execute(name, args, manager, cancel)
+                            result, status = _execute(
+                                name, args, manager, cancel)
                         except Exception:
                             # One automatic retry, registry-retryable
                             # (side-effect-free) tools only, gated by
@@ -369,16 +389,19 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                             if engine is not None and not \
                                     engine.admit_retry(name)[0]:
                                 raise
-                            result = _execute(name, args, manager, cancel)
+                            result, status = _execute(
+                                name, args, manager, cancel)
         except (desktop.Denied, ToolError) as exc:
             result = "Permission denied: " + str(exc)
+            status = "denied"
         except Exception:
             # An exception can contain sensitive server output, a URL or a local path.
             result = "Tool failed"
+            status = "failed"
         if name.startswith(("mcp__", "web_", "desktop_")) and sensitive(result):
             result = "Tool result withheld: possible credential"
+            status = "withheld"
         result = result[:12000].encode("utf-8", "replace").decode()
-        status = result_status(result)
         if engine is not None:
             if engine.calls_made > admitted_before:
                 if status == "denied" and getattr(

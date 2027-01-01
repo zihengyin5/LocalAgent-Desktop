@@ -626,7 +626,7 @@ class PanelActionTests(unittest.TestCase):
         panel = main.TaskPanel(self.w)
         self.assertEqual(panel.detail.toPlainText(), panel.words["task_empty"])
         self.w.task_history.append(
-            {"state": "COMPLETED", "calls": 2,
+            {"state": "PARTIAL", "calls": 2,
              "events": [{"t": 0.5, "kind": "call", "detail": "calculate"}],
              "counts": {"admitted": 2, "ok": 1, "failed": 0, "denied": 1}},
             started=1000.0, ended=1005.0)

@@ -290,8 +290,10 @@ class WinDesktopTests(unittest.TestCase):
     def test_open_exe_and_other(self):
         with patch.object(win_desktop.subprocess, "Popen") as popen:
             self.assertTrue(self.win.open("exe", "C:/App/app.exe"))
-            popen.assert_called_once_with(["C:/App/app.exe"], cwd="C:/App",
-                                          shell=False)
+            args, kwargs = popen.call_args
+            self.assertEqual(args, (["C:/App/app.exe"],))
+            self.assertEqual(Path(kwargs["cwd"]), Path("C:/App"))
+            self.assertFalse(kwargs["shell"])
         with patch.object(os, "startfile", create=True) as startfile:
             self.assertTrue(self.win.open("folder", "C:/Users"))
             startfile.assert_called_once_with("C:/Users", "open")

@@ -140,7 +140,7 @@ class TaskEngine:
         target = "PARTIAL" if partial else "COMPLETED" if ok else "FAILED"
         if self.state in TERMINAL:
             return self.state
-        if self.state == "QUEUED":
+        if self.state in ("QUEUED", "PLANNING"):
             self.transition("RUNNING")
         if self.state == "PAUSED":
             self.resume()

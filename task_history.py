@@ -1,0 +1,112 @@
+"""Persisted agent task history: redacted records only.
+
+A record keeps the lifecycle state, tool-call count and the capped
+event log from task_engine (tool names / states only, never tool
+arguments, results or chat content), plus wall-clock start/end so the
+timeline can show when a task ran.  Stored through storage.JsonFile,
+so on Windows it is DPAPI-encrypted at rest like the rest of the
+profile; a malformed file is left untouched and surfaced as an error
+instead of being silently overwritten.
+"""
+import math
+import re
+import time
+from pathlib import Path
+
+import storage
+from task_engine import MAX_CALLS, MAX_EVENTS, TERMINAL
+
+MAX_RECORDS = 100
+_KINDS = frozenset({"created", "state", "call", "duplicate", "budget",
+                    "deadline", "approval", "retry"})
+# Event detail is a tool name or a state; anything else is dropped so a
+# hand-edited or corrupted record cannot smuggle chat content into the
+# timeline (or back out through an export of the profile).
+_DETAIL = re.compile(r"[A-Za-z0-9_-]{0,80}\Z")
+
+
+def _number(value, low, high):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and low <= value <= high)
+
+
+def clean_event(event):
+    if not isinstance(event, dict) or set(event) != {"t", "kind", "detail"}:
+        return None
+    if event["kind"] not in _KINDS:
+        return None
+    if not _number(event["t"], 0, 86400):
+        return None
+    if not isinstance(event["detail"], str) or not _DETAIL.match(event["detail"]):
+        return None
+    return {"t": round(float(event["t"]), 3), "kind": event["kind"],
+            "detail": event["detail"]}
+
+
+def clean_record(record, started=None, ended=None):
+    """Validate/sanitise one engine record; None when unusable.
+
+    Unknown keys are stripped rather than rejected so a record written
+    by a newer build still loads, but nothing outside the whitelist
+    (state/calls/events/timestamps) can ever be persisted.
+    """
+    if not isinstance(record, dict):
+        return None
+    state = record.get("state")
+    calls = record.get("calls")
+    events = record.get("events")
+    if state not in TERMINAL:
+        return None
+    if not isinstance(calls, int) or isinstance(calls, bool) \
+            or not 0 <= calls <= MAX_CALLS:
+        return None
+    if not isinstance(events, list) or len(events) > MAX_EVENTS:
+        return None
+    cleaned = [clean_event(event) for event in events]
+    if any(event is None for event in cleaned):
+        return None
+    if started is None:
+        started = record.get("started")
+    if ended is None:
+        ended = record.get("ended")
+    if not _number(started, 0, 4102444800) or not _number(ended, 0, 4102444800):
+        return None
+    if ended < started or ended - started > 86400:
+        return None
+    return {"state": state, "calls": calls, "events": cleaned,
+            "started": round(float(started), 3),
+            "ended": round(float(ended), 3)}
+
+
+def valid_history(data):
+    return (isinstance(data, list) and len(data) <= MAX_RECORDS
+            and all(clean_record(record) == record for record in data))
+
+
+class TaskHistory:
+    """Newest-first task records, capped, encrypted via JsonFile."""
+
+    def __init__(self, directory):
+        self.file = storage.JsonFile(
+            Path(directory) / "tasks.json", [], valid_history)
+
+    @property
+    def error(self):
+        return self.file.error
+
+    @property
+    def records(self):
+        return list(self.file.data)
+
+    def append(self, record, started=None, ended=None):
+        cleaned = clean_record(
+            record,
+            time.time() if started is None else started,
+            time.time() if ended is None else ended)
+        if cleaned is None:
+            raise ValueError("Invalid task record")
+        self.file.commit([cleaned, *self.file.data][:MAX_RECORDS])
+        return cleaned
+
+    def clear(self):
+        self.file.commit([])

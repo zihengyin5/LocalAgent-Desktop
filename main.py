@@ -1,4 +1,4 @@
-import copy, importlib, os, sys, pathlib, requests, threading, math
+import copy, importlib, os, sys, pathlib, requests, threading, math, time
 from PySide6.QtCore import QThread, Signal, QLockFile, Qt, QTimer, QSize, QUrl, QSignalBlocker, QLocale
 from PySide6.QtGui import QColor, QDesktopServices, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
@@ -21,9 +21,9 @@ from PySide6.QtWidgets import (
 )
 import bootstrap, core, design, desktop, embeddings, glass_widgets, rendering, ui, updater
 from html import escape
-import memory, skills, task_engine, tools as toolreg
+import memory, skills, task_engine, task_history, tools as toolreg
 from mcp import McpConfig, McpManager
-from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, approval_dialog
+from panels import labels, MemoryPanel, SearchPanel, SettingsPanel, SkillPanel, McpPanel, DesktopPanel, ModelCatalogPanel, TaskPanel, approval_dialog
 from glass_widgets import (
     GlassButton as QPushButton, GlassBackdrop, GlassCheckBox, GlassComboBox, MetricRing, SidebarSplitter, SmoothListWidget, line_icon, shadow,
 )
@@ -191,8 +191,17 @@ class ToolWorker(QThread):
         self.approved = False
         if self.cancel_event.is_set():
             return False
+        try:
+            self.engine.transition("WAITING_APPROVAL")
+        except task_engine.TaskError:
+            pass
         self.needs.emit(text, preview)
         self.decision.wait()
+        try:
+            if self.engine.state == "WAITING_APPROVAL":
+                self.engine.transition("RUNNING")
+        except task_engine.TaskError:
+            pass
         return self.approved and not self.cancel_event.is_set()
 
     def run(self):
@@ -424,6 +433,9 @@ class Window(QMainWindow):
         self.tool_worker = None
         self.tool_rounds = 0
         self.task_engine = None
+        self.task_history = task_history.TaskHistory(self.directory)
+        self.task_started_at = None
+        self.task_recorded = True
         self.pending_answer = ""
         self.pending_calls = []
         self.skills = skills.Registry(self.directory)
@@ -491,13 +503,16 @@ class Window(QMainWindow):
         side.addWidget(self.filesButton)
         self.desktopButton = QPushButton()
         self.desktopButton.clicked.connect(lambda: self.panel(DesktopPanel))
-        for button in (self.mcpButton, self.desktopButton):
+        self.tasksButton = QPushButton()
+        self.tasksButton.clicked.connect(lambda: self.panel(TaskPanel))
+        for button in (self.mcpButton, self.desktopButton, self.tasksButton):
             button.setObjectName("compactBtn")
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         controls = QHBoxLayout()
         controls.addWidget(self.mcpButton)
         controls.addWidget(self.desktopButton)
+        controls.addWidget(self.tasksButton)
         side.addLayout(controls)
         skill_row = QHBoxLayout()
         self.skill = GlassComboBox()
@@ -731,6 +746,10 @@ class Window(QMainWindow):
         self.retryChat.clicked.connect(self.send)
         self.retryChat.hide()
         bar.addWidget(self.retryChat)
+        self.pause = QPushButton()
+        self.pause.clicked.connect(self.toggle_pause)
+        self.pause.hide()
+        bar.addWidget(self.pause)
         self.stop = QPushButton()
         self.stop.setProperty("danger", True)
         self.stop.clicked.connect(self.stopGeneration)
@@ -1510,6 +1529,13 @@ class Window(QMainWindow):
         self.mcpButton.setText("MCP")
         self.mcpButton.setToolTip(self.words["mcp"])
         self.desktopButton.setText(("● " if self.computer.enabled else "") + self.words["desktop"])
+        self.tasksButton.setText(self.words["tasks"])
+        self.tasksButton.setToolTip(self.words["task_history"])
+        self.tasksButton.setAccessibleName(self.words["task_history"])
+        self.pause.setText(self.words["task_resume"]
+                           if self.task_engine is not None
+                           and self.task_engine.state == "PAUSED"
+                           else self.words["task_pause"])
         for toggle, short, description in (
             (self.agent, self.words["tools_short"], t[4]),
             (self.webToggle, self.words["web_short"], self.words["web"]),
@@ -1911,6 +1937,7 @@ class Window(QMainWindow):
             self.filesButton,
             self.mcpButton,
             self.desktopButton,
+            self.tasksButton,
             self.install,
             self.updateButton,
             self.webToggle,
@@ -1946,6 +1973,51 @@ class Window(QMainWindow):
     def check_emergency(self):
         if self.computer.platform and self.computer.platform.escape():
             self.stopGeneration()
+
+    def toggle_pause(self):
+        engine = self.task_engine
+        if engine is None or self.tool_worker is None:
+            return
+        if engine.state == "PAUSED":
+            engine.resume()
+            self.pause.setText(self.words["task_pause"])
+        elif engine.pause():
+            self.pause.setText(self.words["task_resume"])
+
+    def _finish_task(self, ok=True, partial=False, cancelled=False):
+        """Close the task engine once and persist its redacted record.
+
+        Idempotent: every turn-end path (final answer, cancel, error,
+        next send) may call it; only the first records. A history
+        write failure never masks the turn outcome — it is kept on
+        self.task_history.error and shown in the Tasks panel.
+        """
+        engine = self.task_engine
+        if engine is None or self.task_recorded:
+            return
+        self.task_recorded = True
+        try:
+            if cancelled and engine.state not in task_engine.TERMINAL:
+                if engine.state == "PAUSED":
+                    engine.resume()
+                engine.transition("CANCELLING")
+                engine.finish(partial=partial)
+            else:
+                engine.finish(ok=ok, partial=partial)
+        except task_engine.TaskError:
+            engine.note("state", engine.state)
+            if engine.state not in task_engine.TERMINAL:
+                return
+        try:
+            self.task_history.append(
+                engine.record(),
+                started=self.task_started_at, ended=time.time())
+        except (OSError, ValueError):
+            pass
+        self.task_engine = None
+        self.task_started_at = None
+        self.pause.hide()
+        self.pause.setText(self.words["task_pause"])
 
     def stopGeneration(self):
         self.computer.stop.set()
@@ -2041,6 +2113,8 @@ class Window(QMainWindow):
                         self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
                         if self.tool_rounds == 0 or self.task_engine is None:
                             self.task_engine = task_engine.TaskEngine()
+                            self.task_started_at = time.time()
+                            self.task_recorded = False
                         self.tool_worker = ToolWorker(calls, worker.data["tools"], self.tool_rounds,
                                                       self.mcp_manager, self.computer,
                                                       engine=self.task_engine)
@@ -2048,6 +2122,8 @@ class Window(QMainWindow):
                         self.tool_worker.needs.connect(self.approve_tool)
                         self.tool_worker.finished.connect(self.tools_done)
                         self.setStatus(f"{self.t[13]} · {self.tool_rounds + 1}/4", "busy")
+                        self.pause.setText(self.words["task_pause"])
+                        self.pause.show()
                         self.stop.show()
                         self.tool_worker.start()
                         return
@@ -2096,10 +2172,18 @@ class Window(QMainWindow):
             self.render(preserve_scroll=True)
         if worker.kind == "chat":
             self.finish_turn()
+            # A tool-using turn ends here (final answer, cancel or
+            # error after tool rounds): close + record the task.
+            self._finish_task(
+                ok=not self.error,
+                partial=bool(self.error and self.task_engine is not None
+                             and self.task_engine.calls_made),
+                cancelled=worker.cancel_event.is_set())
             if self.mcp_manager.errors:
                 warnings.append("MCP · " + ", ".join(self.mcp_manager.errors) + " · " + self.words["failed"])
         self.retryChat.setVisible(bool(self._retry_text))
         self.worker = None
+        self.pause.hide()
         self.stop.hide()
         self.stop.setEnabled(True)
         self.unlock()
@@ -2192,8 +2276,11 @@ class Window(QMainWindow):
     def tools_done(self):
         worker, self.tool_worker = self.tool_worker, None
         worker.deleteLater()
+        self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
+        if stopped:
+            self._finish_task(partial=bool(worker.results), cancelled=True)
         if worker.results:
             # Preserve what actually executed, even when cancelled
             # part-way: side effects already happened, so erasing the
@@ -2217,6 +2304,8 @@ class Window(QMainWindow):
         self.render(preserve_scroll=True)
         saved = self.save()
         if stopped or (not saved and not self.readonly):
+            if not stopped:
+                self._finish_task(ok=False, partial=bool(worker.results))
             self.finish_turn()
             self.stop.setEnabled(True)
             self.fail("cancelled" if stopped and (saved or self.readonly)
@@ -2343,6 +2432,11 @@ class Window(QMainWindow):
         self.prompt.clear()
         self.render()
         self.tool_rounds = 0
+        # Any engine left over from an abnormal turn end is recorded
+        # as partial instead of leaking into the new turn's budget.
+        self._finish_task(ok=False, partial=True)
+        self.task_engine = None
+        self.task_recorded = True
         self.request(self.agent.isChecked() and not self.planning)
 
     def file(self):

@@ -1,6 +1,7 @@
 """Local agent controls. All folder work starts with an explicit dialog action."""
 import threading
 import sys
+import time
 import core
 import embeddings
 from PySide6.QtGui import QPixmap
@@ -144,6 +145,18 @@ LABELS = {
     "theme_dark": ("Dark", "深色", "ダーク"),
     "theme_light": ("Light", "浅色", "ライト"),
     "theme_hint": ("Applies immediately.", "立即生效。", "すぐに適用されます。"),
+    "tasks": ("Tasks", "任务", "タスク"),
+    "task_history": ("Task history", "任务历史", "タスク履歴"),
+    "task_empty": ("No agent tasks yet. Tool-using turns will appear here.",
+                   "暂无任务。使用工具的对话会出现在这里。",
+                   "まだタスクがありません。ツールを使う会話がここに表示されます。"),
+    "task_privacy": ("Only states and tool names are kept — never arguments, results or chat content.",
+                     "只保存状态与工具名，不保存参数、结果或聊天内容。",
+                     "状態とツール名のみ保存します。引数・結果・会話内容は保存しません。"),
+    "task_calls": ("tool calls", "次工具调用", "回のツール呼び出し"),
+    "task_clear": ("Clear task history", "清除任务历史", "タスク履歴を消去"),
+    "task_pause": ("Pause", "暂停", "一時停止"),
+    "task_resume": ("Resume", "继续", "再開"),
 }
 
 
@@ -667,6 +680,59 @@ class DesktopPanel(Panel):
     def clear(self):
         if self.commit(lambda: self.computer.log.commit([])):
             self.entries.clear()
+
+
+class TaskPanel(Panel):
+    """Agent task timeline: redacted records from task_history.
+
+    Shows lifecycle state, wall-clock time, tool-call count and the
+    capped event log (tool names / states only). Nothing here can
+    contain tool arguments, results or chat content by construction.
+    """
+
+    def __init__(self, window):
+        super().__init__(window, "task_history")
+        self.store = window.task_history
+        self.notice.setText(self.store.error or self.words["task_privacy"])
+        self.entries = SmoothListWidget()
+        self.entries.setAccessibleName(self.words["task_history"])
+        self.entries.setTextElideMode(Qt.ElideRight)
+        self.body.addWidget(self.entries, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setAccessibleName(self.words["task_history"])
+        self.body.addWidget(self.detail, 3)
+        self.body.addWidget(self.button("task_clear", self.clear))
+        self.entries.currentRowChanged.connect(self.select)
+        self.refresh()
+
+    def refresh(self):
+        self.entries.clear()
+        for record in self.store.records:
+            when = time.strftime("%Y-%m-%d %H:%M",
+                                 time.localtime(record["started"]))
+            duration = record["ended"] - record["started"]
+            self.entries.addItem(
+                f"{when} · {record['state']} · {record['calls']} "
+                f"{self.words['task_calls']} · {duration:.0f}s")
+        if self.entries.count():
+            self.entries.setCurrentRow(0)
+        else:
+            self.detail.setPlainText(self.words["task_empty"])
+
+    def select(self, row):
+        records = self.store.records
+        if not 0 <= row < len(records):
+            return
+        lines = []
+        for event in records[row]["events"]:
+            detail = (" · " + event["detail"]) if event["detail"] else ""
+            lines.append(f"+{event['t']:.1f}s  {event['kind']}{detail}")
+        self.detail.setPlainText("\n".join(lines))
+
+    def clear(self):
+        if self.commit(self.store.clear):
+            self.refresh()
 
 
 class SettingsPanel(Panel):

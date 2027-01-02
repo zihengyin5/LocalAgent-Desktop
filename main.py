@@ -2864,6 +2864,13 @@ class Window(QMainWindow):
         self.pause.hide()
         self.stop.hide()
         stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
+        if self.task_engine is not None and \
+                (self.task_engine.expired()
+                 or self.task_engine.state == "PAUSED"):
+            # No fresh generation round past the deadline or while
+            # paused (pause freezes the deadline; generation would
+            # run on borrowed time).
+            stopped = True
         failed = bool(worker.error) and not worker.cancel_event.is_set()
         if failed:
             stopped = True
@@ -3089,6 +3096,11 @@ class Window(QMainWindow):
             if engine is not None:
                 engine.note("approval", "plan_denied")
             raise core.StreamCancelled
+        if engine is not None and engine.expired():
+            self._plan_gate = None
+            self._plan_outcome = "timeout"
+            engine.note("approval", "plan_timeout")
+            raise core.StreamCancelled
         worker.plan_needs.emit(gate)
         while not gate.event.wait(0.05):
             if cancel.is_set() or self.closing:
@@ -3106,8 +3118,9 @@ class Window(QMainWindow):
             self._plan_gate = None
         if cancel.is_set() or self.closing:
             raise core.StreamCancelled
-        if timed_out or (engine is not None and engine.expired()
-                         and not approved):
+        if timed_out or (engine is not None and engine.expired()):
+            # An approval landing after the deadline is stale, like
+            # tool approval: it must never start execution.
             self._plan_outcome = "timeout"
             if engine is not None:
                 engine.note("approval", "plan_timeout")
@@ -3144,13 +3157,20 @@ class Window(QMainWindow):
         # it must not arrive as a first-party instruction.
         plan_query = toolreg.data_block("file draft", query[:2000]) \
             if untrusted else query[:2000]
+        engine = self.task_engine
+        remaining = engine.remaining() if engine is not None else None
+        if remaining is not None and remaining <= 0:
+            self._plan_outcome = "timeout"
+            engine.note("approval", "plan_timeout")
+            raise core.StreamCancelled
         try:
             text = model_client.select_client().chat_once(
                 model,
                 [{"role": "system",
                   "content": agent_plan.plan_prompt(allowed)},
                  {"role": "user", "content": plan_query}],
-                timeout=(2, 20),
+                timeout=(2, 20 if remaining is None
+                         else max(0.1, min(20, remaining))),
                 options={"temperature": 0, "num_predict": 320})
             if cancel.is_set():
                 raise core.StreamCancelled
@@ -3161,6 +3181,10 @@ class Window(QMainWindow):
             self._note_plan_invalid(exc.reason)
             return
         except Exception:
+            if engine is not None and engine.expired():
+                self._plan_outcome = "timeout"
+                engine.note("approval", "plan_timeout")
+                raise core.StreamCancelled
             self._note_plan_invalid("unavailable")
             return
         tracker = agent_plan.PlanTracker(

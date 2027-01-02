@@ -35,6 +35,16 @@ class TestCiDiag(unittest.TestCase):
             "skipped=%d" % (platform.platform(), sys.version.split()[0],
                             result.testsRun, len(result.failures),
                             len(result.errors), len(result.skipped))))
+        try:
+            import coverage as _cov
+            _current = _cov.Coverage.current()
+            if _current is not None:
+                _buf = io.StringIO()
+                _total = _current.report(file=_buf)
+                print("::warning title=CI-DIAG coverage::total=%.2f"
+                      % _total)
+        except Exception as _exc:  # diagnostic only
+            print("::warning title=CI-DIAG coverage::error %r" % (_exc,))
         shown = 0
         for kind, entries in (("FAIL", result.failures),
                               ("ERROR", result.errors)):

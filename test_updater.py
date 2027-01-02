@@ -1,13 +1,26 @@
-"""Update check: version compare, release parsing, notify-only."""
+"""Update check, verified ZIP download/stage, folder-swap install."""
 import hashlib
+import io
 import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 
 import updater
 
 
-def payload(version="0.5.1", digest=None, url=None, name="LocalAgent.exe"):
-    body = b"fake-exe-bytes"
+def make_zip(entries=None):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in (entries or {
+                "LocalAgent/LocalAgent.exe": b"new-exe",
+                "LocalAgent/_internal/lib.dll": b"lib"}).items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def payload(version="1.0.1", digest=None, url=None, name="LocalAgent-Windows-x64.zip"):
+    body = make_zip()
     return {
         "tag_name": "v" + version,
         "name": "LocalAgent Desktop v" + version,
@@ -53,28 +66,34 @@ class ReleaseTests(unittest.TestCase):
     def test_parse_release(self):
         data, _ = payload()
         release = updater.parse_release(data)
-        self.assertEqual(release.version, "0.5.1")
-        self.assertEqual(release.tag, "v0.5.1")
-        self.assertTrue(release.page_url.endswith("/releases/tag/v0.5.1"))
+        self.assertEqual(release.version, "1.0.1")
+        self.assertEqual(release.tag, "v1.0.1")
+        self.assertTrue(release.page_url.endswith("/releases/tag/v1.0.1"))
 
-    def test_assets_are_ignored(self):
-        # Regression: in-app download/install is disabled for unsigned
-        # builds, so asset names/URLs/digests must not be parsed or
-        # exposed to the UI at all -- whatever the payload carries.
+    def test_exact_zip_asset_and_digest_parsed(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        self.assertEqual(release.asset_name, updater.ASSET_NAME)
+        self.assertTrue(release.asset_url.endswith(
+            "/releases/download/v1.0.1/" + updater.ASSET_NAME))
+        self.assertEqual(release.sha256, hashlib.sha256(body).hexdigest())
+
+    def test_foreign_or_wrong_assets_ignored(self):
         for assets in (
-                payload()[0]["assets"],
+                [{"name": updater.ASSET_NAME, "size": 1,
+                  "browser_download_url": "https://evil.example/x.zip",
+                  "digest": "sha256:" + "0" * 64}],
                 [{"name": "LocalAgent.exe", "size": 1,
-                  "browser_download_url": "https://evil.example/x.exe",
+                  "browser_download_url":
+                  "https://github.com/zihengyin5/LocalAgent-Desktop"
+                  "/releases/download/v1.0.1/LocalAgent.exe",
                   "digest": "sha256:" + "0" * 64}],
                 "not-a-list", None, [42, {"name": 1}]):
             data, _ = payload()
             data["assets"] = assets
             release = updater.parse_release(data)
-            self.assertEqual(release.version, "0.5.1")
-            for field in ("asset_name", "asset_url", "asset_size", "sha256"):
-                self.assertFalse(hasattr(release, field), field)
-        self.assertFalse(hasattr(updater, "download"))
-        self.assertFalse(hasattr(updater, "install_and_restart"))
+            self.assertEqual(release.asset_url, "")
+            self.assertEqual(release.sha256, "")
 
     def test_foreign_page_url_falls_back_to_releases_page(self):
         for url in ("https://evil.example/releases/tag/v0.5.1",
@@ -82,7 +101,7 @@ class ReleaseTests(unittest.TestCase):
                     "https://github.com/zihengyin5/LocalAgent-Desktop"
                     "/releases/tag/v9.9.9",
                     "http://github.com/zihengyin5/LocalAgent-Desktop"
-                    "/releases/tag/v0.5.1"):
+                    "/releases/tag/v1.0.1"):
             data, _ = payload()
             data["html_url"] = url
             self.assertEqual(updater.parse_release(data).page_url,
@@ -99,7 +118,7 @@ class ReleaseTests(unittest.TestCase):
         data, _ = payload()
         release = updater.fetch_latest(
             get=lambda *a, **k: FakeResponse(json.dumps(data).encode()))
-        self.assertEqual(release.version, "0.5.1")
+        self.assertEqual(release.version, "1.0.1")
 
 
 class FallbackTests(unittest.TestCase):
@@ -114,10 +133,107 @@ class FallbackTests(unittest.TestCase):
             if "api.github.com" in url:
                 return Resp(403)
             return Resp(302, "https://github.com/zihengyin5/LocalAgent-Desktop"
-                             "/releases/tag/v0.5.1")
+                             "/releases/tag/v1.0.1")
         release = updater.fetch_latest(get=get)
-        self.assertEqual(release.version, "0.5.1")
+        self.assertEqual(release.version, "1.0.1")
         self.assertEqual(len(calls), 2)
+
+
+class DownloadStageTests(unittest.TestCase):
+    def test_verified_zip_staged_beside_install(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"
+            install.mkdir()
+            seen = []
+            prepared = updater.prepare_update(
+                release, install, progress=seen.append,
+                get=lambda *a, **k: FakeResponse(body))
+            self.assertEqual(
+                (prepared.staged_dir / "LocalAgent.exe").read_bytes(),
+                b"new-exe")
+            self.assertTrue((prepared.staged_dir / "_internal").is_dir())
+            self.assertEqual(seen[-1], 100)
+            updater.discard_prepared(prepared)
+            self.assertFalse(prepared.zip_path.exists())
+
+    def test_hash_mismatch_discarded(self):
+        data, _ = payload()
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"
+            install.mkdir()
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(
+                    release, install,
+                    get=lambda *a, **k: FakeResponse(b"tampered"))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],
+                             ["LocalAgent"])
+
+    def test_zip_slip_rejected(self):
+        body = make_zip({"LocalAgent/LocalAgent.exe": b"x",
+                         "LocalAgent/_internal/a": b"y",
+                         "LocalAgent/../evil.txt": b"z"})
+        data, _ = payload(digest="sha256:" + hashlib.sha256(body).hexdigest())
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"
+            install.mkdir()
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(
+                    release, install,
+                    get=lambda *a, **k: FakeResponse(body))
+            self.assertFalse((Path(tmp) / "evil.txt").exists())
+
+    def test_no_digest_no_download(self):
+        data, _ = payload(digest="")
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(
+                    release, Path(tmp) / "LocalAgent",
+                    get=lambda *a, **k: FakeResponse(b"x"))
+
+
+class InstallTests(unittest.TestCase):
+    def _prepared(self, tmp):
+        data, body = payload()
+        release = updater.parse_release(data)
+        install = Path(tmp) / "学校法人" / "LocalAgent"
+        install.mkdir(parents=True)
+        (install / "LocalAgent.exe").write_bytes(b"old")
+        prepared = updater.prepare_update(
+            release, install, get=lambda *a, **k: FakeResponse(body))
+        return install, prepared
+
+    def test_script_waits_swaps_backs_up_and_relaunches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install, prepared = self._prepared(tmp)
+            calls = []
+            script = updater.install_and_restart(
+                prepared, install / "LocalAgent.exe", pid=4242,
+                spawn=lambda *a, **k: calls.append((a, k)))
+            text = script.read_text()
+            script.read_bytes().decode("ascii")
+            self.assertIn("PID eq 4242", text)
+            self.assertIn('move "%LOCALAGENT_UPDATE_DST%" '
+                          '"%LOCALAGENT_UPDATE_BAK%"', text)
+            self.assertIn('move "%LOCALAGENT_UPDATE_SRC%" '
+                          '"%LOCALAGENT_UPDATE_DST%"', text)
+            self.assertIn(":rollback", text)
+            env = calls[0][1]["env"]
+            self.assertEqual(env["LOCALAGENT_UPDATE_DST"], str(install))
+            self.assertIn(".bak-", env["LOCALAGENT_UPDATE_BAK"])
+
+    def test_install_rejects_bad_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install, prepared = self._prepared(tmp)
+            for pid in (0, -1, "4242", True):
+                with self.assertRaises(updater.UpdateError):
+                    updater.install_and_restart(
+                        prepared, install / "LocalAgent.exe", pid=pid,
+                        spawn=lambda *a, **k: None)
 
 
 class StateTests(unittest.TestCase):
@@ -145,7 +261,7 @@ class HardeningTests(unittest.TestCase):
                 "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
                 "/tag/../tag/v0.5.1",
                 "https://user@github.com/zihengyin5/LocalAgent-Desktop"
-                "/releases/tag/v0.5.1",
+                "/releases/tag/v1.0.1",
                 "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
                 "/tag/%2e%2e/v0.5.1",
                 "https://github.com/zihengyin5/LocalAgent-Desktop/releases"

@@ -196,6 +196,8 @@ class Window(QMainWindow):
         self._pending_memory = []  # queue: slow saves must not drop turns
         self._last_metrics = ""
         self.update_manual = False
+        self.pending_release = None
+        self._update_downloading = False
         self._bootstrap_locked = False
         self._bootstrap_busy = False
         self._retry_text = ""
@@ -1209,6 +1211,9 @@ class Window(QMainWindow):
         self.updateButton.setAccessibleName(full)
 
     def check_updates(self, manual=True):
+        if self._update_downloading and self.update_worker is not None:
+            self.update_worker.cancel()
+            return
         if self.update_worker is not None or self.closing:
             return
         self.update_manual = manual
@@ -1223,6 +1228,7 @@ class Window(QMainWindow):
         worker.start()
 
     def update_finished(self):
+        self._update_downloading = False
         worker, self.update_worker = self.update_worker, None
         if worker is not None:
             worker.deleteLater()
@@ -1260,13 +1266,14 @@ class Window(QMainWindow):
             f"LocalAgent Desktop v{release.version}"
             f"  (v{__version__} → v{release.version})"
             + ("\n\n" + notes[:1200] if notes else ""))
-        # Unsigned builds: remind + official Release page only.
-        # In-app download/install returns after Authenticode
-        # publisher verification exists (docs/signing.md).
+        install = None
+        if release.asset_url and release.sha256:
+            install = box.addButton(
+                self.words["update_install"], QMessageBox.AcceptRole)
         page = box.addButton(self.words["update_page"], QMessageBox.ActionRole)
         skip = box.addButton(self.words["update_skip"], QMessageBox.DestructiveRole)
         later = box.addButton(self.words["update_later"], QMessageBox.RejectRole)
-        box.setDefaultButton(later)
+        box.setDefaultButton(install or later)
         try:
             box.exec()
             clicked = box.clickedButton()
@@ -1276,6 +1283,64 @@ class Window(QMainWindow):
             self.update_state.record(skipped=release.version)
         elif clicked is page:
             QDesktopServices.openUrl(QUrl(release.page_url))
+        elif install is not None and clicked is install:
+            self.download_update(release)
+
+    def download_update(self, release):
+        if self.update_worker is not None or self.closing:
+            return
+        target = pathlib.Path(sys.executable)
+        frozen = getattr(sys, "frozen", False)
+        if not (sys.platform == "win32" and frozen
+                and target.name.lower() == "localagent.exe"
+                and os.access(target.parent.parent, os.W_OK)):
+            self.setStatus(self.words["update_manual"], "warning")
+            QDesktopServices.openUrl(QUrl(release.page_url))
+            return
+        self.pending_release = release
+        self._update_downloading = True
+        self.updateButton.setEnabled(True)
+        self.updateButton.setText(self.words["update_downloading"])
+        self.setStatus(self.words["update_downloading"], "busy")
+        worker = UpdateWorker(release, target.parent)
+        worker.progress.connect(self.update_progress_percent)
+        worker.done.connect(self.update_downloaded)
+        worker.finished.connect(self.update_finished)
+        self.update_worker = worker
+        worker.start()
+
+    def update_progress_percent(self, percent):
+        self.updateButton.setText(f"{percent}%")
+        self.setStatus(
+            f'{self.words["update_downloading"]} {percent}%', "busy")
+
+    def update_downloaded(self, prepared, error):
+        self._update_downloading = False
+        if self.closing:
+            updater.discard_prepared(prepared)
+            return
+        if error or prepared is None:
+            if error != "cancelled":
+                self.setStatus(
+                    self.words["update_failed"] + " · " + error, "error")
+            return
+        if not self.confirm(self.words["update_restart"]):
+            updater.discard_prepared(prepared)
+            return
+        if not self.flush_save():
+            updater.discard_prepared(prepared)
+            self.setStatus(self.t[16] + " · " + self._save_error, "error")
+            return
+        try:
+            updater.install_and_restart(
+                prepared, pathlib.Path(sys.executable))
+        except (OSError, ValueError) as exc:
+            updater.discard_prepared(prepared)
+            self.setStatus(
+                self.words["update_failed"] + " · " + str(exc), "error")
+            return
+        self.close()
+        QApplication.quit()
 
     def guide(self):
         # Connected but no model: the catalog is the honest next step.

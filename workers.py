@@ -252,15 +252,15 @@ class ToolWorker(QThread):
             self.error = str(exc)[:400] or type(exc).__name__
 
 class UpdateWorker(QThread):
-    """GitHub Release check only, off the UI thread.
-
-    No in-app download/install until signed builds exist: the UI
-    only reminds and opens the official Release page."""
+    """GitHub Release check / verified download+stage, off the UI thread."""
 
     done = Signal(object, str)
+    progress = Signal(int)
 
-    def __init__(self):
+    def __init__(self, release=None, install_dir=None):
         super().__init__()
+        self.release = release  # None = check only
+        self.install_dir = install_dir
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -268,7 +268,14 @@ class UpdateWorker(QThread):
 
     def run(self):
         try:
-            self.done.emit(updater.fetch_latest(), "")
+            if self.release is None:
+                self.done.emit(updater.fetch_latest(), "")
+            else:
+                prepared = updater.prepare_update(
+                    self.release, self.install_dir,
+                    progress=self.progress.emit,
+                    cancel=self.cancel_event)
+                self.done.emit(prepared, "")
         except Exception as exc:
             self.done.emit(None, str(exc)[:300])
 

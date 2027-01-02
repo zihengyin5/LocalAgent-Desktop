@@ -6,7 +6,7 @@
 
 A multilingual PySide6 desktop client with dark and light glass themes for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
 
-**v1.0.0 is the current release.** Download it from the [latest release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest); see [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md) for install steps and known limits, the [changelog](CHANGELOG.md) for the full history, and [remaining work](docs/remaining-and-risks.md) for open items.
+**v1.0.1 is the current release.** Download it from the [latest release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest); see [RELEASE-v1.0.1.md](RELEASE-v1.0.1.md) for install steps and known limits, the [changelog](CHANGELOG.md) for the full history, and [remaining work](docs/remaining-and-risks.md) for open items.
 
 ## Highlights
 
@@ -84,7 +84,7 @@ Then choose your language in the sidebar, accept the suggested model or type a t
 
 **Appearance:** The main window and panels (including the model catalog) use liquid glass — native Windows acrylic where available, painted glass elsewhere. Sidebar **Settings** adjusts glass opacity (30–95%) with live preview, theme, a low-performance / reduced-motion switch (solid background, no animation or shadows, applied immediately) and opt-in model-routing suggestions; choices persist in `settings.json`.
 
-**Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. This is notify-only: when a newer release exists it shows the release notes and offers to open the official release page, but the app itself never downloads or installs an update — builds are unsigned, so a checksum served by the same channel cannot authenticate the publisher. Download manually from the official GitHub release page only, and verify the SHA-256 in `SHA256SUMS.txt` against `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` before replacing your copy.
+**Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. When a newer release exists, choose **Download and install**: the app downloads `LocalAgent-Windows-x64.zip` from this repository's official release, verifies the SHA-256 digest GitHub publishes, shows progress, then -- after you confirm the restart -- closes, swaps the whole app folder (the old version is kept as a timestamped backup folder beside it) and reopens. Your profile data is untouched. Builds are unsigned, so the digest proves integrity, not publisher identity; the official release page stays available in the same dialog. Source/dev copies and protected install folders open the release page instead.
 
 ## How it compares
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 · 2027-01-02
+
+- In-app update download and install: **Check for updates** now offers
+  **Download and install** -- downloads the exact
+  `LocalAgent-Windows-x64.zip` release asset with progress, verifies
+  the GitHub-published SHA-256 digest, safely extracts beside the
+  install, and after restart confirmation swaps the whole app folder
+  (old version kept as a timestamped backup, rollback on failure)
+  and relaunches. No more manual download/unzip/replace. Unsigned
+  builds: the digest proves integrity, not publisher identity, so
+  installing always needs explicit confirmation.
+
 ## 1.0.0 · 2027-01-02
 
 First stable release. See [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md) for

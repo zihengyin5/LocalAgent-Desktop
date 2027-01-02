@@ -515,10 +515,12 @@ class McpCloseTests(unittest.TestCase):
 
 
 class ChinesePathTests(unittest.TestCase):
-    def test_no_in_app_install_until_signed(self):
-        # In-app download/install was removed until signing exists;
-        # the updater may only notify and link to the Release page.
-        self.assertFalse(hasattr(updater, "install_and_restart"))
+    def test_in_app_install_requires_digest_and_confirmation(self):
+        # In-app install only accepts the exact ZIP asset with a
+        # published SHA-256 digest; unsigned-build honesty stays in
+        # the docs and the UI always asks before replacing.
+        self.assertTrue(hasattr(updater, "install_and_restart"))
+        self.assertEqual(updater.ASSET_NAME, "LocalAgent-Windows-x64.zip")
 
 
 class CatalogTests(WindowCase):

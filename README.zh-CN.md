@@ -6,7 +6,7 @@
 
 基于 PySide6 的桌面客户端，提供深色与浅色玻璃主题，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
-**v1.0.0 为当前正式版。** 请从[最新 Release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载；安装步骤与已知限制见 [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md)，完整历史见[更新日志](CHANGELOG.md)，未完成事项见[待办事项与风险](docs/remaining-and-risks.md)。
+**v1.0.1 为当前正式版。** 请从[最新 Release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载；安装步骤与已知限制见 [RELEASE-v1.0.1.md](RELEASE-v1.0.1.md)，完整历史见[更新日志](CHANGELOG.md)，未完成事项见[待办事项与风险](docs/remaining-and-risks.md)。
 
 ## 亮点
 
@@ -84,7 +84,7 @@ python main.py
 
 **外观：** 主窗口与各面板（包括模型目录）使用液态玻璃——Windows 上优先原生亚克力，其余环境用绘制玻璃。侧栏「设置」可调玻璃不透明度（30–95%）并实时预览，还可切换主题、低性能/减少动态效果（纯色背景、无动画阴影，立即生效）和模型路由建议（默认关，先询问才切换），选择保存在 `settings.json`。
 
-**更新：** LocalAgent 会在启动后不久检查 GitHub Releases（每天至多两次，可跳过某个版本），也可从侧栏「检查更新」手动检查。检查仅作提醒：有新版本时显示发行说明并可打开官方发布页，但应用本身从不下载或安装更新——当前构建未签名，与文件同渠道公布的校验和无法认证发布者。请只从官方 GitHub 发布页手动下载，替换前核对 `SHA256SUMS.txt` 中的 SHA-256 与 `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` 一致。
+**更新：** LocalAgent 会在启动后不久检查 GitHub Releases（每天至多两次，可跳过某个版本），也可从侧栏「检查更新」手动检查。有新版本时点「下载并安装」：应用会从本仓库官方 Release 下载 `LocalAgent-Windows-x64.zip`，核对 GitHub 公布的 SHA-256 摘要并显示进度；你确认重启后，应用会关闭、整体替换应用文件夹（旧版保留为旁边带时间戳的备份文件夹）并重新打开，个人数据不受影响。当前构建未签名，摘要只能证明文件完整、不能认证发布者；同一弹窗里仍可打开官方发布页。源码/开发副本与受保护的安装目录则改为打开发布页。
 
 ## 与同类工具对比
 

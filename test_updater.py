@@ -289,3 +289,88 @@ class HardeningTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtraCoverageTests(unittest.TestCase):
+    def test_cancelled_download_cleans_staging(self):
+        import threading
+        data, body = payload()
+        release = updater.parse_release(data)
+        cancel = threading.Event(); cancel.set()
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"; install.mkdir()
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(release, install, cancel=cancel,
+                    get=lambda *a, **k: FakeResponse(body))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["LocalAgent"])
+
+    def test_redirect_to_internal_refused(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        class Redirect(FakeResponse):
+            def __init__(self):
+                super().__init__(b"", 302)
+                self.headers = {"Location": "http://169.254.169.254/latest"}
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"; install.mkdir()
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(release, install,
+                    get=lambda *a, **k: Redirect())
+
+    def test_redirect_to_github_cdn_followed(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        calls = []
+        class Redirect(FakeResponse):
+            def __init__(self):
+                super().__init__(b"", 302)
+                self.headers = {"Location": "https://release-assets.githubusercontent.com/x?sig=1"}
+        def get(url, **kwargs):
+            calls.append(url)
+            return Redirect() if len(calls) == 1 else FakeResponse(body)
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"; install.mkdir()
+            prepared = updater.prepare_update(release, install, get=get)
+            self.assertTrue((prepared.staged_dir / "LocalAgent.exe").is_file())
+            updater.discard_prepared(prepared)
+
+    def test_archive_without_exe_or_internal_rejected(self):
+        for entries in ({"LocalAgent/_internal/a": b"y"},
+                        {"LocalAgent/LocalAgent.exe": b"x"}):
+            body = make_zip(entries)
+            data, _ = payload(digest="sha256:" + hashlib.sha256(body).hexdigest())
+            release = updater.parse_release(data)
+            with tempfile.TemporaryDirectory() as tmp:
+                install = Path(tmp) / "LocalAgent"; install.mkdir()
+                with self.assertRaises(updater.UpdateError):
+                    updater.prepare_update(release, install,
+                        get=lambda *a, **k: FakeResponse(body))
+
+    def test_prepare_rejects_bad_release_and_folder(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(release, Path(tmp) / "missing" / "LocalAgent",
+                    get=lambda *a, **k: FakeResponse(body))
+        bad = updater.Release("1.0.1", "v1.0.1", "x", "", updater.RELEASES_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(updater.UpdateError):
+                updater.prepare_update(bad, Path(tmp) / "LocalAgent")
+
+    def test_install_rejects_wrong_target_and_tampered_zip(self):
+        data, body = payload()
+        release = updater.parse_release(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "LocalAgent"; install.mkdir()
+            (install / "LocalAgent.exe").write_bytes(b"old")
+            prepared = updater.prepare_update(release, install,
+                get=lambda *a, **k: FakeResponse(body))
+            with self.assertRaises(updater.UpdateError):
+                updater.install_and_restart(prepared, install / "Other.exe",
+                    pid=4242, spawn=lambda *a, **k: None)
+            prepared.zip_path.write_bytes(b"tampered")
+            with self.assertRaises(updater.UpdateError):
+                updater.install_and_restart(prepared, install / "LocalAgent.exe",
+                    pid=4242, spawn=lambda *a, **k: None)
+            updater.discard_prepared(prepared)

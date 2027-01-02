@@ -287,7 +287,8 @@ class ToolAuditTests(unittest.TestCase):
             approve, threading.Event(), engine=engine)
         self.assertTrue(result["content"].startswith(
             "Permission denied"))
-        self.assertEqual(result["_status"], "denied")
+        # Late approval is a deadline timeout, not a user refusal.
+        self.assertEqual(result["_status"], "timeout")
 
     def test_12_retry_consumes_budget(self):
         engine = task_engine.TaskEngine(max_calls=1)

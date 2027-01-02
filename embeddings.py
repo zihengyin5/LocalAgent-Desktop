@@ -60,9 +60,9 @@ def local_model(name):
     core.require_local_model(name)
 
 
-def ollama_embed(texts):
+def ollama_embed(texts, deadline=None):
     from model_client import select_client
-    return select_client().embed(MODEL, texts)
+    return select_client().embed(MODEL, texts, deadline=deadline)
 
 
 def cosine(x, y, norm=None):
@@ -103,7 +103,26 @@ class VectorIndex:
             if len(keep) != len(self.file.data):
                 self.file.commit(keep)
 
-    def rank(self, kind, query, texts, scores, cancelled=lambda: False):
+    def _embed_bounded(self, texts, deadline_provider):
+        """One embedding batch inside the remaining task budget."""
+        if deadline_provider is None:
+            return self.embed(texts)
+        budget = deadline_provider()
+        if budget is not None and budget <= 0:
+            raise TimeoutError("task deadline exceeded")
+        import inspect
+        try:
+            params = inspect.signature(self.embed).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "deadline" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD
+                for p in params.values()):
+            return self.embed(texts, deadline=budget)
+        return self.embed(texts)
+
+    def rank(self, kind, query, texts, scores, cancelled=lambda: False,
+             deadline_provider=None):
         """Return the complete lexical ranking on any partial or invalid batch."""
         self.mode = "TF-IDF"
         if not texts or cancelled():
@@ -121,13 +140,14 @@ class VectorIndex:
                     missing.append(key)
             if cancelled():
                 return scores
-            q, = self.embed([query])
+            q, = self._embed_bounded([query], deadline_provider)
             q = vector(q)
             for start in range(0, len(missing), BATCH):
                 if cancelled():
                     return scores
                 keys = missing[start:start+BATCH]
-                batch = self.embed([texts[key] for key in keys])
+                batch = self._embed_bounded(
+                    [texts[key] for key in keys], deadline_provider)
                 for key, values in zip(keys, batch, strict=True):
                     values = vector(values)
                     rows[key] = dict(id=key, kind=kind, text_hash=digest(texts[key]),

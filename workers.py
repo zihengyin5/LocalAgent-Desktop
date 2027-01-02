@@ -133,6 +133,9 @@ class Worker(QThread):
                 self.result.emit(names)
         except core.StreamCancelled:
             self.failed.emit("cancelled")
+        except TimeoutError:
+            self.failed.emit("cancelled" if self.cancel_event.is_set()
+                             else "timeout")
         except core.LocalModelError:
             self.failed.emit("local_model")
         except requests.ConnectionError:

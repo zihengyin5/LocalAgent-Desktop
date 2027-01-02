@@ -163,21 +163,42 @@ def catalog_fit(entry, h):
 
 
 class _JsonReply:
-    def __init__(self, response):
+    def __init__(self, response, expires=None):
         self.response = response
+        self.expires = expires
 
     def json(self):
         body = bytearray()
         for chunk in self.response.iter_content(chunk_size=65536):
+            if self.expires is not None and time.monotonic() >= self.expires:
+                raise TimeoutError("Ollama response timed out")
             if len(body) + len(chunk) > MAX_REPLY:
                 raise ValueError("Oversized Ollama response")
             body.extend(chunk)
+        if self.expires is not None and time.monotonic() >= self.expires:
+            raise TimeoutError("Ollama response timed out")
         return decode_json(body)
 
 
 @contextmanager
 def local_request(method, endpoint, **kwargs):
     # Keep messages and file excerpts on loopback even with a system proxy.
+    # ``deadline`` is a total budget in seconds, unlike requests' timeout
+    # (connect/read inactivity): a trickling body must not outlive it.
+    deadline = kwargs.pop("deadline", None)
+    expires = None
+    if deadline is not None:
+        if deadline <= 0:
+            raise TimeoutError("Ollama response timed out")
+        expires = time.monotonic() + deadline
+        timeout = kwargs.get("timeout")
+        if isinstance(timeout, tuple):
+            kwargs["timeout"] = tuple(max(0.01, min(float(v), deadline))
+                                      for v in timeout)
+        elif timeout is not None:
+            kwargs["timeout"] = max(0.01, min(float(timeout), deadline))
+        else:
+            kwargs["timeout"] = deadline
     with requests.Session() as client:
         client.trust_env = False
         streaming = kwargs.pop("stream", False)
@@ -191,6 +212,8 @@ def local_request(method, endpoint, **kwargs):
                 try:
                     body = bytearray()
                     for chunk in response.iter_content(chunk_size=4096):
+                        if expires is not None and time.monotonic() >= expires:
+                            raise TimeoutError("Ollama response timed out")
                         body.extend(chunk)
                         if len(body) > 8192:
                             break
@@ -199,12 +222,14 @@ def local_request(method, endpoint, **kwargs):
                         detail = "".join(
                             c for c in parsed["error"] if c.isprintable()
                         )[:300]
+                except TimeoutError:
+                    raise
                 except Exception:
                     detail = ""
                 raise RuntimeError(
                     f"Ollama {response.status_code}: {detail or 'request rejected'}"
                 )
-            yield response if streaming else _JsonReply(response)
+            yield response if streaming else _JsonReply(response, expires)
 
 
 def cloud_model(name):
@@ -245,8 +270,9 @@ def embedding_model(name):
             or base.startswith("bge-") or "minilm" in base)
 
 
-def models():
-    with local_request("GET", "/api/tags", timeout=5) as r:
+def models(timeout=5):
+    with local_request("GET", "/api/tags", timeout=(2, 5),
+                       deadline=timeout) as r:
         return local_model_names(r.json())
 
 
@@ -279,9 +305,10 @@ class LocalModelError(ValueError):
     pass
 
 
-def require_local_model(name, installed=None):
+def require_local_model(name, installed=None, timeout=None):
     if isinstance(name, str) and name.strip() and not cloud_model(name):
-        names = models() if installed is None else installed
+        names = (models(timeout=timeout if timeout is not None else 5)
+                 if installed is None else installed)
         if model_tag(name) in {model_tag(n) for n in names}:
             return
     raise LocalModelError("Local model unavailable. Choose an installed local model.")
@@ -347,7 +374,7 @@ def chat_models(names):
     return chat
 
 
-def model_capabilities(name, installed=None):
+def model_capabilities(name, installed=None, timeout=5):
     """Capabilities from /api/show, or None when Ollama does not report them.
 
     Vision models such as qwen2.5vl report no "tools" capability and Ollama
@@ -363,10 +390,20 @@ def model_capabilities(name, installed=None):
         # /api/show round trip on every turn; retry after the TTL in case
         # Ollama was upgraded or the model was replaced meanwhile.
         return None
-    require_local_model(name, installed)
+    if timeout is not None and timeout <= 0:
+        raise TimeoutError("Ollama response timed out")
+    started = time.monotonic()
+    require_local_model(name, installed, timeout=timeout)
+    remaining = (None if timeout is None
+                 else timeout - (time.monotonic() - started))
+    if remaining is not None and remaining <= 0:
+        raise TimeoutError("Ollama response timed out")
     try:
-        with local_request("POST", "/api/show", json={"model": name}, timeout=5) as r:
+        with local_request("POST", "/api/show", json={"model": name},
+                           timeout=(2, 5), deadline=remaining) as r:
             data = r.json()
+    except TimeoutError:
+        raise
     except Exception:
         _capabilities_unknown_until[key] = time.monotonic() + _UNKNOWN_CAPABILITIES_TTL
         return None
@@ -516,7 +553,7 @@ def _stream(endpoint, payload, cancel=None, deadline=600):
     def reader():
         try:
             with local_request("POST", endpoint, json=payload, stream=True,
-                               timeout=(5, 90)) as response:
+                               timeout=(5, 90), deadline=deadline) as response:
                 responses.append(response)
                 if stopped.is_set():
                     return

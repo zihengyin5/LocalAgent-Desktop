@@ -127,7 +127,7 @@ class FakeTransport:
         self.calls = []
 
     def chat_once(self, model, messages, tools=None, timeout=None,
-                  options=None):
+                  options=None, deadline=None):
         self.calls.append(("chat", model, messages))
         return {"message": {"content": "hello"}}
 
@@ -135,13 +135,13 @@ class FakeTransport:
         self.calls.append(("stream", payload["model"]))
         return iter([{"message": {"content": "hi"}}])
 
-    def capabilities(self, model):
+    def capabilities(self, model, timeout=5):
         return frozenset({"completion", "tools"})
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, deadline=None):
         return [[1.0, 0.0] for _ in texts]
 
-    def generate(self, model, prompt, images=None, timeout=None):
+    def generate(self, model, prompt, images=None, timeout=None, deadline=None):
         return '{"x":1}'
 
     def list_models(self):

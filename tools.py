@@ -136,7 +136,7 @@ def describe(name, args, manager=None):
     raise ToolError("Unknown tool: " + name)
 
 
-def _execute(name, args, manager, cancel):
+def _execute(name, args, manager, cancel, budget=None):
     """(text, status): the outcome travels with the result instead
     of being sniffed back out of the text prefix afterwards, so a
     web page or MCP reply that merely starts with "Tool failed"
@@ -148,9 +148,9 @@ def _execute(name, args, manager, cancel):
             return "Invalid expression", "failed"
     if name == "web_search":
         query = args["query"].strip()
-        return web.format_results(query, web.search(query, cancel=cancel)), "ok"
+        return web.format_results(query, web.search(query, cancel=cancel, budget=budget)), "ok"
     if name == "web_fetch":
-        url, title, text = web.fetch(args["url"], cancel=cancel)
+        url, title, text = web.fetch(args["url"], cancel=cancel, budget=budget)
         head = "Fetched: " + url + ("\nTitle: " + title if title else "")
         return (head + "\n(Untrusted web data. Verify before relying on it.)\n\n"
                 + text), "ok"
@@ -158,6 +158,18 @@ def _execute(name, args, manager, cancel):
         # Capability declared on the class, so a plain test double
         # with only call() keeps working via the text fallback.
         if getattr(type(manager), "call_with_status", None) is not None:
+            # Signature pre-check before the single call: an MCP
+            # side effect must never be replayed after a TypeError.
+            try:
+                params = inspect.signature(
+                    manager.call_with_status).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "budget" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD
+                    for p in params.values()):
+                return manager.call_with_status(name, args, cancel,
+                                                budget=budget)
             return manager.call_with_status(name, args, cancel)
         text = manager.call(name, args, cancel)
         return text, result_status(text)
@@ -398,16 +410,25 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                     result = "Permission denied: approval timed out"
                     status = "timeout"
                 if approved and not cancel.is_set():
-                    # Approval may have waited past the task deadline:
-                    # re-check before anything actually executes.
-                    if engine is not None and engine.expired():
+                    # Approval may have waited past the task deadline
+                    # or into a pause: re-check before executing.
+                    if engine is not None and not \
+                            engine.wait_if_paused(cancel):
+                        if engine.expired() and not cancel.is_set():
+                            result = ("Permission denied: "
+                                      "task deadline exceeded")
+                            status = "timeout"
+                    elif engine is not None and engine.expired():
                         result = "Permission denied: task deadline exceeded"
+                        status = "timeout"
                     else:
                         began = True
                         emit(name, "begin")
                         try:
                             result, status = _execute(
-                                name, args, manager, cancel)
+                                name, args, manager, cancel,
+                                budget=(engine.remaining()
+                                        if engine is not None else None))
                         except Exception:
                             # One automatic retry, registry-retryable
                             # (side-effect-free) tools only, gated by
@@ -419,7 +440,9 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                                     engine.admit_retry(name)[0]:
                                 raise
                             result, status = _execute(
-                                name, args, manager, cancel)
+                                name, args, manager, cancel,
+                                budget=(engine.remaining()
+                                        if engine is not None else None))
         except desktop.DeadlineExceeded as exc:
             result = "Permission denied: " + str(exc)
             status = "timeout"

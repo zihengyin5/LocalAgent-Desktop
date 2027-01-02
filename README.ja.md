@@ -15,7 +15,7 @@
 - **承認制ツール** — ツールは初期状態で無効、有効化しても呼び出しごとに承認が必要です。信頼できる MCP プログラムだけを登録してください。
 - **ローカルモデルの確認** — 既知のクラウドモデルを拒否します。ダウンロード、承認した Web ツール、外部プログラムはネットワークを利用できます。
 - **3言語UI** — English、简体中文、日本語。
-- **Windows ポータブル版** — 未署名の単体 EXE を作成できます。Ollama とモデルは別途必要です。
+- **Windows ポータブル版** — 未署名の onedir ZIP（Qt ライブラリは LGPL のため置換可能なファイルのまま）。Ollama とモデルは別途必要です。
 
 ## セットアップと会話
 
@@ -36,16 +36,16 @@ Ctrl+B でサイドバーを切り替え、Ctrl+L で入力欄に移動します
 
 ## インストール
 
-方法は2つです。Windows ポータブル EXE（Python 不要）とソース実行（Windows、Linux。macOS は未検証）。どちらも [Ollama](https://ollama.com/download) とダウンロード済みのローカルモデルが別途必要です。本アプリはクライアントであり、推論エンジンやモデル重みを含みません。
+方法は2つです。Windows ポータブル ZIP（Python 不要）とソース実行（Windows、Linux。macOS は未検証）。どちらも [Ollama](https://ollama.com/download) とダウンロード済みのローカルモデルが別途必要です。本アプリはクライアントであり、推論エンジンやモデル重みを含みません。
 
-### 方法A — Windows x64 ポータブル EXE
+### 方法A — Windows x64 ポータブル ZIP
 
-1. [リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases)で **LocalAgent.exe** と **SHA256SUMS.txt** がそろった版を選び、その版の説明を確認します。本 README がそのビルドの説明だと決めつけないでください。
-2. 保存先の PowerShell で `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` を実行し、開く**前に** `SHA256SUMS.txt` と照合します。不一致なら中止して再ダウンロードしてください。
-3. EXE は現在**未署名**のため、SmartScreen が不明な発行者と警告します。これは現時点では想定内です（[署名方式の評価](docs/signing.md)参照）。ただしチェックサムが一致し、公式リリースから入手した場合に限って進めてください。
+1. [リリースページ](https://github.com/zihengyin5/LocalAgent-Desktop/releases)で **LocalAgent-Windows-x64.zip** と **SHA256SUMS.txt** がそろった版を選び、その版の説明を確認します。本 README がそのビルドの説明だと決めつけないでください。
+2. 保存先の PowerShell で `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` を実行し、展開する**前に** `SHA256SUMS.txt` と照合します。不一致なら中止して再ダウンロードしてください。照合後に展開し `LocalAgent\LocalAgent.exe` を実行してください。EXE をフォルダ外へ移動しないでください（`_internal/` が必要です）。
+3. 中の EXE は現在**未署名**のため、SmartScreen が不明な発行者と警告します。これは現時点では想定内です（[署名方式の評価](docs/signing.md)参照）。ただしチェックサムが一致し、公式リリースから入手した場合に限って進めてください。
 4. 初回起動時に Ollama を検出し、確認後に導入・起動と `qwen2.5:7b` の取得（数GB、通信と空き容量が必要）を行えます。インストーラーと起動する実行ファイルの Ollama Inc. 署名を検証します。自分で導入する場合は拒否して構いません。
 5. 導入済みのローカル会話モデルを選び、「12 掛ける 7 は？」と送信してみてください。`http://127.0.0.1:11434/api/tags` で接続を直接確認できます。一覧が空ならモデル取得が必要です（サイドバーの「モデル取得」または `ollama pull qwen2.5:7b`）。
-6. 終了して EXE を削除しても履歴（`~/.localagent-desktop/`）と Ollama・モデルは残ります。不要なら個別に削除してください。
+6. 終了して展開した `LocalAgent` フォルダを削除しても履歴（`~/.localagent-desktop/`）と Ollama・モデルは残ります。不要なら個別に削除してください。
 
 ### 方法B — ソースから実行
 
@@ -84,7 +84,7 @@ python main.py
 
 **外観：** メインウィンドウと各パネル（モデルカタログを含む）はリキッドグラスを使用します——Windows ではネイティブのアクリルを優先し、それ以外では描画ガラスを使います。サイドバーの「設定」でガラスの不透明度（30–95%）をライブプレビュー付きで調整でき、テーマ、低性能/動きを減らすスイッチ（単色背景、アニメーションと影なし、即時適用）、モデルルーティング提案（初期オフ、確認してから切り替え）も選べます。選択は `settings.json` に保存されます。
 
-**更新：** LocalAgent は起動後まもなく GitHub Releases を確認します（1日最大2回、バージョンのスキップ可）。サイドバーの「更新を確認」から手動確認もできます。確認は通知のみです。新しいリリースがある場合はリリースノートを表示して公式リリースページを開けますが、アプリ自体が更新をダウンロード・インストールすることはありません。現在のビルドは未署名のため、ファイルと同じ経路で公開されるチェックサムでは発行者を認証できないためです。公式 GitHub リリースページから手動で入手し、置き換える前に `SHA256SUMS.txt` の SHA-256 が `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` と一致することを確認してください。
+**更新：** LocalAgent は起動後まもなく GitHub Releases を確認します（1日最大2回、バージョンのスキップ可）。サイドバーの「更新を確認」から手動確認もできます。確認は通知のみです。新しいリリースがある場合はリリースノートを表示して公式リリースページを開けますが、アプリ自体が更新をダウンロード・インストールすることはありません。現在のビルドは未署名のため、ファイルと同じ経路で公開されるチェックサムでは発行者を認証できないためです。公式 GitHub リリースページから手動で入手し、置き換える前に `SHA256SUMS.txt` の SHA-256 が `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` と一致することを確認してください。
 
 ## 他ツールとの比較
 
@@ -101,7 +101,7 @@ python main.py
 | メモリ/文書 | ローカルメモリ＋複数ライブラリのキーワード/ハイブリッド検索（引用付き）、上限あり。Windows では DPAPI で暗号化保存 | 文書チャット（ローカルRAG） | ナレッジベース、ハイブリッド検索、各種ベクトルストア | なし |
 | デスクトップ操作 | オプトイン、ドライラン優先、操作ごとに承認、対象限定（Windows） | デスクトップ自動化ツールではない | デスクトップ自動化ツールではない | なし |
 | 外部向けAPIサーバー | なし | あり（OpenAI/Anthropic互換） | あり（独自API） | あり（独自＋OpenAI互換） |
-| 配布ビルド | Windows x64 ポータブルEXE、**未署名**。他はソース実行 | Windows/macOS/Linux インストーラー | Docker / pip | Windows/macOS/Linux |
+| 配布ビルド | Windows x64 ポータブルZIP、**未署名**。他はソース実行 | Windows/macOS/Linux インストーラー | Docker / pip | Windows/macOS/Linux |
 | UI言語 | English / 简体中文 / 日本語 | 英語中心 | 多言語 | 英語 |
 
 モデルブラウザとエンジン一体型なら LM Studio、複数人のブラウザ利用と共有ナレッジなら Open WebUI、エンジンだけなら Ollama CLI が向きます。LocalAgent は、Ollama 利用者が小さく監査可能で承認制のデスクトップクライアントとローカルメモリを求める場合向けです。単一ユーザー、Ollama 専用、APIサーバーなし、Windows版未署名、デスクトップ操作はプレビューという制限を受け入れる必要があります。
@@ -114,7 +114,7 @@ python main.py
 
 ## テストと Windows ビルド
 
-先にテストを実行します。環境変数 LOCALAGENT_TEST_MODEL に取得済みのモデル名を指定すると実際の会話もテストできます。最後の 2 行は Windows x64 で実行します。GitHub Actions は Linux と Windows でテストし、Windows ビルド成功時に未署名の EXE をアップロードします。Ollama とモデルは別途必要です。
+先にテストを実行します。環境変数 LOCALAGENT_TEST_MODEL に取得済みのモデル名を指定すると実際の会話もテストできます。最後の 2 行は Windows x64 で実行します。GitHub Actions は Linux と Windows でテストし、Windows ビルド成功時に未署名の onedir ZIP をアップロードします。Ollama とモデルは別途必要です。
 
 ```sh
 python -m unittest discover -s . -p 'test_*.py'
@@ -122,7 +122,7 @@ python -m pip install "pyinstaller==6.20.0"
 python build.py
 ```
 
-`dist/LocalAgent.exe` · [MIT](LICENSE)
+`dist/LocalAgent-Windows-x64.zip` · [MIT](LICENSE)
 
 ## ローカルエージェント機能
 

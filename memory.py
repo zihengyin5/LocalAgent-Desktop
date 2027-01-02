@@ -571,7 +571,8 @@ class MemoryStore:
         self._record_tombstones(self.entries)
         self._save([])
 
-    def retrieve(self, query, k=5, cancelled=lambda: False):
+    def retrieve(self, query, k=5, cancelled=lambda: False,
+                 deadline_provider=None):
         generation = self._generation
         outer_cancelled = cancelled
         cancelled = lambda: outer_cancelled() or generation != self._generation
@@ -601,9 +602,10 @@ class MemoryStore:
             docs.append(terms)
         scores = lexical(wanted, docs)
         if self.semantic:
-            scores = self.vectors.rank("memory", query[:4096],
-                                       {e["id"]: e["text"] for e in active},
-                                       scores, cancelled)
+            scores = self.vectors.rank(
+                "memory", query[:4096],
+                {e["id"]: e["text"] for e in active}, scores, cancelled,
+                deadline_provider=deadline_provider)
         if cancelled():
             return []
         ranked = [(score, entry) for entry, score in zip(active, scores) if score > 0]
@@ -642,8 +644,10 @@ class MemoryStore:
                     break
         return selected
 
-    def context(self, query, cancelled=lambda: False):
-        matches = self.retrieve(query, cancelled=cancelled)
+    def context(self, query, cancelled=lambda: False,
+                deadline_provider=None):
+        matches = self.retrieve(query, cancelled=cancelled,
+                                deadline_provider=deadline_provider)
         if not matches:
             return ""
         data = json.dumps([e["text"] for e in matches], ensure_ascii=False)

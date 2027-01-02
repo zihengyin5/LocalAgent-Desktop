@@ -279,9 +279,11 @@ def html_to_text(markup):
     return parser.title.strip(), text
 
 
-def fetch(url, resolver=socket.getaddrinfo, connector=None, cancel=None):
+def fetch(url, resolver=socket.getaddrinfo, connector=None, cancel=None,
+          budget=None):
     """Fetch one https page as (final_url, title, text)."""
-    deadline = time.monotonic() + TIMEOUT * 2
+    deadline = time.monotonic() + min(TIMEOUT * 2,
+                                      TIMEOUT * 2 if budget is None else budget)
     current = url
     for _ in range(4):
         status, headers, body = _fetch_once(current, resolver, connector, cancel, deadline)
@@ -417,8 +419,10 @@ def _search_engine(url, resolver, connector, limit, cancel, deadline):
     raise WebError("Too many redirects")
 
 
-def search(query, resolver=socket.getaddrinfo, connector=None, limit=8, cancel=None):
-    deadline = time.monotonic() + TIMEOUT * 2
+def search(query, resolver=socket.getaddrinfo, connector=None, limit=8, cancel=None,
+           budget=None):
+    deadline = time.monotonic() + min(TIMEOUT * 2,
+                                      TIMEOUT * 2 if budget is None else budget)
     if not isinstance(query, str) or not query.strip() or len(query) > 300 or sensitive(query):
         raise WebError("Invalid search query")
     q = quote_plus(query.strip())

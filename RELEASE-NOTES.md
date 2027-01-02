@@ -21,7 +21,7 @@ release checksum. Review the [changelog](CHANGELOG.md) and
 ## Changes recorded so far
 
 - **Documentation** — all three READMEs (English, 简体中文, 日本語) state the
-  same version status and carry the same install tutorial (portable EXE with
+  same version status and carry the same install tutorial (portable onedir ZIP with
   checksum and SmartScreen guidance, or from source), troubleshooting table
   and objective comparison with LM Studio, Open WebUI and the Ollama CLI.
   Screenshot provenance is labelled: `docs-screenshot.png` (English dark
@@ -87,9 +87,9 @@ SmartScreen may show "Windows protected your PC" / unknown publisher on
 first run. This is expected for unsigned builds and is not by itself a
 malware verdict, but only proceed if you downloaded from the official
 GitHub release and the SHA-256 in SHA256SUMS.txt matches
-`Get-FileHash .\LocalAgent.exe -Algorithm SHA256`. Do not bypass
+`Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256`. Do not bypass
 SmartScreen for copies from any other source. To uninstall the client,
-close it and delete the EXE. The profile and Ollama models remain until
+close it and delete the unzipped LocalAgent folder. The profile and Ollama models remain until
 removed separately.
 
 ## Known issues

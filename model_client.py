@@ -36,19 +36,19 @@ class ModelClient:
             "no request was sent.")
 
     def chat_once(self, model, messages, tools=None, timeout=(2, 30),
-                  options=None):
+                  options=None, deadline=None):
         self._unavailable()
 
     def stream_chat(self, payload, cancel=None, deadline=None):
         self._unavailable()
 
-    def capabilities(self, model):
+    def capabilities(self, model, timeout=5):
         self._unavailable()
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, deadline=None):
         self._unavailable()
 
-    def generate(self, model, prompt, images=None, timeout=(2, 30)):
+    def generate(self, model, prompt, images=None, timeout=(2, 30), deadline=None):
         self._unavailable()
 
     def list_models(self):
@@ -66,9 +66,9 @@ class _CoreTransport:
         return core.stream("/api/chat", payload, cancel=cancel,
                            deadline=600 if deadline is None else deadline)
 
-    def capabilities(self, model):
+    def capabilities(self, model, timeout=5):
         import core
-        return core.model_capabilities(model)
+        return core.model_capabilities(model, timeout=timeout)
 
     def list_models(self):
         import core
@@ -81,39 +81,64 @@ class _CoreTransport:
             pass
 
     def chat_once(self, model, messages, tools=None, timeout=(2, 30),
-                  options=None):
+                  options=None, deadline=None):
+        import time
         import core
         if core.cloud_model(model) or core.embedding_model(model):
             raise core.LocalModelError(
                 "Choose an installed local chat model.")
-        core.require_local_model(model)
+        if deadline is not None and deadline <= 0:
+            raise TimeoutError("Ollama response timed out")
+        started = time.monotonic()
+        core.require_local_model(model, timeout=deadline)
+        remaining = (None if deadline is None
+                     else deadline - (time.monotonic() - started))
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError("Ollama response timed out")
         payload = {"model": model, "messages": messages, "stream": False}
         if tools:
             payload["tools"] = tools
         if options:
             payload["options"] = options
         with core.local_request("POST", "/api/chat", json=payload,
-                                timeout=timeout) as reply:
+                                timeout=timeout, deadline=remaining) as reply:
             return reply.json()
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, deadline=None):
+        import time
         import core
-        core.require_local_model(model)
+        if deadline is not None and deadline <= 0:
+            raise TimeoutError("Ollama response timed out")
+        started = time.monotonic()
+        core.require_local_model(model, timeout=deadline)
+        remaining = (None if deadline is None
+                     else deadline - (time.monotonic() - started))
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError("Ollama response timed out")
         with core.local_request(
                 "POST", "/api/embed",
                 json={"model": model, "input": texts},
-                timeout=(2, 15)) as reply:
+                timeout=(2, 15), deadline=remaining) as reply:
             return reply.json()["embeddings"]
 
-    def generate(self, model, prompt, images=None, timeout=(2, 30)):
+    def generate(self, model, prompt, images=None, timeout=(2, 30),
+                 deadline=None):
+        import time
         import core
-        core.require_local_model(model)
+        if deadline is not None and deadline <= 0:
+            raise TimeoutError("Ollama response timed out")
+        started = time.monotonic()
+        core.require_local_model(model, timeout=deadline)
+        remaining = (None if deadline is None
+                     else deadline - (time.monotonic() - started))
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError("Ollama response timed out")
         payload = {"model": model, "stream": False, "format": "json",
                    "prompt": prompt, "options": {"temperature": 0}}
         if images:
             payload["images"] = images
         with core.local_request("POST", "/api/generate", json=payload,
-                                timeout=timeout) as reply:
+                                timeout=timeout, deadline=remaining) as reply:
             return reply.json()["response"]
 
 
@@ -132,13 +157,14 @@ class OllamaClient(ModelClient):
         self._transport = transport or _CoreTransport()
 
     def chat_once(self, model, messages, tools=None, timeout=(2, 30),
-                  options=None):
+                  options=None, deadline=None):
         """One non-streaming chat; returns the assistant text only."""
         model = _check_model(model)
         if not isinstance(messages, list) or not messages:
             raise ModelUnavailable("No messages; nothing was sent.")
         data = self._transport.chat_once(
-            model, messages, tools=tools, timeout=timeout, options=options)
+            model, messages, tools=tools, timeout=timeout, options=options,
+            deadline=deadline)
         message = data.get("message") if isinstance(data, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
@@ -152,22 +178,25 @@ class OllamaClient(ModelClient):
         return self._transport.stream_chat(payload, cancel=cancel,
                                            deadline=deadline)
 
-    def capabilities(self, model):
-        return self._transport.capabilities(_check_model(model))
+    def capabilities(self, model, timeout=5):
+        return self._transport.capabilities(_check_model(model),
+                                            timeout=timeout)
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, deadline=None):
         model = _check_model(model)
         if not isinstance(texts, list) or not texts \
                 or not all(isinstance(text, str) for text in texts):
             raise ModelUnavailable("Invalid embedding input.")
-        result = self._transport.embed(model, texts)
+        result = self._transport.embed(model, texts, deadline=deadline)
         if not isinstance(result, list) or len(result) != len(texts):
             raise ModelUnavailable("Invalid embedding response.")
         return result
 
-    def generate(self, model, prompt, images=None, timeout=(2, 30)):
+    def generate(self, model, prompt, images=None, timeout=(2, 30),
+                 deadline=None):
         return self._transport.generate(
-            _check_model(model), prompt, images=images, timeout=timeout)
+            _check_model(model), prompt, images=images, timeout=timeout,
+            deadline=deadline)
 
     def list_models(self):
         return self._transport.list_models()

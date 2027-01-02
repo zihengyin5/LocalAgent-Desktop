@@ -52,7 +52,7 @@ class WindowCase(unittest.TestCase):
 class UpdateLifecycleTests(WindowCase):
     def test_close_defers_to_running_update_thread(self):  # item 1
         release = updater.Release("0.0.1", "v0.0.1", "old", "",
-                                  updater.RELEASES_URL, "", "", 0, "")
+                                  updater.RELEASES_URL)
         gate = threading.Event()
         self.addCleanup(gate.set)
 

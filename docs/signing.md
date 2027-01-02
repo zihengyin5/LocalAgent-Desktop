@@ -106,10 +106,10 @@ project-reputation review.
 
 | Condition | This project |
 | --- | --- |
-| OSI-approved licence, no commercial dual-licensing, no proprietary components | MIT (`LICENSE`). **待确认 / to confirm:** the exact component inventory of the PyInstaller onefile artifact (see below) — `THIRD_PARTY_NOTICES.md` covers declared dependencies, but every bundled DLL/module in the shipped EXE must be listed and licence-checked before applying. Ollama and model weights are separate downloads, not bundled. |
+| OSI-approved licence, no commercial dual-licensing, no proprietary components | MIT (`LICENSE`). **待确认 / to confirm:** the exact component inventory of the PyInstaller onedir ZIP artifact (see below) — `THIRD_PARTY_NOTICES.md` covers declared dependencies, but every bundled DLL/module in the shipped ZIP must be listed and licence-checked before applying. Ollama and model weights are separate downloads, not bundled. |
 | No malware / potentially unwanted programs; no hacking tools | Local Ollama client; desktop actions are opt-in, approval-gated and restricted. The application should describe this plainly, since "desktop automation" can read as dual-use. |
 | Actively maintained | Yes — public commit/CI history. |
-| Already released in the form to be signed | Yes — portable Windows EXE releases (latest public v0.5.1) built by GitHub Actions. |
+| Already released in the form to be signed | Yes — portable Windows releases (latest public v0.5.1) built by GitHub Actions. |
 | Functionality documented on the download page | README + release notes describe features and limits. |
 | Sign only own project/binaries, built verifiably from source | GitHub Actions builds the EXE from this repo; that workflow is the trusted build system to register. |
 | MFA for all team members (GitHub and SignPath) | **Maintainer must confirm** GitHub 2FA is on before applying (GitHub required enrolment by 2027-02-14 for this account) and enable MFA on the SignPath account when created. |
@@ -118,7 +118,7 @@ project-reputation review.
 | Artifact metadata enforced (product name/version attributes) | `build.py` writes the Windows version resource; verify product name = project name and product version = `version.py` value on the exact artifact before the first signing request. |
 | Manual approval per release; accept OSS technical constraints | Fits the existing tag-gated draft-release flow; add the signing step before checksum computation. |
 | Privacy: no data transfer unless user-requested, or a privacy policy | Itemised per channel below (GitHub update check, Ollama, search/fetch, MCP). One channel is **not** purely user-initiated — the automatic update check — so the blanket "unless specifically requested" sentence is not sufficient on its own; publish the itemised version. |
-| Uninstall instructions | Already in the README (delete the EXE; profile/Ollama removed separately). |
+| Uninstall instructions | Already in the README (delete the unzipped folder; profile/Ollama removed separately). |
 
 ### Roles: Authors / Reviewers / Approvers (three separate lists)
 
@@ -163,9 +163,9 @@ sentence:
   does not send profile data to them beyond approved tool-call
   arguments.
 
-### Onefile component inventory — 待确认 (confirm before applying)
+### Onedir component inventory — 待确认 (confirm before applying)
 
-The signed artifact is a PyInstaller onefile EXE, so "no proprietary
+The signed file is `LocalAgent.exe` inside a PyInstaller onedir ZIP, so "no proprietary
 components" covers everything packed inside it, not just
 `requirements.txt`. Before applying, produce and check this list from
 the exact artifact to be signed (PyInstaller archive/TOC listing of
@@ -174,7 +174,7 @@ the built EXE, not from memory):
 - [ ] CPython runtime and standard-library modules (PSF licence).
 - [ ] PySide6 / Qt libraries and plugins actually bundled (LGPLv3 /
       GPLv3 — confirm which, and that LGPL relinking/source
-      obligations are met by the onefile form or adjusted).
+      obligations are met by the onedir form: Qt libraries stay replaceable files under `_internal/`, with LGPL/GPL texts in `licenses/`).
 - [ ] shiboken6 and its embedded signature-support modules.
 - [ ] `requests` and its dependency chain (urllib3, certifi — note
       the bundled CA bundle — charset-normalizer/idna).
@@ -183,7 +183,7 @@ the built EXE, not from memory):
 - [ ] Microsoft Visual C++ runtime DLLs, if bundled (redistributable
       terms — confirm they do not count as a proprietary component
       problem, or exclude/rely on the system runtime).
-- [ ] Fonts, icons and other assets packed into the EXE, with origin.
+- [ ] Fonts, icons and other assets packed into the bundle, with origin.
 - [ ] Reconcile the result against `THIRD_PARTY_NOTICES.md`; update
       the notices file in the same change if anything is missing.
 
@@ -202,20 +202,19 @@ maintainer.
 2. Maintainer identity/contact for the SignPath account, with MFA ready.
 3. Confirmation that GitHub 2FA is enabled for every committer.
 4. The GitHub Actions workflow that builds the artifact (trusted build
-   system registration) and the artifact configuration: single PE file
-   `LocalAgent.exe`, product name/version metadata restrictions.
+   system registration) and the artifact configuration: `LocalAgent.exe` inside the onedir ZIP, product name/version metadata restrictions.
 5. Three separate role lists (Authors / Reviewers / Approvers —
    currently the maintainer in all three, stated as such).
 6. The code signing policy text below, **published on the README home
    page before submitting** (the review checks it there), with the
    unsigned-build disclosure kept alongside until a signed build ships.
-7. The completed onefile component inventory (above), reconciled with
+7. The completed onedir component inventory (above), reconciled with
    `THIRD_PARTY_NOTICES.md`.
 
 ### Steps (maintainer executes; do not automate the application itself)
 
 1. Confirm GitHub 2FA; decide the publisher-name trade-off above;
-   finish the onefile component inventory.
+   finish the onedir component inventory.
 2. Publish the code signing policy on the project home page (roles,
    itemised privacy, attribution), keeping the unsigned disclosure.
    This is part of applying, not a post-approval step.
@@ -239,7 +238,7 @@ maintainer.
       the exact job that produces the unsigned artifact; origin
       restrictions so only the tag-gated release workflow (not PRs,
       branches or manual dispatch from forks) can request signing.
-- [ ] Artifact configuration: single PE file `LocalAgent.exe`, product
+- [ ] Artifact configuration: `LocalAgent.exe` inside the onedir ZIP, product
       name/version metadata restrictions matching `build.py`'s version
       resource and `version.py`; reject artifacts that do not match.
 - [ ] Signing policy: Foundation certificate, manual approval by an
@@ -259,7 +258,7 @@ maintainer.
       manual approval → download signed artifact → verify
       Authenticode status/publisher + RFC 3161 timestamp → compute
       `SHA256SUMS.txt` from the signed bytes → draft release with
-      EXE + checksums. A signing failure must fail the release, never
+      ZIP + checksums. A signing failure must fail the release, never
       fall back to publishing the unsigned artifact as if signed.
 - [ ] Provenance record per release: commit, workflow run, SignPath
       signing request/approval, signed-file SHA-256; keep with the
@@ -301,14 +300,14 @@ equivalent wording in their install sections.
 - EN: "This Windows build is **unsigned** (no code-signing certificate), so
   SmartScreen will warn about an unknown publisher. Only proceed if you
   downloaded from the official GitHub release and the SHA-256 in
-  `SHA256SUMS.txt` matches `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`.
+  `SHA256SUMS.txt` matches `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256`.
   Do not bypass SmartScreen for copies from any other source."
 - 简体中文："本 Windows 版本**未签名**（无代码签名证书），SmartScreen 会提示
   未知发布者。只有在确从官方 GitHub 发布页下载、且 `SHA256SUMS.txt` 中的
-  SHA-256 与 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` 一致时才应继续；
+  SHA-256 与 `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` 一致时才应继续；
   不要为其他来源的副本绕过 SmartScreen。"
 - 日本語：「この Windows 版は**未署名**（コード署名証明書なし）のため、
   SmartScreen が不明な発行者と警告します。公式 GitHub リリースから入手し、
   `SHA256SUMS.txt` の SHA-256 が
-  `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` と一致する場合に限って
+  `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` と一致する場合に限って
   進めてください。他の入手先のコピーでは SmartScreen を回避しないでください。」

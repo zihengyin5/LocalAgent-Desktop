@@ -1,4 +1,4 @@
-import os, shutil, struct, subprocess, sys, zlib
+import os, shutil, struct, subprocess, sys, zipfile, zlib
 from importlib import metadata
 from pathlib import Path
 from version import __version__
@@ -73,21 +73,30 @@ RUNTIME_DEPS = ("PySide6-Essentials", "shiboken6", "requests", "urllib3",
 def collect_licenses(directory=Path("build/licenses")):
     """Copy installed runtime deps' license texts for bundling.
 
-    PyInstaller does not carry dist-info license files into the EXE,
-    so collect them explicitly; THIRD_PARTY_NOTICES.md (bundled
-    alongside) maps each package to its license. PySide6/shiboken6
-    wheels ship no license file; their LGPL/GPL terms and source
-    offer are stated in the notices instead.
+    PyInstaller does not carry dist-info license files into the
+    bundle, so collect them explicitly; THIRD_PARTY_NOTICES.md
+    maps each package to its license.  PySide6/shiboken6 wheels
+    ship no license file, so the repository's full LGPL-3.0 and
+    GPL-3.0 texts are copied instead.  A missing runtime package
+    or license text fails the build: silently shipping an
+    incomplete notices bundle is a compliance defect.
     """
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
     copied = []
+    for source in sorted(Path("licenses").glob("*.txt")):
+        target = directory / source.name
+        shutil.copyfile(source, target)
+        copied.append(target.name)
+    if not {"LGPL-3.0.txt", "GPL-3.0.txt"} <= set(copied):
+        raise RuntimeError("Missing LGPL/GPL license texts in licenses/")
     for name in RUNTIME_DEPS:
         try:
             dist = metadata.distribution(name)
         except metadata.PackageNotFoundError:
-            continue
+            raise RuntimeError(f"Runtime dependency not installed: {name}")
+        found = []
         for entry in dist.files or ():
             leaf = Path(str(entry)).name.lower()
             if "licen" in leaf or "copying" in leaf or "notice" in leaf:
@@ -95,8 +104,35 @@ def collect_licenses(directory=Path("build/licenses")):
                 if source.is_file():
                     target = directory / f"{name}-{Path(str(entry)).name}"
                     shutil.copyfile(source, target)
-                    copied.append(target.name)
+                    found.append(target.name)
+        if not found and name not in ("PySide6-Essentials", "shiboken6"):
+            raise RuntimeError(f"No license text found for {name}")
+        copied.extend(found)
     return copied
+
+
+def package_onedir(bundle=Path("dist/LocalAgent")):
+    """Place notices beside the EXE and zip the replaceable bundle.
+
+    Onedir (not onefile) keeps Qt/PySide6 libraries as ordinary
+    files under _internal/, so a user can replace them with a
+    compatible LGPL build as the license requires.
+    """
+    if not bundle.is_dir():
+        raise RuntimeError(f"Missing onedir bundle: {bundle}")
+    shutil.copyfile("LICENSE", bundle / "LICENSE")
+    shutil.copyfile("THIRD_PARTY_NOTICES.md",
+                    bundle / "THIRD_PARTY_NOTICES.md")
+    licenses = bundle / "licenses"
+    if licenses.exists():
+        shutil.rmtree(licenses)
+    shutil.copytree("build/licenses", licenses)
+    archive = Path("dist/LocalAgent-Windows-x64.zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(bundle.rglob("*")):
+            if path.is_file():
+                zf.write(path, Path("LocalAgent") / path.relative_to(bundle))
+    return archive
 
 
 if __name__ == "__main__":
@@ -110,7 +146,7 @@ if __name__ == "__main__":
             "--clean",
             "--noconfirm",
             "--windowed",
-            "--onefile",
+            "--onedir",
             *(["--version-file", windows_version_file()] if sys.platform == "win32" else []),
             "--name",
             name,
@@ -130,10 +166,13 @@ if __name__ == "__main__":
     if built.returncode:
         print('::error::PyInstaller failed', built.returncode, (built.stdout + built.stderr)[-1500:].replace(chr(10), ' | '))
         raise SystemExit(built.returncode)
-    exe = Path("dist") / (name + ".exe" if sys.platform == "win32" else name)
+    bundle = Path("dist") / name
+    exe = bundle / (name + ".exe" if sys.platform == "win32" else name)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     result = subprocess.run([str(exe), "--smoke"], timeout=90, env=env, capture_output=True, text=True)
     print(result.stdout[-2000:], result.stderr[-2000:])
     if result.returncode:
         print("::error::EXE smoke failed", result.returncode, (result.stdout + result.stderr)[-1500:].replace("\n", " | "))
-    raise SystemExit(result.returncode)
+        raise SystemExit(result.returncode)
+    archive = package_onedir(bundle)
+    print(f"Packaged {archive} ({archive.stat().st_size} bytes)")

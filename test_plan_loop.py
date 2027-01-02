@@ -38,11 +38,11 @@ class FakeClient:
         self.payloads = []
         self.plan_calls = []
 
-    def capabilities(self, model):
+    def capabilities(self, model, timeout=5):
         return self.caps
 
     def chat_once(self, model, messages, tools=None, timeout=None,
-                  options=None):
+                  options=None, deadline=None):
         self.plan_calls.append(messages)
         return self.plan_text
 

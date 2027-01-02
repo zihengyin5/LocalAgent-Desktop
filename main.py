@@ -183,6 +183,7 @@ class Window(QMainWindow):
         # Tool-loop continuation deferred until its history write
         # lands: None, or the partial flag for the failure finish.
         self._deferred_tools = None
+        self._paused_tools = False
         # (message, draft, chat_id, attached) for a send whose async
         # write has not landed yet; rolled back on failure while the
         # turn has produced nothing else.
@@ -1938,8 +1939,16 @@ class Window(QMainWindow):
         self._finish_task(ok=False, partial=True)
         self._legacy_plan = legacy_plan
         self._structured_plan = structured_plan
-        self.task_engine = None
-        self.task_recorded = True
+        self._deferred_tools = None
+        self._paused_tools = False
+        # Every chat turn gets one deadline engine from the start,
+        # so model precheck, planning, generation, tools and the
+        # async-save continuation share a single budget instead of
+        # each stage minting its own.  Plain chat is not recorded
+        # as a task unless tools actually appear (see done()).
+        self.task_engine = task_engine.TaskEngine()
+        self.task_started_at = time.time()
+        self.task_recorded = not agent_on
         self.agent_plan = None
         self._plan_events = []
         self._plan_warning = ""
@@ -1948,14 +1957,8 @@ class Window(QMainWindow):
         self._plan_outcome = ""
         self._plan_invalid = False
         self._plan_partial = False
-        if self._structured_plan:
-            # The engine exists from the start of the turn so plan,
-            # approval and verification events land on its timeline
-            # in order, even if no tool ever runs.
-            self.task_engine = task_engine.TaskEngine()
-            self.task_started_at = time.time()
-            self.task_recorded = False
-            self.task_engine.transition("PLANNING")
+        self.task_engine.transition(
+            "PLANNING" if self._structured_plan else "RUNNING")
         self.show_plan()
         self.request(agent_on)
 
@@ -2197,6 +2200,7 @@ class Window(QMainWindow):
             return
         if deferred is not None:
             if self.computer.stop.is_set():
+                self._paused_tools = False
                 self._finish_task(partial=True, cancelled=True)
                 self.finish_turn()
                 self.stop.hide()
@@ -2204,10 +2208,35 @@ class Window(QMainWindow):
                 self.fail("cancelled")
                 self.unlock()
                 return
+            engine = self.task_engine
+            if engine is not None and engine.expired():
+                # The save outlived the task budget: timeout is a
+                # failure/partial, never a user cancellation, and
+                # no further generation round may start.
+                self._paused_tools = False
+                self._finish_task(ok=False, partial=deferred)
+                self.finish_turn()
+                self.pause.hide()
+                self.stop.hide()
+                self.stop.setEnabled(True)
+                self.fail("timeout")
+                self.unlock()
+                return
+            if engine is not None and engine.state == "PAUSED":
+                # Pause freezes the deadline; hold the continuation
+                # until Resume instead of cancelling the task.
+                self._paused_tools = True
+                self.pause.setText(self.words["task_resume"])
+                self.pause.show()
+                self.stop.show()
+                self.stop.setEnabled(True)
+                self.setStatus(self.words["task_paused"], "warning")
+                return
+            self._paused_tools = False
             self.request(True)
 
     def confirm(self, text, title=None, timeout_ms=None, paused=None,
-                timed_out=None):
+                timed_out=None, expired=None):
         box = QMessageBox(self)
         # Without a title Qt falls back to the executable name
         # ("python" from source) and the box shrinks to its text.
@@ -2243,6 +2272,11 @@ class Window(QMainWindow):
                 remaining = [max(0, int(timeout_ms))]
 
                 def tick():
+                    # Hard cap runs through pause (see panels).
+                    if expired is not None and expired():
+                        timer.stop()
+                        expire()
+                        return
                     if not paused():
                         remaining[0] -= 100
                         if remaining[0] <= 0:
@@ -2369,8 +2403,8 @@ class Window(QMainWindow):
         if s == "local_model":
             s = self.words["local_model"]
         self.setStatus(
-            self.t["start_ollama_retry"] if s == "offline" else self.extra["generation_stopped"] if s == "cancelled" else s,
-            "warning" if s == "cancelled" else "error",
+            self.t["start_ollama_retry"] if s == "offline" else self.extra["generation_stopped"] if s == "cancelled" else self.words["task_timeout"] if s == "timeout" else s,
+            "warning" if s in ("cancelled", "timeout") else "error",
         )
 
     def check_emergency(self):
@@ -2379,13 +2413,32 @@ class Window(QMainWindow):
 
     def toggle_pause(self):
         engine = self.task_engine
-        if engine is None or self.tool_worker is None:
+        if engine is None or (self.tool_worker is None
+                              and not self._paused_tools):
             return
         if engine.state == "PAUSED":
-            engine.resume()
+            if not engine.resume():
+                # Hard cap passed while paused: timeout, not resume.
+                self._paused_tools = False
+                self._deferred_tools = None
+                self._finish_task(ok=False, partial=True)
+                self.finish_turn()
+                self.pause.hide()
+                self.stop.hide()
+                self.fail("timeout")
+                self.unlock()
+                return
             self.pause.setText(self.words["task_pause"])
+            if self._paused_tools and self.tool_worker is None:
+                self._paused_tools = False
+                if self._deferred_tools is None and not self._save_busy():
+                    self.pause.hide()
+                    self.request(True)
+                # Else the async-save completion resumes the loop.
         elif engine.pause():
             self.pause.setText(self.words["task_resume"])
+            if self._paused_tools:
+                self.setStatus(self.words["task_paused"], "warning")
 
     def _finish_task(self, ok=True, partial=False, cancelled=False):
         """Close the task engine once and persist its redacted record.
@@ -2396,7 +2449,16 @@ class Window(QMainWindow):
         self.task_history.error and shown in the Tasks panel.
         """
         engine = self.task_engine
-        if engine is None or self.task_recorded:
+        if engine is None:
+            return
+        if self.task_recorded:
+            # Plain-chat deadline engine: close it without writing
+            # a task-history record, and never leak it into the
+            # next turn's budget.
+            self.task_engine = None
+            self.task_started_at = None
+            self._paused_tools = False
+            self.pause.hide()
             return
         # A partial verdict normally needs a successful tool behind
         # it (otherwise the honest state is FAILED/CANCELLED), but a
@@ -2429,6 +2491,7 @@ class Window(QMainWindow):
                            + self.task_history.error, "warning")
         self.task_engine = None
         self.task_started_at = None
+        self._paused_tools = False
         self.pause.hide()
         self.pause.setText(self.words["task_pause"])
 
@@ -2447,6 +2510,17 @@ class Window(QMainWindow):
         if self.worker and self.worker.kind == "chat":
             self.stop.setEnabled(False)
             self.worker.cancel()
+        elif self._paused_tools and self._deferred_tools is None:
+            # Paused between tool rounds with nothing running:
+            # Stop is a user cancellation, settled immediately.
+            self._paused_tools = False
+            self._finish_task(partial=True, cancelled=True)
+            self.finish_turn()
+            self.pause.hide()
+            self.stop.hide()
+            self.stop.setEnabled(True)
+            self.fail("cancelled")
+            self.unlock()
 
     def result(self, names):
         self.installed_models = list(names)
@@ -2603,14 +2677,13 @@ class Window(QMainWindow):
                         self.pending_answer = answer
                         self.pending_calls = [toolreg.history_call(n, args) for n, args in calls]
                         if self.task_engine is None:
-                            # Plain agent turn: the engine starts with
-                            # the first tool round.  A structured-plan
-                            # turn already created it in _begin_turn
-                            # and recorded plan events directly.
                             self.task_engine = task_engine.TaskEngine()
                             self.task_started_at = time.time()
-                            self.task_recorded = False
-                        elif self.task_engine.state == "PLANNING":
+                            self.task_engine.transition("RUNNING")
+                        # Tools make this a recorded task even if the
+                        # turn began as plain chat.
+                        self.task_recorded = False
+                        if self.task_engine.state == "PLANNING":
                             # Plan invalid/unavailable degraded to
                             # direct execution; admit() needs RUNNING.
                             self.task_engine.transition("RUNNING")
@@ -2818,12 +2891,14 @@ class Window(QMainWindow):
                 result = approval_dialog(self, prompt, preview,
                                          timeout_ms=timeout_ms,
                                          paused=paused,
-                                         timed_out=timed_out)
+                                         timed_out=timed_out,
+                                         expired=worker.engine.expired)
             else:
                 result = self.confirm(
                     prompt, title=self.words["approve_tool"],
                     timeout_ms=timeout_ms, paused=paused,
-                    timed_out=timed_out)
+                    timed_out=timed_out,
+                    expired=worker.engine.expired)
             if worker._pending_seq == seq:
                 worker.approved = result
                 # Set before decision.set() in the finally below:
@@ -2863,21 +2938,20 @@ class Window(QMainWindow):
             result.pop("_status", None)
         self.pause.hide()
         self.stop.hide()
-        stopped = self.closing or worker.cancel_event.is_set() or len(worker.results) != len(worker.calls)
-        if self.task_engine is not None and \
-                (self.task_engine.expired()
-                 or self.task_engine.state == "PAUSED"):
-            # No fresh generation round past the deadline or while
-            # paused (pause freezes the deadline; generation would
-            # run on borrowed time).
-            stopped = True
+        user_cancelled = (self.closing or worker.cancel_event.is_set()
+                          or len(worker.results) != len(worker.calls))
+        expired = (self.task_engine is not None
+                   and self.task_engine.expired())
+        paused = (self.task_engine is not None
+                  and self.task_engine.state == "PAUSED"
+                  and not expired)
         failed = bool(worker.error) and not worker.cancel_event.is_set()
-        if failed:
-            stopped = True
+        # Pause alone is not a stop: the continuation is held for
+        # Resume (deadline frozen).  Expiry is a timeout failure,
+        # distinct from the user pressing Stop.
+        stopped = user_cancelled or expired or failed
         if stopped:
-            if failed and not self.closing:
-                # A dispatch crash is a failure, not a user cancel:
-                # history must say FAILED/PARTIAL, not CANCELLED.
+            if (failed or expired) and not user_cancelled:
                 self._finish_task(ok=False, partial=bool(worker.results))
             else:
                 self._finish_task(partial=bool(worker.results),
@@ -2909,9 +2983,12 @@ class Window(QMainWindow):
         if stopped or (not saved and not self.readonly):
             if not stopped:
                 self._finish_task(ok=False, partial=bool(worker.results))
+            self._paused_tools = False
             self.finish_turn()
             self.stop.setEnabled(True)
             self.fail(worker.error if worker.error and not worker.cancel_event.is_set()
+                      else "timeout" if expired and not user_cancelled
+                      and (saved or self.readonly)
                       else "cancelled" if stopped and (saved or self.readonly)
                       else self.status.text())
             self.unlock()
@@ -2924,9 +3001,21 @@ class Window(QMainWindow):
             # the loop, or finishes the turn honestly on failure.
             # Controls stay locked; Stop cancels the continuation.
             self._deferred_tools = bool(worker.results)
+            self._paused_tools = paused
+            if paused:
+                self.pause.setText(self.words["task_resume"])
+                self.pause.show()
             self.stop.show()
             self.stop.setEnabled(True)
             self.setStatus(self.words["saving_history"], "busy")
+            return
+        if paused:
+            self._paused_tools = True
+            self.pause.setText(self.words["task_resume"])
+            self.pause.show()
+            self.stop.show()
+            self.stop.setEnabled(True)
+            self.setStatus(self.words["task_paused"], "warning")
             return
         self.request(True)
 
@@ -2958,28 +3047,65 @@ class Window(QMainWindow):
                 self.emergency.start(50)
             if tools and self.mcpToggle.isChecked():
                 reviewed, commands = self.mcp_manager.review()
-                if reviewed and approval_dialog(self, self.words["start_servers"] + "\n" + commands):
-                    approved_servers = reviewed
+                engine0 = self.task_engine
+                if reviewed and (engine0 is None or not engine0.expired()) \
+                        and approval_dialog(
+                            self,
+                            self.words["start_servers"] + "\n" + commands,
+                            timeout_ms=(None if engine0 is None else
+                                        max(0, int(engine0.remaining()
+                                                   * 1000))),
+                            expired=(engine0.expired
+                                     if engine0 is not None else None)):
+                    # A late approval past the deadline starts nothing.
+                    if engine0 is None or not engine0.expired():
+                        approved_servers = reviewed
+
+        engine = self.task_engine
+        cancel_event = threading.Event()
+
+        def check_deadline():
+            # User cancel wins classification; expiry is a timeout.
+            if cancel_event.is_set():
+                raise core.StreamCancelled
+            if engine is not None and engine.expired():
+                raise TimeoutError("Ollama response timed out")
 
         def prepare(cancel):
+            nonlocal cancel_event
+            cancel_event = cancel
             # Only the worker performs network I/O. Controls remain locked until completion.
             # Capability gate first, before memory/MCP side effects: a
             # model whose /api/show capabilities lack "completion"
             # (embedding-only, insert-only) cannot chat, whatever its
             # name suggests.  Unknown capabilities (older Ollama) pass.
-            caps = model_client.select_client().capabilities(payload["model"])
+            # The precheck shares the turn budget: it is capped by
+            # the remaining deadline, not a fresh 5s+5s of its own.
+            check_deadline()
+            budget = (min(5.0, engine.remaining())
+                      if engine is not None else 5.0)
+            caps = model_client.select_client().capabilities(
+                payload["model"], timeout=budget)
+            check_deadline()
             if caps is not None and "completion" not in caps:
                 raise core.LocalModelError(
                     "Choose an installed local chat model.")
             if first:
-                self.turn_context = self.memory.context(query, cancel.is_set)
-                if cancel.is_set():
-                    raise core.StreamCancelled
+                self.turn_context = self.memory.context(
+                    query,
+                    lambda: cancel.is_set()
+                    or (engine is not None and engine.expired()),
+                    deadline_provider=(engine.remaining
+                                       if engine is not None else None))
+                check_deadline()
                 if tools:
-                    specs = self.mcp_manager.refresh(approved_servers, cancel)
+                    specs = self.mcp_manager.refresh(
+                        approved_servers, cancel,
+                        deadline_provider=(engine.remaining
+                                           if engine is not None else None))
                     self.turn_specs = toolreg.specs(web_on, specs, self.computer.enabled)
-            if cancel.is_set():
-                raise core.StreamCancelled
+                    check_deadline()
+            check_deadline()
             if tools:
                 if caps is not None and "tools" not in caps:
                     # e.g. qwen2.5vl vision models: Ollama 400s on tools.
@@ -3001,8 +3127,7 @@ class Window(QMainWindow):
                         # plan_invalid timeline event.
                         self._make_agent_plan(payload["model"], query,
                                               cancel, query_untrusted)
-            if cancel.is_set():
-                raise core.StreamCancelled
+            check_deadline()
             effective = "\n\n".join(
                 part for part in (prefix, self._plan_prompt) if part)
             payload["messages"] = core.trim_messages(
@@ -3063,7 +3188,8 @@ class Window(QMainWindow):
                             if engine is not None else None),
                 paused=(lambda: engine.state == "PAUSED")
                 if engine is not None else None,
-                timed_out=timed_out)
+                timed_out=timed_out,
+                expired=engine.expired if engine is not None else None)
         finally:
             with gate.lock:
                 if not gate.consumed:
@@ -3169,18 +3295,31 @@ class Window(QMainWindow):
                 [{"role": "system",
                   "content": agent_plan.plan_prompt(allowed)},
                  {"role": "user", "content": plan_query}],
-                timeout=(2, 20 if remaining is None
-                         else max(0.1, min(20, remaining))),
-                options={"temperature": 0, "num_predict": 320})
+                timeout=(2, 20),
+                options={"temperature": 0, "num_predict": 320},
+                # Total budget incl. local-model verification and
+                # a trickling body, capped by the task remainder.
+                deadline=(20 if remaining is None
+                          else max(0.1, min(20, remaining))))
             if cancel.is_set():
+                raise core.StreamCancelled
+            if engine is not None and engine.expired():
+                self._plan_outcome = "timeout"
+                engine.note("approval", "plan_timeout")
                 raise core.StreamCancelled
             steps = agent_plan.parse_plan(text, allowed)
         except core.StreamCancelled:
             raise
         except agent_plan.PlanError as exc:
+            if engine is not None and engine.expired() and not cancel.is_set():
+                self._plan_outcome = "timeout"
+                engine.note("approval", "plan_timeout")
+                raise core.StreamCancelled
             self._note_plan_invalid(exc.reason)
             return
         except Exception:
+            if cancel.is_set():
+                raise core.StreamCancelled
             if engine is not None and engine.expired():
                 self._plan_outcome = "timeout"
                 engine.note("approval", "plan_timeout")

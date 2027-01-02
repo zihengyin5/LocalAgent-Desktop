@@ -15,7 +15,7 @@ A multilingual PySide6 desktop client with dark and light glass themes for [Olla
 - **Approval-first tools** — tools are off by default. Each call needs your approval.
 - **Local model checks** — the client rejects known cloud models. Downloads, approved web tools and external programs can use the network.
 - **Trilingual UI** — English, 简体中文, 日本語.
-- **Portable Windows build** — PyInstaller targets a single unsigned EXE. Ollama and model weights are separate.
+- **Portable Windows build** — PyInstaller onedir ZIP (unsigned; Qt libraries stay replaceable files for LGPL). Ollama and model weights are separate.
 
 ## Setup and chat
 
@@ -36,16 +36,16 @@ Use Ctrl+B for the sidebar and Ctrl+L to focus the draft. Copy reply copies the 
 
 ## Install
 
-Two routes: the portable Windows EXE (no Python needed) or running from source (Windows, Linux; macOS is untested). Either way you also need [Ollama](https://ollama.com/download) and at least one downloaded local model — the app is a client, it does not bundle an inference engine or model weights.
+Two routes: the portable Windows ZIP (no Python needed) or running from source (Windows, Linux; macOS is untested). Either way you also need [Ollama](https://ollama.com/download) and at least one downloaded local model — the app is a client, it does not bundle an inference engine or model weights.
 
-### Option A — Windows x64 portable EXE
+### Option A — Windows x64 portable ZIP
 
-1. Choose a [release](https://github.com/zihengyin5/LocalAgent-Desktop/releases) that provides **LocalAgent.exe** and **SHA256SUMS.txt** together. Read its version-specific instructions; do not assume this README describes that build.
-2. In the download folder run `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` in PowerShell and compare with `SHA256SUMS.txt` **before** opening the file. A mismatch means stop and re-download.
-3. The EXE is currently **unsigned**, so Windows SmartScreen will warn about an unknown publisher. That warning is expected for now — see the [signing evaluation](docs/signing.md) — but only proceed if the checksum matched and you downloaded from the official release page.
+1. Choose a [release](https://github.com/zihengyin5/LocalAgent-Desktop/releases) that provides **LocalAgent-Windows-x64.zip** and **SHA256SUMS.txt** together. Read its version-specific instructions; do not assume this README describes that build.
+2. In the download folder run `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` in PowerShell and compare with `SHA256SUMS.txt` **before** unzipping. Then unzip and run `LocalAgent\LocalAgent.exe`; do not move the EXE out of its folder (it needs `_internal/`). A mismatch means stop and re-download.
+3. The EXE inside is currently **unsigned**, so Windows SmartScreen will warn about an unknown publisher. That warning is expected for now — see the [signing evaluation](docs/signing.md) — but only proceed if the checksum matched and you downloaded from the official release page.
 4. First launch checks for Ollama and, only with your confirmation, can install/start it and pull `qwen2.5:7b` (several GB; needs network and disk space). It verifies the Ollama Inc. signature on installers and executables it launches. Declining is fine if you install Ollama yourself.
 5. Pick an installed local chat model and try "What is 12 × 7?". To check the server directly, open `http://127.0.0.1:11434/api/tags`; an empty models list means you still need to download a model (sidebar **Pull model**, or `ollama pull qwen2.5:7b`).
-6. To uninstall, close the app and delete the EXE. History (`~/.localagent-desktop/`), Ollama and its models remain on disk; delete them separately if wanted.
+6. To uninstall, close the app and delete the unzipped `LocalAgent` folder. History (`~/.localagent-desktop/`), Ollama and its models remain on disk; delete them separately if wanted.
 
 ### Option B — from source
 
@@ -84,7 +84,7 @@ Then choose your language in the sidebar, accept the suggested model or type a t
 
 **Appearance:** The main window and panels (including the model catalog) use liquid glass — native Windows acrylic where available, painted glass elsewhere. Sidebar **Settings** adjusts glass opacity (30–95%) with live preview, theme, a low-performance / reduced-motion switch (solid background, no animation or shadows, applied immediately) and opt-in model-routing suggestions; choices persist in `settings.json`.
 
-**Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. This is notify-only: when a newer release exists it shows the release notes and offers to open the official release page, but the app itself never downloads or installs an update — builds are unsigned, so a checksum served by the same channel cannot authenticate the publisher. Download manually from the official GitHub release page only, and verify the SHA-256 in `SHA256SUMS.txt` against `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` before replacing your copy.
+**Updates:** LocalAgent checks GitHub Releases shortly after launch (at most twice a day; a version can be skipped) and from the sidebar **Check for updates** button. This is notify-only: when a newer release exists it shows the release notes and offers to open the official release page, but the app itself never downloads or installs an update — builds are unsigned, so a checksum served by the same channel cannot authenticate the publisher. Download manually from the official GitHub release page only, and verify the SHA-256 in `SHA256SUMS.txt` against `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` before replacing your copy.
 
 ## How it compares
 
@@ -101,7 +101,7 @@ Checked 2027-01-01 against each project's own documentation; features change qui
 | Memory / documents | Local memory + multi-library keyword/hybrid search with citations, bounded; DPAPI-encrypted at rest on Windows | Chat with documents (local RAG) | Knowledge bases, hybrid search, many vector stores | None |
 | Desktop actions | Opt-in, dry-run first, per-action approval, restricted targets (Windows) | Not a desktop-automation tool | Not a desktop-automation tool | No |
 | API server for other apps | No | Yes (OpenAI/Anthropic-compatible) | Yes (its own API) | Yes (its own + OpenAI-compatible) |
-| Packaged builds | Windows x64 portable EXE, **unsigned**; other platforms from source | Windows/macOS/Linux installers | Docker / pip | Windows/macOS/Linux |
+| Packaged builds | Windows x64 portable ZIP, **unsigned**; other platforms from source | Windows/macOS/Linux installers | Docker / pip | Windows/macOS/Linux |
 | Languages | English / 简体中文 / 日本語 UI | English-first | Many UI languages | English |
 
 Choose LM Studio if you want an all-in-one model browser and engine, Open WebUI if several people need browser access and shared knowledge bases, and the Ollama CLI if you only need the engine. LocalAgent fits if you already use Ollama and want a small, auditable, approval-first desktop client with local memory — accepting its limits: single user, Ollama-only, no API server, unsigned Windows build, and desktop actions still in preview.
@@ -114,7 +114,7 @@ Read file adds up to 64 KiB of UTF-8 text to the draft. Review before sending. C
 
 ## Tests and Windows build
 
-Run tests first. Set LOCALAGENT_TEST_MODEL to an installed model for live testing. Run the last two commands on Windows x64. GitHub Actions also tests Linux and Windows and uploads an unsigned EXE artifact after a successful Windows build. Ollama and model weights are separate.
+Run tests first. Set LOCALAGENT_TEST_MODEL to an installed model for live testing. Run the last two commands on Windows x64. GitHub Actions also tests Linux and Windows and uploads an unsigned onedir ZIP artifact after a successful Windows build. Ollama and model weights are separate.
 
 ```sh
 python -m unittest discover -s . -p 'test_*.py'
@@ -122,7 +122,7 @@ python -m pip install "pyinstaller==6.20.0"
 python build.py
 ```
 
-`dist/LocalAgent.exe` · [MIT](LICENSE)
+`dist/LocalAgent-Windows-x64.zip` · [MIT](LICENSE)
 
 ## Local agent features in the working tree
 

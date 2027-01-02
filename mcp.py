@@ -1129,7 +1129,7 @@ class McpManager:
                 self.errors[name] = str(exc)
         return clients, "\n\n".join(descriptions)
 
-    def refresh(self, reviewed, cancel=None):
+    def refresh(self, reviewed, cancel=None, deadline_provider=None):
         self.close()
         self.warnings = {}
         self.dropped_tools = 0
@@ -1142,7 +1142,19 @@ class McpManager:
             try:
                 if self.config.enabled_servers().get(name) != client.cfg:
                     raise McpError("Server configuration changed")
+                if deadline_provider is not None:
+                    # Every server shares the one task budget; a
+                    # fresh 30s per server would let startup alone
+                    # outlive the task deadline several times over.
+                    remaining = deadline_provider()
+                    if remaining <= 0:
+                        raise McpError("Task deadline exceeded")
+                    client.timeout = min(client.timeout, remaining)
                 client.start(cancel)
+                if deadline_provider is not None and deadline_provider() <= 0:
+                    self.errors[name] = "Task deadline exceeded"
+                    client.close()
+                    continue
             except (ValueError, OSError, RecursionError) as exc:
                 self.errors[name] = str(exc)
                 continue
@@ -1177,12 +1189,16 @@ class McpManager:
     def owns(self, name):
         return name in self._map
 
-    def call(self, name, arguments, cancel=None):
-        return self.call_with_status(name, arguments, cancel)[0]
+    def call(self, name, arguments, cancel=None, budget=None):
+        return self.call_with_status(name, arguments, cancel, budget)[0]
 
-    def call_with_status(self, name, arguments, cancel=None):
+    def call_with_status(self, name, arguments, cancel=None, budget=None):
         server, tool = self._map[name]
         client = self.clients[server]
+        if budget is not None:
+            if budget <= 0:
+                raise McpError("Task deadline exceeded")
+            client.timeout = min(client.timeout, budget)
         if self.config.enabled_servers().get(server) != client.cfg:
             raise McpError("Server configuration changed")
         return client.call_with_status(tool, arguments, cancel)

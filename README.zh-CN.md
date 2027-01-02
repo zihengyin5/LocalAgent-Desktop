@@ -15,7 +15,7 @@
 - **工具逐次授权** — 工具默认关闭，每次调用都要你批准。请只配置可信的 MCP 程序。
 - **本地模型检查** — 应用拒绝已知云模型。下载、获批的联网工具和外部程序可能对外通信。
 - **三语界面** — English、简体中文、日本語。
-- **Windows 便携版** — 打包目标是未签名的单文件 EXE，Ollama 和模型需另行安装。
+- **Windows 便携版** — 打包为未签名的 onedir ZIP（Qt 库保持可替换文件，满足 LGPL），Ollama 和模型需另行安装。
 
 ## 设置与对话
 
@@ -36,16 +36,16 @@
 
 ## 安装
 
-两种方式：Windows 便携 EXE（无需 Python）或源码运行（Windows、Linux；macOS 未测试）。两种方式都需要 [Ollama](https://ollama.com/download) 和至少一个已下载的本地模型——本应用只是客户端，不内置推理引擎和模型权重。
+两种方式：Windows 便携 ZIP（无需 Python）或源码运行（Windows、Linux；macOS 未测试）。两种方式都需要 [Ollama](https://ollama.com/download) 和至少一个已下载的本地模型——本应用只是客户端，不内置推理引擎和模型权重。
 
-### 方式 A — Windows x64 便携 EXE
+### 方式 A — Windows x64 便携 ZIP
 
-1. 在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases)选择同时提供 **LocalAgent.exe** 和 **SHA256SUMS.txt** 的版本，阅读对应版本的说明，不要默认本 README 描述的就是该版本。
-2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256`，打开文件**之前**先与 `SHA256SUMS.txt` 核对；不一致就停下重新下载。
-3. EXE 目前**未签名**，Windows SmartScreen 会提示未知发布者。这是当前预期行为（见[签名方案评估](docs/signing.md)），但只有在校验值一致且确从官方发布页下载时才应继续。
+1. 在[发布页](https://github.com/zihengyin5/LocalAgent-Desktop/releases)选择同时提供 **LocalAgent-Windows-x64.zip** 和 **SHA256SUMS.txt** 的版本，阅读对应版本的说明，不要默认本 README 描述的就是该版本。
+2. 在下载目录打开 PowerShell，执行 `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256`，解压**之前**先与 `SHA256SUMS.txt` 核对；不一致就停下重新下载。核对后解压运行 `LocalAgent\LocalAgent.exe`，不要把 EXE 移出文件夹（需要 `_internal/`）。
+3. 包内 EXE 目前**未签名**，Windows SmartScreen 会提示未知发布者。这是当前预期行为（见[签名方案评估](docs/signing.md)），但只有在校验值一致且确从官方发布页下载时才应继续。
 4. 首次启动会检测 Ollama，经你确认后可安装/启动并下载 `qwen2.5:7b`（数 GB，需要网络和磁盘空间）；启动安装程序和引擎前会检查 Ollama Inc. 签名。自己装 Ollama 的话可以拒绝。
 5. 选择已安装的本地聊天模型，试发「12 乘 7 等于多少？」。访问 `http://127.0.0.1:11434/api/tags` 可直接检查服务；模型列表为空说明还没下载模型（侧栏「下载模型」，或 `ollama pull qwen2.5:7b`）。
-6. 卸载时关闭程序并删除 EXE。聊天记录（`~/.localagent-desktop/`）、Ollama 及其模型会保留，如需清理请分别删除。
+6. 卸载时关闭程序并删除解压出的 `LocalAgent` 文件夹。聊天记录（`~/.localagent-desktop/`）、Ollama 及其模型会保留，如需清理请分别删除。
 
 ### 方式 B — 源码运行
 
@@ -84,7 +84,7 @@ python main.py
 
 **外观：** 主窗口与各面板（包括模型目录）使用液态玻璃——Windows 上优先原生亚克力，其余环境用绘制玻璃。侧栏「设置」可调玻璃不透明度（30–95%）并实时预览，还可切换主题、低性能/减少动态效果（纯色背景、无动画阴影，立即生效）和模型路由建议（默认关，先询问才切换），选择保存在 `settings.json`。
 
-**更新：** LocalAgent 会在启动后不久检查 GitHub Releases（每天至多两次，可跳过某个版本），也可从侧栏「检查更新」手动检查。检查仅作提醒：有新版本时显示发行说明并可打开官方发布页，但应用本身从不下载或安装更新——当前构建未签名，与文件同渠道公布的校验和无法认证发布者。请只从官方 GitHub 发布页手动下载，替换前核对 `SHA256SUMS.txt` 中的 SHA-256 与 `Get-FileHash .\LocalAgent.exe -Algorithm SHA256` 一致。
+**更新：** LocalAgent 会在启动后不久检查 GitHub Releases（每天至多两次，可跳过某个版本），也可从侧栏「检查更新」手动检查。检查仅作提醒：有新版本时显示发行说明并可打开官方发布页，但应用本身从不下载或安装更新——当前构建未签名，与文件同渠道公布的校验和无法认证发布者。请只从官方 GitHub 发布页手动下载，替换前核对 `SHA256SUMS.txt` 中的 SHA-256 与 `Get-FileHash .\LocalAgent-Windows-x64.zip -Algorithm SHA256` 一致。
 
 ## 与同类工具对比
 
@@ -101,7 +101,7 @@ python main.py
 | 记忆/文档 | 本地记忆 + 多知识库关键词/混合检索带引用，有上限；Windows 上 DPAPI 加密落盘 | 文档对话（本地 RAG） | 知识库、混合检索、多种向量库 | 无 |
 | 桌面操作 | 可选开启、先模拟、逐次批准、目标受限（Windows） | 不是桌面自动化工具 | 不是桌面自动化工具 | 无 |
 | 对外 API 服务 | 无 | 有（OpenAI/Anthropic 兼容） | 有（自有 API） | 有（自有 + OpenAI 兼容） |
-| 打包版本 | Windows x64 便携 EXE，**未签名**；其他平台源码运行 | Windows/macOS/Linux 安装包 | Docker / pip | Windows/macOS/Linux |
+| 打包版本 | Windows x64 便携 ZIP，**未签名**；其他平台源码运行 | Windows/macOS/Linux 安装包 | Docker / pip | Windows/macOS/Linux |
 | 界面语言 | English / 简体中文 / 日本語 | 以英文为主 | 多种语言 | 英文 |
 
 想要模型浏览器与引擎一体的选 LM Studio；多人浏览器访问与共享知识库选 Open WebUI；只要引擎选 Ollama CLI。已经在用 Ollama、想要小而可审计、逐次批准的桌面客户端加本地记忆，才适合 LocalAgent——同时接受它的局限：单用户、仅 Ollama、无 API 服务、Windows 上 DPAPI 加密落盘（其他平台明文）、Windows 版未签名、桌面操作仍是预览。
@@ -114,7 +114,7 @@ python main.py
 
 ## 测试与 Windows 打包
 
-先运行测试。设置环境变量 LOCALAGENT_TEST_MODEL 为已安装的模型名即可启用真实对话测试。最后两条命令在 Windows x64 上运行。GitHub Actions 会在 Linux 和 Windows 测试，Windows 构建成功后上传未签名的 EXE。Ollama 和模型需要单独安装。
+先运行测试。设置环境变量 LOCALAGENT_TEST_MODEL 为已安装的模型名即可启用真实对话测试。最后两条命令在 Windows x64 上运行。GitHub Actions 会在 Linux 和 Windows 测试，Windows 构建成功后上传未签名的 onedir ZIP。Ollama 和模型需要单独安装。
 
 ```sh
 python -m unittest discover -s . -p 'test_*.py'
@@ -122,7 +122,7 @@ python -m pip install "pyinstaller==6.20.0"
 python build.py
 ```
 
-`dist/LocalAgent.exe` · [MIT](LICENSE)
+`dist/LocalAgent-Windows-x64.zip` · [MIT](LICENSE)
 
 ## 本地智能体功能
 

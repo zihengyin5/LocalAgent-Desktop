@@ -111,6 +111,10 @@ LABELS = {
     "plan_timeout": ("Plan approval timed out; nothing was executed",
                      "计划审批超时，未执行任何工具",
                      "計画の承認がタイムアウトしました。何も実行していません"),
+    "task_timeout": ("Task deadline exceeded; nothing further was executed",
+                     "任务已超时，未再执行后续步骤",
+                     "タスクが期限切れのため、以降は実行していません"),
+    "task_paused": ("Task paused", "任务已暂停", "タスクを一時停止中"),
     "plan_partial": ("Plan not fully completed",
                      "计划未全部完成",
                      "計画が完了していません"),
@@ -996,7 +1000,7 @@ class McpPanel(Panel):
 
 
 def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
-                    paused=None, timed_out=None):
+                    paused=None, timed_out=None, expired=None):
     """Scrollable plain text preserves the complete target. Escape always rejects.
 
     With timeout_ms the dialog auto-rejects at the task deadline so
@@ -1055,6 +1059,12 @@ def approval_dialog(window, text, preview=None, title=None, timeout_ms=None,
             remaining = [max(0, int(timeout_ms))]
 
             def tick():
+                # Pause freezes the working deadline, never the
+                # hard cap: an expired task's dialog must close.
+                if expired is not None and expired():
+                    timer.stop()
+                    expire()
+                    return
                 if not paused():
                     remaining[0] -= 100
                     if remaining[0] <= 0:

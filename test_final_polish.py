@@ -920,7 +920,7 @@ class ModelClientTests(unittest.TestCase):
             self.assertEqual(transport.capabilities("m"), {"tools"})
             self.assertEqual(transport.list_models(), ["m:7b"])
             stream.assert_called_once()
-            caps.assert_called_once_with("m")
+            caps.assert_called_once_with("m", timeout=5)
 
 
 class WebPinnedGetTests(unittest.TestCase):

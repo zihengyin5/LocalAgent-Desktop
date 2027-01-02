@@ -135,6 +135,15 @@ def read_json(path):
     return _read_json(path)[0]
 
 
+def read_json_envelope(path):
+    """(value, envelope_version) for callers that migrate legacy files."""
+    return _read_json(path)
+
+
+def note_migration(path, message):
+    _note_migration(path, message)
+
+
 def _read_json(path):
     """Bound both the initial size and the actual read if a file changes.
 

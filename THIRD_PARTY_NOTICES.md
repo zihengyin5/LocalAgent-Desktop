@@ -27,7 +27,17 @@ the Qt/PySide6 libraries stay as ordinary replaceable files under
 `LocalAgent/_internal/`.
 
 Build-time only: PyInstaller (GPL-2.0 with bootloader exception permitting
-distribution of frozen applications).
+distribution of frozen applications). Its bootloader may embed
+setuptools-vendored helpers; if present in a bundle they are:
+setuptools (MIT), packaging (Apache-2.0 OR BSD-2-Clause), wheel (MIT),
+jaraco.context / jaraco.functools / jaraco.text (MIT),
+more-itertools (MIT), tomli (MIT) and backports.tarfile (MIT).
+Their license texts are the MIT/Apache/BSD texts of those projects
+(https://github.com/pypa/setuptools/blob/main/LICENSE and each
+project's repository); `licenses/COMPONENTS.txt` in the bundle
+records the exact Python, OpenSSL and runtime-dependency versions
+of that build, and `licenses/CPython-LICENSE.txt` is the full
+CPython PSF license text.
 
 CI/development only (not shipped): coverage.py (Apache-2.0), pip-audit
 (Apache-2.0).
@@ -57,7 +67,8 @@ licenses, documented in the Qt source tree; the exact DLL inventory
 of a Windows bundle is whatever PyInstaller placed under
 `LocalAgent/_internal/` in that build.
 Certifi is MPL-2.0; its source is at https://github.com/certifi/python-certifi.
-The frozen EXE also embeds the CPython runtime (PSF License 2.0,
+The frozen EXE also embeds the CPython runtime (PSF License 2.0;
+full text in `licenses/CPython-LICENSE.txt`, also
 https://docs.python.org/3/license.html), OpenSSL (Apache-2.0,
 https://www.openssl.org/source/license.html) and, on Windows, the
 Microsoft Visual C++ runtime under Microsoft's redistributable terms.

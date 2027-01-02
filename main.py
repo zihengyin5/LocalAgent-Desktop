@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QWidget,
     QFrame,
     QVBoxLayout,
+    QGridLayout,
     QHBoxLayout,
     QListWidgetItem,
     QSizePolicy,
@@ -317,18 +318,21 @@ class Window(QMainWindow):
         self.tasksButton.clicked.connect(lambda: self.panel(TaskPanel))
         self.privacyButton = QPushButton()
         self.privacyButton.clicked.connect(lambda: self.panel(PrivacyPanel))
-        # Four compact buttons share one row: no extra sidebar height,
-        # so the 800x600 minimum stays reachable.
+        # Two-by-two grid: four in one row clipped Desktop/Privacy
+        # (and the longer Japanese labels) at sidebar width / 150%
+        # DPI in round-4 real-device testing.  The history list
+        # above stretches, so the extra row keeps 800x600 reachable.
         for button in (self.mcpButton, self.desktopButton, self.tasksButton,
                        self.privacyButton):
             button.setObjectName("compactBtn")
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        controls = QHBoxLayout()
-        controls.addWidget(self.mcpButton)
-        controls.addWidget(self.desktopButton)
-        controls.addWidget(self.tasksButton)
-        controls.addWidget(self.privacyButton)
+        controls = QGridLayout()
+        controls.setSpacing(4)
+        controls.addWidget(self.mcpButton, 0, 0)
+        controls.addWidget(self.desktopButton, 0, 1)
+        controls.addWidget(self.tasksButton, 1, 0)
+        controls.addWidget(self.privacyButton, 1, 1)
         side.addLayout(controls)
         skill_row = QHBoxLayout()
         self.skill = GlassComboBox()
@@ -3134,6 +3138,13 @@ class Window(QMainWindow):
                         # plan_invalid timeline event.
                         self._make_agent_plan(payload["model"], query,
                                               cancel, query_untrusted)
+                        if self._plan_invalid:
+                            # A failed structured plan must not fall
+                            # through to unplanned tool approvals
+                            # (round-4: not_json degrade still asked
+                            # to approve tools).  Answer as plain
+                            # chat this turn; warning already shown.
+                            payload.pop("tools", None)
             check_deadline()
             effective = "\n\n".join(
                 part for part in (prefix, self._plan_prompt) if part)
@@ -3314,7 +3325,36 @@ class Window(QMainWindow):
                 self._plan_outcome = "timeout"
                 engine.note("approval", "plan_timeout")
                 raise core.StreamCancelled
-            steps = agent_plan.parse_plan(text, allowed)
+            try:
+                steps = agent_plan.parse_plan(text, allowed)
+            except agent_plan.PlanError:
+                # Small local models often wrap the plan in prose
+                # first try (2 of 3 round-4 plans failed).  One
+                # repair retry with the failure named, same budget.
+                if cancel.is_set():
+                    raise core.StreamCancelled
+                remaining = (engine.remaining()
+                             if engine is not None else None)
+                if remaining is not None and remaining <= 0:
+                    self._plan_outcome = "timeout"
+                    engine.note("approval", "plan_timeout")
+                    raise core.StreamCancelled
+                text = model_client.select_client().chat_once(
+                    model,
+                    [{"role": "system",
+                      "content": agent_plan.plan_prompt(allowed)},
+                     {"role": "user", "content": plan_query},
+                     {"role": "assistant", "content": text[:2000]},
+                     {"role": "user", "content":
+                      "That was not valid plan JSON. Reply with ONLY "
+                      "the JSON object, no prose, no code fence."}],
+                    timeout=(2, 20),
+                    options={"temperature": 0, "num_predict": 320},
+                    deadline=(20 if remaining is None
+                              else max(0.1, min(20, remaining))))
+                if cancel.is_set():
+                    raise core.StreamCancelled
+                steps = agent_plan.parse_plan(text, allowed)
         except core.StreamCancelled:
             raise
         except agent_plan.PlanError as exc:

@@ -1,4 +1,4 @@
-import os, shutil, struct, subprocess, sys, zipfile, zlib
+import os, platform, shutil, ssl, struct, subprocess, sys, sysconfig, zipfile, zlib
 from importlib import metadata
 from pathlib import Path
 from version import __version__
@@ -108,6 +108,30 @@ def collect_licenses(directory=Path("build/licenses")):
         if not found and name not in ("PySide6-Essentials", "shiboken6"):
             raise RuntimeError(f"No license text found for {name}")
         copied.extend(found)
+    # CPython itself: the frozen bundle embeds the interpreter, so
+    # its full PSF license text ships too (round-4 audit found only
+    # a link).  Fail the build rather than ship without it.
+    candidates = [Path(sys.base_prefix) / "LICENSE.txt",
+                  Path(sysconfig.get_path("stdlib")) / "LICENSE.txt",
+                  Path(sys.base_prefix) / "LICENSE"]
+    source = next((c for c in candidates if c.is_file()), None)
+    if source is None:
+        raise RuntimeError("CPython LICENSE.txt not found")
+    shutil.copyfile(source, directory / "CPython-LICENSE.txt")
+    copied.append("CPython-LICENSE.txt")
+    # Component inventory with the exact versions in this build
+    # (interpreter, OpenSSL, runtime deps), so the bundle carries
+    # more than a static table.  PyInstaller's bootloader may embed
+    # setuptools-vendored helpers (backports.tarfile, jaraco.*,
+    # more_itertools, tomli, wheel, packaging); they are listed in
+    # THIRD_PARTY_NOTICES.md with their licenses.
+    lines = [f"python {platform.python_version()}",
+             f"openssl {ssl.OPENSSL_VERSION}"]
+    for name in RUNTIME_DEPS:
+        lines.append(f"{name} {metadata.version(name)}")
+    (directory / "COMPONENTS.txt").write_text(
+        "\n".join(lines) + "\n", encoding="utf8")
+    copied.append("COMPONENTS.txt")
     return copied
 
 

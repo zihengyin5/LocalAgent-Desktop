@@ -87,8 +87,12 @@ def contrast_ratio(foreground, background):
 
 def _saved_theme():
     try:
+        # settings.json is DPAPI-encrypted on Windows; reading the
+        # raw JSON outer layer saw only the envelope and always
+        # fell back to auto (dark choice restarted as light).
+        from storage import read_json
         path = Path.home() / ".localagent-desktop" / "settings.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_json(path)
         if isinstance(data, dict) and data.get("theme") in ("dark", "light", "auto"):
             return data["theme"]
     except (OSError, ValueError):

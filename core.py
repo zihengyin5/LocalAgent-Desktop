@@ -4,7 +4,8 @@ import pathlib, platform, stat, subprocess
 import psutil, requests
 import os, shutil, queue, socket
 from uuid import uuid4
-from storage import (decode_json, quarantine, read_json,
+from storage import (decode_json, note_migration, quarantine,
+                     read_json, read_json_envelope,
                      regular_file_info, valid_text, write_json)
 import branches
 import tools
@@ -861,8 +862,9 @@ def export_filename(title, fmt="md"):
 
 
 def load(path, states=None):
+    envelope = 2
     try:
-        data = read_json(path)
+        data, envelope = read_json_envelope(path)
     except FileNotFoundError:
         data = []
     chats = (
@@ -913,6 +915,19 @@ def load(path, states=None):
         raise ValueError("Invalid conversation metadata")
     if states is not None:
         states.extend(metadata)
+    if envelope < 2:
+        # SECURITY.md promises migration on first read: legacy
+        # plaintext / v1 chat history must not stay unencrypted
+        # until the next send.  Rewrite the validated, normalised
+        # document through the same atomic DPAPI path as save();
+        # a failure keeps the original file and is surfaced via
+        # the migration registry instead of failing the load.
+        try:
+            write_json(path, {"chats": chats, "states": metadata},
+                       encrypt=True)
+            note_migration(path, "")
+        except Exception as exc:
+            note_migration(path, f"{pathlib.Path(path).name}: {exc}")
     return chats
 
 

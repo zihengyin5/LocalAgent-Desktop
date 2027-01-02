@@ -60,6 +60,7 @@ class TaskEngine:
             raise TaskError("Invalid call budget")
         self._clock = clock or time.monotonic
         self._started = self._clock()
+        self._deadline_seconds = deadline_seconds
         self._deadline = self._started + deadline_seconds
         self.max_calls = max_calls
         self.state = "QUEUED"
@@ -154,7 +155,10 @@ class TaskEngine:
 
     def remaining(self):
         now = self._paused_at if self._paused_at is not None else self._clock()
-        return max(0.0, min(self._deadline - now,
+        # Clamp to the total budget: (started + budget) - now can
+        # round a hair above budget when now is still ~started.
+        return max(0.0, min(self._deadline_seconds,
+                            self._deadline - now,
                             self._started + HARD_CAP_SECONDS
                             - self._clock()))
 

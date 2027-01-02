@@ -106,6 +106,61 @@ class UpdateLifecycleTests(WindowCase):
         quit_app.assert_called_once()
         self.w.closing = False
 
+
+    def test_prompt_update_install_button_and_worker_download(self):
+        release = updater.Release(
+            "9.9.9", "v9.9.9", "x", "notes", updater.RELEASES_URL,
+            updater.ASSET_NAME,
+            "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
+            "/download/v9.9.9/" + updater.ASSET_NAME, 10, "0" * 64)
+        box = Mock()
+        install_btn, page_btn, skip_btn, later_btn = Mock(), Mock(), Mock(), Mock()
+        box.addButton.side_effect = [install_btn, page_btn, skip_btn, later_btn]
+        box.clickedButton.return_value = install_btn
+        with patch.object(main, "QMessageBox", return_value=box), \
+                patch.object(self.w, "download_update") as download:
+            self.w.prompt_update(release)
+        download.assert_called_once_with(release)
+        # Worker download branch with progress.
+        worker = main.UpdateWorker(release, self.dir)
+        done, progress = [], []
+        worker.done.connect(lambda v, e: done.append((v, e)))
+        worker.progress.connect(progress.append)
+        def prepare(rel, folder, progress=None, cancel=None):
+            progress(55)
+            return "prepared"
+        with patch.object(updater, "prepare_update", side_effect=prepare):
+            worker.run()
+        self.assertEqual(done, [("prepared", "")])
+        self.assertEqual(progress, [55])
+        worker.cancel()
+        self.assertTrue(worker.cancel_event.is_set())
+
+    def test_download_update_frozen_branch_starts_worker(self):
+        release = updater.Release(
+            "9.9.9", "v9.9.9", "x", "", updater.RELEASES_URL,
+            updater.ASSET_NAME,
+            "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
+            "/download/v9.9.9/" + updater.ASSET_NAME, 10, "0" * 64)
+        fake_worker = Mock()
+        with patch.object(main.sys, "platform", "win32"), \
+                patch.object(main.sys, "frozen", True, create=True), \
+                patch.object(main.sys, "executable",
+                             str(self.dir / "LocalAgent" / "LocalAgent.exe")), \
+                patch.object(main, "UpdateWorker", return_value=fake_worker):
+            self.w.download_update(release)
+        self.assertTrue(self.w._update_downloading)
+        fake_worker.start.assert_called_once()
+        self.w.update_worker = None
+        self.w._update_downloading = False
+        # Cancel path through the update button handler.
+        self.w._update_downloading = True
+        self.w.update_worker = fake_worker
+        self.w.check_updates(manual=True)
+        fake_worker.cancel.assert_called_once()
+        self.w.update_worker = None
+        self.w._update_downloading = False
+
     def test_bootstrap_finish_does_not_orphan_update_worker(self):  # item 1
         sentinel = Mock()
         self.w.update_worker = sentinel

@@ -134,8 +134,8 @@ class UpdateAndBootstrapWorkerTests(unittest.TestCase):
             worker.run()
         self.assertEqual(done, [({"tag": "v9"}, "")])
 
-        # No in-app download/install until signed builds exist.
-        self.assertFalse(hasattr(workers.updater, "download"))
+        # In-app install is digest-gated (see test_updater).
+        self.assertTrue(hasattr(workers.updater, "prepare_update"))
 
         worker = workers.UpdateWorker()
         done.clear()

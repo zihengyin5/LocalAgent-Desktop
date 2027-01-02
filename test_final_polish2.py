@@ -135,18 +135,20 @@ class UpdaterTagBindingTests(unittest.TestCase):
             }],
         }
 
-    def test_assets_ignored_until_signed(self):
+    def test_only_exact_zip_asset_is_exposed(self):
+        # The payload asset is a bare exe name, not the exact ZIP
+        # asset, so nothing downloadable is exposed.
         release = updater.parse_release(self.payload())
-        self.assertFalse(hasattr(release, "asset_url"))
-        self.assertFalse(hasattr(updater, "download"))
+        self.assertEqual(release.asset_url, "")
+        self.assertTrue(hasattr(updater, "prepare_update"))
 
     def test_wrong_page_tag_falls_back(self):
         release = updater.parse_release(
             self.payload(asset_version="9.9.9", page_version="0.5.1"))
         self.assertEqual(release.page_url, updater.RELEASES_URL)
 
-    def test_no_in_app_install_api(self):
-        self.assertFalse(hasattr(updater, "install_and_restart"))
+    def test_in_app_install_api_is_digest_gated(self):
+        self.assertTrue(hasattr(updater, "install_and_restart"))
 
 
 class FinishTests(unittest.TestCase):

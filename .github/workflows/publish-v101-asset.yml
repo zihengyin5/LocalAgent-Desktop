@@ -1,0 +1,43 @@
+name: Publish v1.0.1 asset
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download CI169 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: LocalAgent-Windows-x64
+          run-id: 53309566608
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+      - name: Upload to Release v1.0.1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          find artifact -type f -print
+          file=""
+          if [ -f "artifact/LocalAgent-Windows-x64.zip" ]; then
+            file="artifact/LocalAgent-Windows-x64.zip"
+          else
+            file="$(find artifact -name '*.zip' -type f | head -n 1)"
+          fi
+          if [ -z "$file" ]; then
+            (cd artifact && zip -r ../LocalAgent-Windows-x64.zip .)
+            file="LocalAgent-Windows-x64.zip"
+          fi
+          if [ "$(basename "$file")" != "LocalAgent-Windows-x64.zip" ]; then
+            cp "$file" LocalAgent-Windows-x64.zip
+            file="LocalAgent-Windows-x64.zip"
+          fi
+          ls -lh "$file"
+          sha256sum "$file"
+          gh release upload v1.0.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber

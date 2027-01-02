@@ -72,6 +72,40 @@ class UpdateLifecycleTests(WindowCase):
             self.until(lambda: self.w.update_worker is None)
             self.until(lambda: not self.w.isVisible())
 
+
+    def test_download_update_fallback_and_progress(self):
+        release = updater.Release(
+            "9.9.9", "v9.9.9", "x", "", updater.RELEASES_URL,
+            updater.ASSET_NAME,
+            "https://github.com/zihengyin5/LocalAgent-Desktop/releases"
+            "/download/v9.9.9/" + updater.ASSET_NAME, 10, "0" * 64)
+        # Not a frozen Windows build here: falls back to release page.
+        with patch.object(main.QDesktopServices, "openUrl") as opened:
+            self.w.download_update(release)
+        self.assertTrue(opened.called)
+        self.w.update_progress_percent(42)
+        self.assertEqual(self.w.updateButton.text(), "42%")
+
+    def test_update_downloaded_error_cancel_and_decline(self):
+        self.w.update_downloaded(None, "boom")
+        self.w.update_downloaded(None, "cancelled")
+        prepared = Mock()
+        with patch.object(updater, "discard_prepared") as discard, \
+                patch.object(self.w, "confirm", return_value=False):
+            self.w.update_downloaded(prepared, "")
+        discard.assert_called_once_with(prepared)
+
+    def test_update_downloaded_installs_after_confirm(self):
+        prepared = Mock()
+        with patch.object(self.w, "confirm", return_value=True), \
+                patch.object(self.w, "flush_save", return_value=True), \
+                patch.object(updater, "install_and_restart") as install, \
+                patch.object(main.QApplication, "quit") as quit_app:
+            self.w.update_downloaded(prepared, "")
+        install.assert_called_once()
+        quit_app.assert_called_once()
+        self.w.closing = False
+
     def test_bootstrap_finish_does_not_orphan_update_worker(self):  # item 1
         sentinel = Mock()
         self.w.update_worker = sentinel

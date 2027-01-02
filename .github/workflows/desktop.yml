@@ -11,7 +11,7 @@
 #   * Pushing a strict version tag (vMAJOR.MINOR.PATCH, e.g. v0.6.0) is the
 #     maintainer's deliberate release act. It runs the full test/audit/
 #     coverage gate, then the publish job verifies the Windows artifact
-#     (PE32+ x86-64, size, SHA-256), that the tag matches version.py, and
+#     (onedir ZIP layout, size, SHA-256), that the tag matches version.py, and
 #     that RELEASE-<tag>.md exists (e.g. RELEASE-v0.6.0.md — copy the
 #     reviewed RELEASE-NOTES.md draft to that name before tagging).
 #   * The publish job creates a DRAFT release only. Nothing becomes public
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install --require-hashes -r requirements.txt
       - if: runner.os == 'Windows'
         run: python -m pip install "pyinstaller==6.20.0"
       - run: python -m pip check
@@ -71,7 +71,7 @@ jobs:
         with:
           name: LocalAgent-Windows-x64
           path: |
-            dist/LocalAgent.exe
+            dist/LocalAgent-Windows-x64.zip
             LICENSE
             THIRD_PARTY_NOTICES.md
           if-no-files-found: error
@@ -93,9 +93,10 @@ jobs:
       - name: Audit pinned runtime dependencies
         run: python -m pip_audit -r requirements.txt
   coverage:
-    # Report-only until the first baseline is recorded in CHANGELOG.md;
-    # then it becomes a ratchet (see CONTRIBUTING.md). Linux only: the
+    # Ratchet gate: .coveragerc fail_under=90. Linux only: the
     # Windows-only paths are verified on a real PC, not by coverage.
+    # coverage itself is hash-locked in requirements.txt; installing
+    # it again here without hashes breaks pip hash mode.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -112,19 +113,19 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt "coverage==7.18.1"
+      - run: python -m pip install --require-hashes -r requirements.txt
       - run: python -m pip check
       - name: Unit tests under coverage
         run: >-
           python -m coverage run
           --source=.
-          --omit="test_*.py,shot.py,shot2.py,benchmark.py,build.py,qt_test_support.py"
+          --omit="test_*.py,shot*.py,benchmark.py,build.py,qt_test_support.py"
           -m unittest discover -s . -p 'test_*.py'
       - name: Coverage report
         if: always()
         run: |
+          python -m coverage xml -o coverage.xml --fail-under=0
           python -m coverage report -m
-          python -m coverage xml -o coverage.xml
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -136,9 +137,9 @@ jobs:
     # Draft-release creation, gated on a maintainer-pushed version tag.
     # workflow_dispatch on a tag ref deliberately does NOT publish: only a
     # tag push event does, so re-running or manually dispatching this
-    # workflow can never create a release. Coverage is in `needs` even
-    # though it is report-only for branch pushes: a release must pass the
-    # strictest gate this workflow has. The only job with write access.
+    # workflow can never create a release. Coverage (fail_under=90)
+    # is in `needs`: a release must pass the strictest gate this
+    # workflow has. The only job with write access.
     needs: [test, audit, coverage]
     if: >-
       github.event_name == 'push' &&
@@ -187,21 +188,35 @@ jobs:
           # The artifact must carry the same license/notices as the tag.
           sed 's/\r$//' verified/LICENSE | cmp LICENSE -
           sed 's/\r$//' verified/THIRD_PARTY_NOTICES.md | cmp THIRD_PARTY_NOTICES.md -
-          cp verified/dist/LocalAgent.exe LocalAgent.exe
-          file LocalAgent.exe | grep -E 'PE32\+.*x86-64'
-          size=$(stat -c%s LocalAgent.exe)
+          cp verified/dist/LocalAgent-Windows-x64.zip LocalAgent-Windows-x64.zip
+          # Onedir ZIP (LGPL: Qt libraries stay replaceable files,
+          # never a single-file EXE). Verify the bundle layout and
+          # that license texts travel with it before drafting.
+          python3 - <<'PYEOF'
+          import zipfile
+          names = set(zipfile.ZipFile("LocalAgent-Windows-x64.zip").namelist())
+          required = {"LocalAgent/LocalAgent.exe", "LocalAgent/LICENSE",
+                      "LocalAgent/THIRD_PARTY_NOTICES.md",
+                      "LocalAgent/licenses/LGPL-3.0.txt",
+                      "LocalAgent/licenses/GPL-3.0.txt"}
+          missing = required - names
+          if missing or not any(n.startswith("LocalAgent/_internal/")
+                                for n in names):
+              raise SystemExit(f"Bundle layout invalid, missing: {sorted(missing)}")
+          PYEOF
+          size=$(stat -c%s LocalAgent-Windows-x64.zip)
           if [ "$size" -lt 1000000 ]; then
-            echo "::error::LocalAgent.exe is only $size bytes; refusing to release a stub or truncated build."
+            echo "::error::LocalAgent-Windows-x64.zip is only $size bytes; refusing to release a stub or truncated build."
             exit 1
           fi
-          sha256sum LocalAgent.exe | tee SHA256SUMS.txt
+          sha256sum LocalAgent-Windows-x64.zip | tee SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::A release for $tag already exists; refusing to overwrite it. Delete the draft first if this is a retry."
             exit 1
           fi
           gh release create "$tag" \
-            LocalAgent.exe SHA256SUMS.txt LICENSE THIRD_PARTY_NOTICES.md \
+            LocalAgent-Windows-x64.zip SHA256SUMS.txt LICENSE THIRD_PARTY_NOTICES.md \
             --verify-tag \
             --draft \
             --title "LocalAgent Desktop $tag" \

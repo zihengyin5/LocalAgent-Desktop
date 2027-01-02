@@ -1,8 +1,9 @@
 # Roadmap
 
-Version status: **v1.0 is in development in this tree and is not
-released**; `version.py` deliberately remains `0.6.0` (no 1.0.0-rc
-claim) until final acceptance. The latest public release is v0.5.1.
+Version status: **v1.0.0 is in development in this tree and is not
+released**; `version.py` was bumped to `1.0.0` on 2027-01-02 with
+maintainer approval, but no release tag has been created. The latest
+public release is v0.5.1.
 Dates are not promised for any item below; priorities depend on
 reproducible issues and maintainer review.
 
@@ -30,7 +31,7 @@ Latest public release: liquid-glass settings panel, smoother scrolling, model ca
 
 See [remaining work and risks](docs/remaining-and-risks.md) for verification status and open decisions carried into the v1.0 development tree.
 
-## In development · v1.0 (unreleased, version.py 0.6.0)
+## In development · v1.0.0 (unreleased, version.py 1.0.0)
 
 Landed in tree (see CHANGELOG "Unreleased"): chat library with
 branches/export, agent task engine + history, privacy center, memory
@@ -68,4 +69,4 @@ These candidates have no scheduled release dates.
 - Run the Qt and packaged Windows smoke suites. Verify real protocol handlers and shortcuts, Notepad versions, editor capture, high DPI, foreground restrictions, F8, denial and cancellation.
 - Compare hybrid and lexical recall on a fixed set of 20 paraphrases with a local model. Measure first-index time and cache performance. Verify fallback while offline and removal after deletion.
 - Check live provider markup and trusted MCP interoperability. Review private data in history, configuration and cache. General screen automation, autonomous background tasks and generative summaries remain outside the current build.
-- Confirm `version.py` matches the release version (it deliberately remains `0.6.0` in this tree until final acceptance; bump only with maintainer approval), finalise the changelog and release-notes headings with the release date, regenerate screenshots if the UI changed, and compute checksums after any signing step.
+- Confirm `version.py` matches the release version (it is `1.0.0` in this tree following maintainer approval on 2027-01-02; do not create a tag or publish until final acceptance), finalise the changelog and release-notes headings with the release date, regenerate screenshots if the UI changed, and compute checksums after any signing step.

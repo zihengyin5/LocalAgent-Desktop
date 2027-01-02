@@ -5,7 +5,7 @@ Security fixes currently target the latest release and main. Include the affecte
 | Version | Supported |
 | --- | --- |
 | Latest public release (v0.5.1) | Yes |
-| `main` / development tree (v1.0 in development, unpublished; `version.py` remains 0.6.0) | Best effort; report against the exact commit |
+| `main` / development tree (v1.0.0 in development, unpublished; `version.py` 1.0.0) | Best effort; report against the exact commit |
 | Older releases | No; upgrade first, then re-report if it persists |
 
 ## Private reports

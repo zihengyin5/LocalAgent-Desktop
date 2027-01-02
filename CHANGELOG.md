@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased · v1.0 in development (version.py remains 0.6.0)
+## Unreleased · v1.0.0 in development (version.py 1.0.0)
 
-v1.0 is being developed in this tree and is **not released**; no
-1.0.0 or 1.0.0-rc version is claimed. `version.py` stays at `0.6.0`
-until final acceptance, and the latest public release is still
-v0.5.1. Landed so far, all unreleased:
+v1.0.0 is being developed in this tree and is **not released**.
+`version.py` was bumped to `1.0.0` on 2027-01-02 with maintainer
+approval; no release tag has been created, and the latest public
+release is still v0.5.1. Landed so far, all unreleased:
 
 - Independent-acceptance remediation (85/100 review): the 3600s
   hard cap now wakes paused/approval waits and desktop side
@@ -139,7 +139,7 @@ v0.5.1. Landed so far, all unreleased:
 ## 0.6.0 · superseded by v1.0 development (unreleased)
 
 Not published; superseded by the v1.0 development above.
-`version.py` reads `0.6.0`; the latest public release is still v0.5.1. Entries below cover the documentation/CI/performance work
+At that stage `version.py` read `0.6.0`; the latest public release is still v0.5.1. Entries below cover the documentation/CI/performance work
 landed in this tree; feature entries from parallel work belong here too and
 must be added before release rather than reconstructed afterwards.
 

@@ -5,7 +5,7 @@ continued as v1.0 in this tree (also unpublished — see the
 [changelog](CHANGELOG.md) "Unreleased" section). This file is kept as the
 record of the v0.6.0 documentation/CI/performance work and is **not** the
 release notes for any published build.
-`version.py` reads `0.6.0`, so a build from this tree reports 0.6.0. The
+At that stage `version.py` read `0.6.0`; it has since been bumped to `1.0.0` in the unpublished v1.0 development tree. The
 [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)
 is still v0.5.1 (see [RELEASE-v0.5.1.md](RELEASE-v0.5.1.md)); v0.5.0 notes
 are in the [changelog](CHANGELOG.md). This draft provides no executable or

@@ -57,32 +57,29 @@ options below are kept for a future revisit.
 Until one route is adopted and a signed build is published and verified on a
 clean machine, all user-facing docs must keep saying the build is unsigned.
 
-## Restoring in-app download/install (currently disabled)
+## In-app download/install (restored 2027-01-02, unsigned)
 
-The in-app updater is notify-only while builds are unsigned: it shows
-release notes and opens the official release page, and never downloads
-or installs anything, because a SHA-256 digest served by the same
-channel as the file cannot authenticate the publisher. In-app
-download/install may be restored only when **all** of these hold:
+Maintainer decision: in-app download/install is restored so users no
+longer download, unzip and replace by hand. The guardrails are:
 
-1. A signed build is published through the chosen route, and the
-   updater verifies the downloaded file's Authenticode signature
-   **and expected publisher identity** (not merely "a valid signature
-   from someone") before replacing or launching anything, failing
-   closed on a missing, invalid, expired-without-timestamp or
-   wrong-publisher signature.
-2. The SHA-256 check against the release digest stays, as the second
-   check after publisher verification — it catches a corrupted or
-   mismatched asset, it does not replace Authenticode.
-3. The verification is exercised on a clean Windows machine (valid
-   signature accepted; tampered file and wrong-publisher file
-   refused) and covered by regression tests with synthetic fixtures.
-4. README/SECURITY wording is updated in the same release that
-   restores it — not before.
+1. Only the exact `LocalAgent-Windows-x64.zip` asset of this
+   repository's latest stable release, over HTTPS from GitHub hosts,
+   with the SHA-256 digest GitHub publishes required and verified
+   before extraction and again before the swap.
+2. Extraction rejects absolute/drive/backslash/dot-segment paths,
+   links, duplicates and oversized archives; staging sits beside the
+   install so the swap is a same-volume rename, the old folder is
+   kept as a timestamped backup, and failure rolls back.
+3. Installing is never automatic: the user picks **Download and
+   install** and confirms the restart. The official release page
+   stays in the same dialog.
 
-Until then, any reintroduction of `download`/`install_and_restart`
-paths in `updater.py` is a regression, however well the digest check
-is implemented.
+Honesty limit, unchanged: builds are unsigned, so a digest served by
+the same channel as the file proves integrity, not publisher
+identity. Signing (below) remains the route to publisher
+verification; when a signed build exists, Authenticode publisher
+verification must be added as the first check, failing closed, with
+the digest as the second check.
 
 ## Release checklist once a route is chosen
 
@@ -94,8 +91,8 @@ is implemented.
    the expected publisher; check on a clean Windows machine what SmartScreen
    actually shows (reputation may still warn at first).
 4. Compute `SHA256SUMS.txt` from the signed file; publish EXE + checksums
-   together. The updater stays notify-only until the restore conditions
-   above are met; a matching digest alone does not re-enable install.
+   together. Add Authenticode publisher verification to the updater
+   in the same release; the digest check stays as the second check.
 5. Update README/SECURITY wording in the same release — not before.
 
 ## SignPath Foundation application pack (prepared, not submitted)
@@ -268,7 +265,7 @@ maintainer.
 - [ ] Provenance record per release: commit, workflow run, SignPath
       signing request/approval, signed-file SHA-256; keep with the
       release notes.
-- [ ] Updater stays notify-only in the first signed release; restoring
+- [ ] Updater verifies Authenticode publisher in the first signed release; restoring
       in-app install is the separate gate above.
 
 ### Draft code signing policy (publish on the home page before submitting the application)
@@ -290,7 +287,7 @@ maintainer.
 >
 > Privacy: this program is local-first. It contacts GitHub for an
 > update check shortly after launch (at most twice a day; no
-> credentials or profile data sent, notify-only — it never downloads
+> credentials or profile data sent; in-app install needs your confirmation and verifies the published SHA-256 — it never downloads
 > or installs updates itself). Chat goes to the user's local Ollama;
 > model downloads are user-initiated. Web search/fetch happens only
 > after per-call approval. User-configured MCP servers run locally

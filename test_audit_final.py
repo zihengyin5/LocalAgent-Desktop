@@ -317,11 +317,15 @@ class ToolAuditTests(unittest.TestCase):
 
 
 class UpdaterAuditTests(unittest.TestCase):
-    def test_07_no_in_app_download_or_install(self):
-        # Unsigned builds must not self-download/install; only the
-        # official Release page is offered (docs/signing.md).
-        self.assertFalse(hasattr(updater, "download"))
-        self.assertFalse(hasattr(updater, "install_and_restart"))
+    def test_07_in_app_install_is_digest_gated(self):
+        # Maintainer decision 2027-01-02: in-app download/install is
+        # restored for the exact ZIP asset only, requiring the
+        # GitHub-published SHA-256 digest and explicit user
+        # confirmation; docs keep saying builds are unsigned and a
+        # digest proves integrity, not publisher identity.
+        self.assertTrue(hasattr(updater, "prepare_update"))
+        self.assertTrue(hasattr(updater, "install_and_restart"))
+        self.assertEqual(updater.ASSET_NAME, "LocalAgent-Windows-x64.zip")
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ omit =
 [report]
 # Ratchet gate: raise as coverage improves; never lower to pass.
 fail_under = 90
+precision = 2
 omit =
     */shibokensupport/*
     */signature_bootstrap.py

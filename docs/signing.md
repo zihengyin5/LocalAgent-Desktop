@@ -35,9 +35,14 @@ and vendor pages; re-check before spending anything.
 | Microsoft Store (MSIX) | Free signing by Microsoft; developer account required | Store policies and review; MSIX packaging | Store listing identity | Store submission pipeline, not the current EXE flow | Signing is free but it changes distribution (Store installs, MSIX sandboxing, review latency) and the portable-EXE/updater model. A later channel, not a drop-in fix. |
 | Self-signed certificate | Free | Anyone | Untrusted | Trivial | Development only. SmartScreen/Defender still warn; never present it as publisher verification. |
 
-## Recommendation (for maintainer decision, not yet adopted)
+## Recommendation
 
-1. **Apply to SignPath Foundation first.** The project is MIT-licensed and
+**Maintainer decision (2027-01-02): do not apply to SignPath for now.**
+Releases stay unsigned with published SHA-256 checksums; the in-app
+updater only notifies and links to the official Release page. The
+options below are kept for a future revisit.
+
+1. **SignPath Foundation (deferred).** The project is MIT-licensed and
    already releases a Windows EXE built by GitHub Actions, which matches
    their model. Cost is zero; the price is the foundation's name as
    publisher and a manual approval step per release.

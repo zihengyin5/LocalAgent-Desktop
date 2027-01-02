@@ -33,15 +33,15 @@ Tests use an ephemeral loopback port. For the optional real chat test, start Oll
 CI runs both; you can reproduce them locally in the same virtual environment. The coverage command below is CI's exact invocation (`--source`/`--omit` included — omitting them measures the test files themselves and inflates the number; on Windows PowerShell set `$env:QT_QPA_PLATFORM='offscreen'` first and drop the prefix):
 
 ```sh
-python -m pip install "coverage==7.18.1" "pip-audit==2.10.1"
-QT_QPA_PLATFORM=offscreen python -m coverage run --source=. --omit="test_*.py,shot.py,shot2.py,benchmark.py,build.py,qt_test_support.py" -m unittest discover -s . -p 'test_*.py'
+python -m pip install --require-hashes -r requirements.txt "pip-audit==2.10.1"
+QT_QPA_PLATFORM=offscreen python -m coverage run --source=. --omit="test_*.py,shot*.py,benchmark.py,build.py,qt_test_support.py" -m unittest discover -s . -p 'test_*.py'
 python -m coverage report -m
 python -m coverage xml -o coverage.xml
 python -m pip_audit -r requirements.txt
 ```
 
 The coverage job enforces the `fail_under` gate in `.coveragerc` (currently
-85) as a ratchet: raise it as coverage improves, never lower it to make a run
+90) as a ratchet: raise it as coverage improves, never lower it to make a run
 pass, and note any deliberate drop in the PR with the recorded baseline. Do not
 chase 100%: Windows-only and interactive paths are verified on a real PC, not
 by mocking them into coverage. The one carve-out is guard/decision logic
@@ -49,7 +49,7 @@ by mocking them into coverage. The one carve-out is guard/decision logic
 backdrop clearing in `glass.py`): those are unit-tested with the OS boundary
 faked because a real PC cannot systematically exercise the rejection paths,
 and they do not substitute for real-PC verification of the Win32 behavior
-itself. The 85 gate holds even with `win_desktop.py` counted as uncovered. `pip-audit` findings are fixed by reviewing and
+itself. The 90 gate holds even with `win_desktop.py` counted as uncovered. `pip-audit` findings are fixed by reviewing and
 bumping the pin in `requirements.txt` (with the suite green), never by adding
 ignore flags without a linked advisory and a maintainer decision. Dependabot
 PRs follow the same rule and must keep GitHub Actions pinned by commit SHA.

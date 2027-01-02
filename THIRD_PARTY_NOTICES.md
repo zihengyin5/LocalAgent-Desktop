@@ -46,9 +46,16 @@ LGPL-3.0 and GPL-3.0 texts as `licenses/LGPL-3.0.txt` and
 `licenses/GPL-3.0.txt` (also at
 https://www.gnu.org/licenses/lgpl-3.0.html and
 https://www.gnu.org/licenses/gpl-3.0.html). The corresponding
-Qt/PySide6 6.12.1 source is available from
-https://download.qt.io/official_releases/QtForPython/pyside6/ and
-https://code.qt.io/cgit/pyside/pyside-setup.git/ (tag v6.12.1).
+Qt 6.12.1 source is at
+https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/
+(and the `single/` all-in-one package); the PySide6/shiboken6 6.12.1
+source is at https://download.qt.io/official_releases/QtForPython/pyside6/
+and https://code.qt.io/cgit/pyside/pyside-setup.git/ (tag v6.12.1).
+Qt itself bundles third-party components (for example ICU, PCRE2,
+HarfBuzz, FreeType, libpng and zlib) under their own permissive
+licenses, documented in the Qt source tree; the exact DLL inventory
+of a Windows bundle is whatever PyInstaller placed under
+`LocalAgent/_internal/` in that build.
 Certifi is MPL-2.0; its source is at https://github.com/certifi/python-certifi.
 The frozen EXE also embeds the CPython runtime (PSF License 2.0,
 https://docs.python.org/3/license.html), OpenSSL (Apache-2.0,
@@ -57,4 +64,6 @@ Microsoft Visual C++ runtime under Microsoft's redistributable terms.
 Replacing Qt: unzip the bundle, replace the Qt/PySide6 library files
 under `LocalAgent/_internal/` with a compatible LGPL build of the same
 version, and keep `LICENSE`, this file and `licenses/` with the bundle.
+You may reverse-engineer the application solely to debug a modified
+Qt library used with it, as the LGPL permits.
 Do not move `LocalAgent.exe` out of its folder; it needs `_internal/`.

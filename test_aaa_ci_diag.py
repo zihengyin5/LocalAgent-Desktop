@@ -40,7 +40,13 @@ class TestCiDiag(unittest.TestCase):
             _current = _cov.Coverage.current()
             if _current is not None:
                 _buf = io.StringIO()
-                _total = _current.report(file=_buf)
+                _total = _current.report(
+                    file=_buf, ignore_errors=True,
+                    omit=["*/shibokensupport/*",
+                          "*/signature_bootstrap.py", "shot*.py",
+                          "benchmark.py", "build.py",
+                          "qt_test_support.py", "sitecustomize.py",
+                          "test_*.py"])
                 print("::warning title=CI-DIAG coverage::total=%.2f"
                       % _total)
         except Exception as _exc:  # diagnostic only

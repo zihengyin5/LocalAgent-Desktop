@@ -290,17 +290,19 @@ class StorageCoverageTests(TempDirCase):
     def test_quarantine_gives_up_after_backup_name_collisions(self):
         path = self.path / "f.json"
         path.write_text("{broken", encoding="utf-8")
-        # Pre-create every candidate name for this second and the next,
-        # so the loop exhausts its suffixes without overwriting any.
-        for offset in (0, 1):
-            stamp = time.strftime("%Y%m%d-%H%M%S",
-                                  time.localtime(time.time() + offset))
-            base = f"f.json.corrupt-{stamp}-{os.getpid()}"
-            (self.path / base).write_text("keep", encoding="utf-8")
-            for suffix in range(1, 100):
-                (self.path / f"{base}-{suffix}").write_text(
-                    "keep", encoding="utf-8")
-        self.assertIsNone(storage.quarantine(path))
+        # Pre-create every candidate name for one frozen stamp, so
+        # the loop exhausts its suffixes without overwriting any.
+        # (A live clock flakes: creating 100 files can cross into a
+        # second whose names were not pre-created.)
+        stamp = "20270102-000000"
+        base = f"f.json.corrupt-{stamp}-{os.getpid()}"
+        (self.path / base).write_text("keep", encoding="utf-8")
+        for suffix in range(1, 100):
+            (self.path / f"{base}-{suffix}").write_text(
+                "keep", encoding="utf-8")
+        with patch.object(storage.time, "strftime",
+                          return_value=stamp):
+            self.assertIsNone(storage.quarantine(path))
         self.assertEqual(path.read_text(encoding="utf-8"), "{broken")
 
     def test_json_file_commit_rejects_invalid_data(self):

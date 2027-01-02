@@ -432,7 +432,7 @@ def install_and_restart(prepared, target_exe=None, pid=None, spawn=None):
     staged = Path(prepared.staged_dir)
     if not (staged / "LocalAgent.exe").is_file():
         raise UpdateError("Staged update is missing")
-    if staged.parent.parent.resolve() != target_dir.parent.resolve():
+    if staged.parent.parent.parent.resolve() != target_dir.parent.resolve():
         raise UpdateError("Staged update is not beside the install")
     if not re.fullmatch(r"[0-9a-f]{64}", prepared.sha256 or ""):
         raise UpdateError("Update digest is missing; refusing to install")

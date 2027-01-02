@@ -2297,7 +2297,10 @@ class Window(QMainWindow):
         self.error = False
         self._thinking_seen = False
         self.answer_chunks = []
-        self.worker = _ChatWorker(k, d, prepare) if k == "chat" \
+        provider = (self.task_engine.remaining
+                    if k == "chat" and self.task_engine is not None
+                    else None)
+        self.worker = _ChatWorker(k, d, prepare, provider) if k == "chat" \
             else Worker(k, d, prepare)
         self.worker.chunk.connect(self.chunk)
         self.worker.plan_ready.connect(self._plan_ready)

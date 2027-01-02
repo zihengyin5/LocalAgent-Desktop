@@ -46,7 +46,7 @@ class FakeClient:
         self.plan_calls.append(messages)
         return self.plan_text
 
-    def stream_chat(self, payload, cancel=None):
+    def stream_chat(self, payload, cancel=None, deadline=None):
         self.payloads.append(payload)
         return iter(self.rounds.pop(0))
 

@@ -1,4 +1,5 @@
-import os, struct, subprocess, sys, zlib
+import os, shutil, struct, subprocess, sys, zlib
+from importlib import metadata
 from pathlib import Path
 from version import __version__
 
@@ -64,8 +65,43 @@ def fallback_icon(path):
     return path
 
 
+RUNTIME_DEPS = ("PySide6-Essentials", "shiboken6", "requests", "urllib3",
+                "certifi", "charset-normalizer", "idna", "psutil",
+                "markdown-it-py", "mdurl", "Pygments")
+
+
+def collect_licenses(directory=Path("build/licenses")):
+    """Copy installed runtime deps' license texts for bundling.
+
+    PyInstaller does not carry dist-info license files into the EXE,
+    so collect them explicitly; THIRD_PARTY_NOTICES.md (bundled
+    alongside) maps each package to its license. PySide6/shiboken6
+    wheels ship no license file; their LGPL/GPL terms and source
+    offer are stated in the notices instead.
+    """
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True)
+    copied = []
+    for name in RUNTIME_DEPS:
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+        for entry in dist.files or ():
+            leaf = Path(str(entry)).name.lower()
+            if "licen" in leaf or "copying" in leaf or "notice" in leaf:
+                source = Path(dist.locate_file(entry))
+                if source.is_file():
+                    target = directory / f"{name}-{Path(str(entry)).name}"
+                    shutil.copyfile(source, target)
+                    copied.append(target.name)
+    return copied
+
+
 if __name__ == "__main__":
     name = "LocalAgent"
+    collect_licenses()
     built = subprocess.run(
         [
             sys.executable,
@@ -82,6 +118,10 @@ if __name__ == "__main__":
             "app.ico" if Path("app.ico").exists() else fallback_icon("build-icon.ico"),
             "--add-data",
             f"LICENSE{os.pathsep}.",
+            "--add-data",
+            f"THIRD_PARTY_NOTICES.md{os.pathsep}.",
+            "--add-data",
+            f"build/licenses{os.pathsep}licenses",
             "main.py",
         ],
         capture_output=True, text=True,

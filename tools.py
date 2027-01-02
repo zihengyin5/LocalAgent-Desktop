@@ -8,6 +8,7 @@ every call against it and rejects unknown tools before approval.
 """
 import copy
 from dataclasses import dataclass
+import inspect
 import json
 
 from privacy import sensitive, visible
@@ -355,18 +356,27 @@ def dispatch(calls, offered, rounds, approve, cancel, manager=None, computer=Non
                         emit(name, "begin")
                         if getattr(type(computer), "run_with_status",
                                    None) is not None:
+                            # Decide deadline kwargs from the signature
+                            # BEFORE the single call. Never catch
+                            # TypeError and re-execute: the first call
+                            # may already have performed the desktop
+                            # side effect before raising.
                             kwargs = {}
                             if engine is not None:
-                                kwargs = {"expired": engine.expired,
-                                          "remaining": engine.remaining}
-                            try:
-                                result, status = computer.run_with_status(
-                                    name[8:], args, approve, cancel, **kwargs)
-                            except TypeError:
-                                if not kwargs:
-                                    raise
-                                result, status = computer.run_with_status(
-                                    name[8:], args, approve, cancel)
+                                try:
+                                    params = inspect.signature(
+                                        computer.run_with_status).parameters
+                                except (TypeError, ValueError):
+                                    params = {}
+                                variadic = any(
+                                    p.kind is inspect.Parameter.VAR_KEYWORD
+                                    for p in params.values())
+                                if variadic or "expired" in params:
+                                    kwargs["expired"] = engine.expired
+                                if variadic or "remaining" in params:
+                                    kwargs["remaining"] = engine.remaining
+                            result, status = computer.run_with_status(
+                                name[8:], args, approve, cancel, **kwargs)
                         else:
                             result = computer.run(name[8:], args,
                                                   approve, cancel)

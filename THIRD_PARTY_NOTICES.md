@@ -32,3 +32,24 @@ CI/development only (not shipped): coverage.py (Apache-2.0), pip-audit
 
 Ollama and model weights are separate downloads under their own licenses;
 they are not bundled in LocalAgent.exe.
+
+Pinned versions (requirements.txt): PySide6-Essentials/shiboken6 6.12.1,
+requests 2.34.2, urllib3 2.8.1, certifi 2026.11.20,
+charset-normalizer 3.5.3, idna 3.22, psutil 7.2.2, markdown-it-py 4.4.0,
+mdurl 0.1.2, Pygments 2.21.1. The build bundles this file plus the
+installed packages' license texts under `licenses/` (see
+`build.collect_licenses`); PySide6/shiboken6 wheels contain no license
+file, so for Qt we elect the LGPL-3.0-only option: LGPL-3.0 and GPL-3.0
+texts are at https://www.gnu.org/licenses/lgpl-3.0.html and
+https://www.gnu.org/licenses/gpl-3.0.html, and the corresponding
+Qt/PySide6 6.12.1 source is available from
+https://download.qt.io/official_releases/QtForPython/pyside6/ and
+https://code.qt.io/cgit/pyside/pyside-setup.git/ (tag v6.12.1).
+Certifi is MPL-2.0; its source is at https://github.com/certifi/python-certifi.
+The frozen EXE also embeds the CPython runtime (PSF License 2.0,
+https://docs.python.org/3/license.html), OpenSSL (Apache-2.0,
+https://www.openssl.org/source/license.html) and, on Windows, the
+Microsoft Visual C++ runtime under Microsoft's redistributable terms.
+Known gap: the onefile build does not yet let users replace the bundled
+Qt libraries in place; until an onedir build ships, the source
+distribution is the LGPL-reference form.

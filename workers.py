@@ -28,9 +28,10 @@ class Worker(QThread):
     result = Signal(list)
     plan_ready = Signal()
 
-    def __init__(self, kind, data, prepare=None):
+    def __init__(self, kind, data, prepare=None, deadline_provider=None):
         super().__init__()
         self.prepare = prepare
+        self.deadline_provider = deadline_provider
         self.kind = kind
         self.data = data
         self.calls = []
@@ -65,8 +66,17 @@ class Worker(QThread):
                 if self.cancel_event.is_set():
                     raise core.StreamCancelled
                 total = 0
+                # Generation inherits the task engine's remaining
+                # budget (working deadline and hard cap), evaluated
+                # after prepare/plan approval; it must not reset to
+                # a fresh 600s every tool round.
+                deadline = (self.deadline_provider()
+                            if self.deadline_provider else None)
+                if deadline is not None and deadline <= 0:
+                    raise RuntimeError("Ollama response timed out")
                 for x in model_client.select_client().stream_chat(
-                        self.data, cancel=self.cancel_event):
+                        self.data, cancel=self.cancel_event,
+                        deadline=deadline):
                     self.metrics.note_event(x)
                     message = x.get("message", {})
                     if not isinstance(message, dict):

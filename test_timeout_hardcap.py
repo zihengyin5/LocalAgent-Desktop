@@ -171,3 +171,43 @@ class AskPausedExpiryTests(unittest.TestCase):
         self.assertFalse(th.is_alive())
         self.assertEqual(out, [False])
         self.assertTrue(w.approval_timed_out)
+
+
+class DesktopNoReplayTests(unittest.TestCase):
+    """A TypeError from inside a desktop tool must never replay it."""
+
+    def _dispatch(self, computer, engine):
+        return tools.dispatch(
+            [("desktop_focus", {"title": "Notes"})],
+            tools.specs(desktop_enabled=True), 0,
+            lambda *a: True, threading.Event(),
+            computer=computer, engine=engine)
+
+    def test_typeerror_inside_tool_executes_exactly_once(self):
+        calls = []
+
+        class Computer:
+            def run_with_status(self, op, args, approve, cancel,
+                                expired=None, remaining=None):
+                calls.append((op, expired is not None,
+                              remaining is not None))
+                raise TypeError("boom after side effect")
+
+        clock = Clock(); e = running(clock)
+        results = self._dispatch(Computer(), e)
+        self.assertEqual(calls, [("focus", True, True)])
+        self.assertEqual(results[0]["_status"], "failed")
+        self.assertEqual(e.calls_made, 1)
+
+    def test_legacy_signature_called_once_without_kwargs(self):
+        calls = []
+
+        class Computer:
+            def run_with_status(self, op, args, approve, cancel):
+                calls.append(op)
+                return "done", "ok"
+
+        clock = Clock(); e = running(clock)
+        results = self._dispatch(Computer(), e)
+        self.assertEqual(calls, ["focus"])
+        self.assertEqual(results[0]["_status"], "ok")

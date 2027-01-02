@@ -39,7 +39,7 @@ class ModelClient:
                   options=None):
         self._unavailable()
 
-    def stream_chat(self, payload, cancel=None):
+    def stream_chat(self, payload, cancel=None, deadline=None):
         self._unavailable()
 
     def capabilities(self, model):
@@ -61,9 +61,10 @@ class ModelClient:
 class _CoreTransport:
     """Default transport: core's verified loopback Ollama paths."""
 
-    def stream_chat(self, payload, cancel=None):
+    def stream_chat(self, payload, cancel=None, deadline=None):
         import core
-        return core.stream("/api/chat", payload, cancel=cancel)
+        return core.stream("/api/chat", payload, cancel=cancel,
+                           deadline=600 if deadline is None else deadline)
 
     def capabilities(self, model):
         import core
@@ -144,11 +145,12 @@ class OllamaClient(ModelClient):
             raise ModelUnavailable("Invalid model response.")
         return content
 
-    def stream_chat(self, payload, cancel=None):
+    def stream_chat(self, payload, cancel=None, deadline=None):
         if not isinstance(payload, dict):
             raise ModelUnavailable("Invalid request; nothing was sent.")
         _check_model(payload.get("model"))
-        return self._transport.stream_chat(payload, cancel=cancel)
+        return self._transport.stream_chat(payload, cancel=cancel,
+                                           deadline=deadline)
 
     def capabilities(self, model):
         return self._transport.capabilities(_check_model(model))

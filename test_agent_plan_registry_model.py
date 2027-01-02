@@ -131,7 +131,7 @@ class FakeTransport:
         self.calls.append(("chat", model, messages))
         return {"message": {"content": "hello"}}
 
-    def stream_chat(self, payload, cancel=None):
+    def stream_chat(self, payload, cancel=None, deadline=None):
         self.calls.append(("stream", payload["model"]))
         return iter([{"message": {"content": "hi"}}])
 

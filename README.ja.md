@@ -6,7 +6,7 @@
 
 [Ollama](https://ollama.com/download) 用のデスクトップアプリで、ダークとライトのガラステーマに対応します。PySide6 を使用し、複数の会話とツールごとの承認に対応します。
 
-**v1.0.0 はこのソースツリーで開発中であり、まだ公開されていません。** `version.py` は現在 `1.0.0` で、このツリーからのビルドは 1.0.0 と表示されます。今回のバージョン更新は公開リリースやタグ作成ではありません。公開中の最新版は v0.5.1 のままで、機能や安全対策が異なる場合があります。[変更履歴](CHANGELOG.md)、[リリースノート](RELEASE-NOTES.md)、[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
+**v1.0.0 が現在の正式版です。** [最新リリース](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)からダウンロードしてください。インストール手順と既知の制限は [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md)、全履歴は[変更履歴](CHANGELOG.md)、未完了事項は[残作業とリスク](docs/remaining-and-risks.md)をご覧ください。
 
 ## 特長
 

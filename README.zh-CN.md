@@ -6,7 +6,7 @@
 
 基于 PySide6 的桌面客户端，提供深色与浅色玻璃主题，支持 [Ollama](https://ollama.com/download) 本地对话、多会话和逐次授权的工具。
 
-**v1.0.0 正在本源码树中开发，尚未发布。** `version.py` 现为 `1.0.0`，从本源码构建的程序显示 1.0.0；本次升版不是公开发布，也未创建 Tag。公开的最新版本仍为 v0.5.1，其功能和安全检查可能不同。请参阅[更新日志](CHANGELOG.md)、[发行说明](RELEASE-NOTES.md)和[待办事项与风险](docs/remaining-and-risks.md)。
+**v1.0.0 为当前正式版。** 请从[最新 Release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest)下载；安装步骤与已知限制见 [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md)，完整历史见[更新日志](CHANGELOG.md)，未完成事项见[待办事项与风险](docs/remaining-and-risks.md)。
 
 ## 亮点
 

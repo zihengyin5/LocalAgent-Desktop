@@ -6,7 +6,7 @@
 
 A multilingual PySide6 desktop client with dark and light glass themes for [Ollama](https://ollama.com/download). Chat with a local model, switch conversations and review each tool request.
 
-**v1.0.0 is in development in this source tree and is not released.** `version.py` now reads `1.0.0`, so a build from this tree reports 1.0.0; this version bump is not a public release or tag. The [latest public release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest) is still v0.5.1 and may have different features and security checks. See the [changelog](CHANGELOG.md), [release notes](RELEASE-NOTES.md) and [remaining work](docs/remaining-and-risks.md).
+**v1.0.0 is the current release.** Download it from the [latest release](https://github.com/zihengyin5/LocalAgent-Desktop/releases/latest); see [RELEASE-v1.0.0.md](RELEASE-v1.0.0.md) for install steps and known limits, the [changelog](CHANGELOG.md) for the full history, and [remaining work](docs/remaining-and-risks.md) for open items.
 
 ## Highlights
 

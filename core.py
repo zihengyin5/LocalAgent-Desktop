@@ -561,7 +561,15 @@ def _stream(endpoint, payload, cancel=None, deadline=600):
                     publish(line)
             publish(None)
         except Exception as exc:
-            publish(exc)
+            # The read timeout is clamped to the remaining deadline,
+            # so a stalled body surfaces here as a raw urllib3/
+            # requests timeout racing the deadline check below.
+            # Both mean the same thing to the caller.
+            if (isinstance(exc, (TimeoutError, requests.Timeout))
+                    or time.monotonic() >= expires):
+                publish(RuntimeError("Ollama response timed out"))
+            else:
+                publish(exc)
         finally:
             _readers.release()
 

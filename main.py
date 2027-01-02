@@ -161,6 +161,10 @@ class Window(QMainWindow):
         self._theme_name = design.THEME_NAME
         self.worker = None
         self._controls_locked = False
+        # lock() replaces this with the real widget list; unlock()
+        # must also work on paths that never locked (async-save and
+        # tools-done expiry/cancel finishes).
+        self.controls = []
         self.stream_timer = QTimer(self)
         self.stream_timer.setSingleShot(True)
         self.stream_timer.setInterval(MOTION["stream"])
@@ -2938,14 +2942,17 @@ class Window(QMainWindow):
             result.pop("_status", None)
         self.pause.hide()
         self.stop.hide()
+        failed = bool(worker.error) and not worker.cancel_event.is_set()
+        # A worker error also leaves results shorter than calls;
+        # that is a failure, not the user pressing Stop.
         user_cancelled = (self.closing or worker.cancel_event.is_set()
-                          or len(worker.results) != len(worker.calls))
+                          or (len(worker.results) != len(worker.calls)
+                              and not failed))
         expired = (self.task_engine is not None
                    and self.task_engine.expired())
         paused = (self.task_engine is not None
                   and self.task_engine.state == "PAUSED"
                   and not expired)
-        failed = bool(worker.error) and not worker.cancel_event.is_set()
         # Pause alone is not a stop: the continuation is held for
         # Resume (deadline frozen).  Expiry is a timeout failure,
         # distinct from the user pressing Stop.

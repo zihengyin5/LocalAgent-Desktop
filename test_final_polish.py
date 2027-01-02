@@ -879,7 +879,7 @@ class ModelClientTests(unittest.TestCase):
         client.generate("m", "p")
         client.list_models()
         client.delete_model("m")
-        transport.capabilities.assert_called_once_with("m")
+        transport.capabilities.assert_called_once_with("m", timeout=5)
         transport.delete_model.assert_called_once_with("m")
 
     def test_core_transport_payloads_and_local_only_guard(self):
